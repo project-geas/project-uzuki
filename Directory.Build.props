@@ -6,6 +6,6 @@
     <WolEngineTarget Condition="'$(WolEngineTarget)' == ''">linux-x64</WolEngineTarget>
     <WolEngineSdkRoot Condition="'$(WolEngineSdkRoot)' == ''">$(MSBuildThisFileDirectory)addons/wol_engine/platforms/$(WolEngineTarget)</WolEngineSdkRoot>
     <WolEngineCoreRoot Condition="'$(WolEngineCoreRoot)' == ''">$(WolEngineSdkRoot)/portable</WolEngineCoreRoot>
-    <SagaSharedRoot Condition="'$(SagaSharedRoot)' == '' and Exists('$(MSBuildThisFileDirectory)gameplay/runtime/Gaze.cs')">$(MSBuildThisFileDirectory)</SagaSharedRoot>
+    <SagaSharedRoot Condition="'$(SagaSharedRoot)' == '' and Exists('$(MSBuildThisFileDirectory)shared/gameplay/runtime/Gaze.cs')">$(MSBuildThisFileDirectory)shared</SagaSharedRoot>
   </PropertyGroup>
 </Project>

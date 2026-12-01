@@ -9,6 +9,7 @@ using System.Text.Json;
 using Wol.Engine.Imaging;
 using Wol.Engine.Install;
 using Wol.Engine.Install.PS2;
+using Wol.Games.Saga.Installation;
 
 namespace Wol.Games.Saga3.Installation;
 

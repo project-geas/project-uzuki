@@ -1,0 +1,25 @@
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition=" '$(GodotTargetPlatform)' == 'ios' ">net10.0-ios</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Wol.Games.Saga2</RootNamespace>
+    <AssemblyName>Saga2</AssemblyName>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GodotApiConfiguration Condition="'$(Configuration)' == 'Release' or '$(Configuration)' == 'ExportRelease'">Release</GodotApiConfiguration>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' or '$(Configuration)' == 'ExportRelease'">
+    <AllowedReferenceRelatedFileExtensions>.dll.config</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Release' or '$(Configuration)' == 'ExportRelease'">
+    <Compile Remove="tests/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Remove="gameplay/**/*.cs;tests/gameplay/**/*.cs;shared/**/*.cs" />
+    <ProjectReference Include="gameplay/Saga2.Gameplay.csproj" />
+  </ItemGroup>
+  <Import Project="$(WolEngineSdkRoot)/WolEngine.props" />
+  <Import Project="$(WolEngineCoreRoot)/WolEngine.PS2.props" />
+  <Import Project="$(WolEngineSdkRoot)/GodotApi.props" />
+</Project>

@@ -16,6 +16,10 @@
   <ItemGroup>
     <EmbeddedResource Include="installation/retail_digests.json" LogicalName="Wol.Games.Saga.Installation.RetailDigests" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SagaSharedRoot)' != ''">
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/*.cs" Link="shared/runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/installation/*.cs" Link="shared/installation/%(Filename)%(Extension)" />
+  </ItemGroup>
   <Import Project="$(WolEngineCoreRoot)/WolEngine.Core.props" />
   <Import Project="$(WolEngineCoreRoot)/WolEngine.PS2.props" />
 </Project>

@@ -62,8 +62,11 @@ jobs:
           sparse-checkout: |
             /global.json
             /Directory.Build.props
+            /shared/
             /gameplay/
             /tests/gameplay/
+            /ep2/gameplay/
+            /ep2/tests/gameplay/
             /ep3/gameplay/
             /ep3/tests/gameplay/
             /addons/wol_engine/platforms/*/portable/
@@ -72,6 +75,8 @@ jobs:
           dotnet-version: '10.0.403'
       - name: Check Episode I gameplay with only the portable core and no Godot backend
         run: dotnet run --project tests/gameplay/GameplayContracts.csproj -c Release
+      - name: Check Episode II gameplay with only the portable core and no Godot backend
+        run: dotnet run --project ep2/tests/gameplay/GameplayContracts.csproj -c Release
       - name: Check Episode III gameplay with only the portable core and no Godot backend
         run: dotnet run --project ep3/tests/gameplay/GameplayContracts.csproj -c Release
   player:
@@ -86,6 +91,12 @@ jobs:
           - os: windows-2022
             target: windows-x64
             game: ep1
+          - os: ubuntu-22.04
+            target: linux-x64
+            game: ep2
+          - os: windows-2022
+            target: windows-x64
+            game: ep2
           - os: ubuntu-22.04
             target: linux-x64
             game: ep3
@@ -132,7 +143,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        game: [ep1, ep3]
+        game: [ep1, ep2, ep3]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -206,7 +217,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   apple:
-    name: macOS & iOS (ep1 & ep3)
+    name: macOS & iOS (ep1, ep2 & ep3)
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
@@ -218,11 +229,11 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.403'
-      - name: Build, audit and verify macOS Universal players (ep1 & ep3)
+      - name: Build, audit and verify macOS Universal players (ep1, ep2 & ep3)
         shell: bash
         run: |
           set -o pipefail
-          for game in ep1 ep3; do
+          for game in ep1 ep2 ep3; do
             python tools/release.py macos-universal --game "$game" --version "$BUILD_VERSION" \
               2>&1 | tee "$RUNNER_TEMP/macos-$game-build.log" || {
                 echo "::error title=macOS $game build failed::$(tail -n 25 "$RUNNER_TEMP/macos-$game-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
@@ -249,7 +260,7 @@ jobs:
             -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security list-keychain -d user -s build.keychain
           security set-key-partition-list -S apple-tool:,apple: -s -k ci-signing build.keychain
-      - name: Build, audit and verify signed iOS players (ep1 & ep3)
+      - name: Build, audit and verify signed iOS players (ep1, ep2 & ep3)
         if: vars.IOS_TEAM_ID != ''
         shell: bash
         env:
@@ -257,7 +268,7 @@ jobs:
           TEAM_ID: ${{ vars.IOS_TEAM_ID }}
         run: |
           set -o pipefail
-          for game in ep1 ep3; do
+          for game in ep1 ep2 ep3; do
             python tools/release.py ios-arm64 --game "$game" --version "$BUILD_VERSION" \
               --team-id "$TEAM_ID" --signing-identity "$SIGNING_IDENTITY" \
               2>&1 | tee "$RUNNER_TEMP/ios-$game-build.log" || {
@@ -265,12 +276,12 @@ jobs:
                 exit 1
               }
           done
-      - name: Build and audit iOS projects without an Apple identity (ep1 & ep3)
+      - name: Build and audit iOS projects without an Apple identity (ep1, ep2 & ep3)
         if: vars.IOS_TEAM_ID == ''
         shell: bash
         run: |
           set -o pipefail
-          for game in ep1 ep3; do
+          for game in ep1 ep2 ep3; do
             python tools/release.py ios-arm64 --game "$game" --version "$BUILD_VERSION" --project-only \
               2>&1 | tee "$RUNNER_TEMP/ios-$game-build.log" || {
                 echo "::error title=iOS $game build failed::$(tail -n 25 "$RUNNER_TEMP/ios-$game-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"

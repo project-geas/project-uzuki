@@ -24,15 +24,15 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
         InstallPrompt: "This game runs only from your own copy of Xenosaga Episode I (US, SLUS-20469).\n"
             + "Choose your disc image (ISO). Its files are checked against the retail disc, "
             + "and the game's content is converted from it on this computer. Nothing from the disc is included with this game.",
-        FileFilter: "*.iso ; Disc image",
+        FileFilter: SagaAppDefaults.FileFilter,
         FileDialogTitle: "Choose your Xenosaga Episode I disc",
-        SettingsOriginalFrameRate: 30,
-        SettingsFooterNote: "Fullscreen uses the display's native resolution. The title and movies keep their 4:3.",
-        ControlActions: new[] { "ps_up", "ps_down", "ps_left", "ps_right", "ps_circle", "ps_cross", "ps_triangle", "ps_square", "ps_l1", "ps_r1", "ps_l2", "ps_r2", "ps_r3", "ps_start", "ps_select" },
-        ControlLabels: new[] { "Up", "Down", "Left", "Right", "○ Circle", "× Cross", "△ Triangle", "□ Square", "L1", "R1", "L2", "R2", "R3", "Start", "Select" },
+        SettingsOriginalFrameRate: SagaAppDefaults.OriginalFrameRate,
+        SettingsFooterNote: SagaAppDefaults.SettingsFooterNote,
+        ControlActions: SagaAppDefaults.ControlActions,
+        ControlLabels: SagaAppDefaults.ControlLabels,
         RequiredNativeClass: "NativePs2IopAudioSandbox",
-        VirtualWidth: 512,
-        VirtualHeight: 448);
+        VirtualWidth: SagaAppDefaults.VirtualWidth,
+        VirtualHeight: SagaAppDefaults.VirtualHeight);
 
     private readonly RetailCatalog _catalog = new();
     private readonly Dictionary<string, RasterImage> _rasterCache = new(StringComparer.Ordinal);

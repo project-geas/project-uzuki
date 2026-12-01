@@ -18,7 +18,8 @@
     <Compile Remove="tests/**/*.cs" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="gameplay/**/*.cs;tests/gameplay/**/*.cs;ep3/**/*.cs" />
+    <Compile Remove="gameplay/**/*.cs;tests/gameplay/**/*.cs;ep2/**/*.cs;ep3/**/*.cs;shared/**/*.cs" />
+    <Compile Include="$(SagaSharedRoot)/runtime/Presentation.cs" Link="shared/Presentation.cs" Condition="'$(SagaSharedRoot)' != '' and Exists('$(SagaSharedRoot)/runtime/Presentation.cs')" />
     <ProjectReference Include="gameplay/Saga.Gameplay.csproj" />
   </ItemGroup>
   <Import Project="$(WolEngineSdkRoot)/WolEngine.props" />
