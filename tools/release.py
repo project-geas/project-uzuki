@@ -415,7 +415,7 @@ class DesktopRelease:
         # failed build: the stage is a cache, and the next build makes another.
         with tempfile.TemporaryDirectory(prefix="saga-export-", dir=self.cache, ignore_cleanup_errors=True) as temp:
             stage = Path(temp)
-            for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "runtime", "gameplay", "scenes"):
+            for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
                 source = self.root / name
                 if source.is_dir():
                     shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))

@@ -113,9 +113,9 @@ class ReleasePreflightTests(unittest.TestCase):
 
     def test_fresh_checkout_stages_gameplay_installation_for_checks_and_export(self):
         # Git does not preserve the old, now-empty installation directory.
-        for name in ('project.godot', 'Saga.csproj', 'Saga.sln', 'Directory.Build.props', 'export_presets.cfg'):
+        for name in ('project.godot', 'Saga.csproj', 'Saga.sln', 'Directory.Build.props', 'export_presets.cfg', 'EngineBootstrap.cs'):
             (self.root / name).write_text('deliberate project fixture')
-        for name in ('runtime', 'gameplay/installation', 'scenes', 'tests'):
+        for name in ('gameplay/installation', 'scenes', 'tests'):
             (self.root / name).mkdir(parents=True)
         catalog = self.root / 'gameplay/installation/retail_digests.json'
         catalog.write_text('{"synthetic": "catalog fixture"}')
