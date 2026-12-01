@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Optimize>true</Optimize>
+    <RootNamespace>Wol.Games.Saga3</RootNamespace>
+    <AssemblyName>Saga3.Gameplay</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' != 'Debug'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <EmbedAllSources>false</EmbedAllSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="installation/retail_digests_disc1.json" LogicalName="Wol.Games.Saga3.Installation.RetailDigestsDisc1" />
+    <EmbeddedResource Include="installation/retail_digests_disc2.json" LogicalName="Wol.Games.Saga3.Installation.RetailDigestsDisc2" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SagaSharedRoot)' != ''">
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/Gaze.cs" Link="shared/Gaze.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/FieldActor.cs" Link="shared/FieldActor.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/FieldWindow.cs" Link="shared/FieldWindow.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/EffectDefinition.cs" Link="shared/EffectDefinition.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/EffectSimulation.cs" Link="shared/EffectSimulation.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/MessageLayout.cs" Link="shared/MessageLayout.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/TitleAttractState.cs" Link="shared/TitleAttractState.cs" />
+  </ItemGroup>
+  <Import Project="$(WolEngineCoreRoot)/WolEngine.Core.props" />
+  <Import Project="$(WolEngineCoreRoot)/WolEngine.PS2.props" />
+</Project>

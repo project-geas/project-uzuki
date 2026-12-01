@@ -64,12 +64,16 @@ jobs:
             /Directory.Build.props
             /gameplay/
             /tests/gameplay/
+            /ep3/gameplay/
+            /ep3/tests/gameplay/
             /addons/wol_engine/platforms/*/portable/
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.403'
-      - name: Check gameplay with only the portable core and no Godot backend
+      - name: Check Episode I gameplay with only the portable core and no Godot backend
         run: dotnet run --project tests/gameplay/GameplayContracts.csproj -c Release
+      - name: Check Episode III gameplay with only the portable core and no Godot backend
+        run: dotnet run --project ep3/tests/gameplay/GameplayContracts.csproj -c Release
   player:
     needs: [gameplay, build_tools]
     strategy:
@@ -78,13 +82,26 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: linux-x64
+            game: ep1
           - os: windows-2022
             target: windows-x64
+            game: ep1
           - os: macos-15
             target: macos-universal
+            game: ep1
+          - os: ubuntu-22.04
+            target: linux-x64
+            game: ep3
+          - os: windows-2022
+            target: windows-x64
+            game: ep3
+          - os: macos-15
+            target: macos-universal
+            game: ep3
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      GAME: ${{ matrix.game }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -102,22 +119,26 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python tools/release.py "$TARGET" --version "$BUILD_VERSION" \
+          python tools/release.py "$TARGET" --game "$GAME" --version "$BUILD_VERSION" \
             2>&1 | tee "$RUNNER_TEMP/player-build.log" || {
-              echo "::error title=$TARGET build failed::$(tail -n 25 "$RUNNER_TEMP/player-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              echo "::error title=$GAME $TARGET build failed::$(tail -n 25 "$RUNNER_TEMP/player-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
               exit 1
             }
       - name: Upload player archives only
         uses: actions/upload-artifact@v4
         with:
-          name: ProjectUzuki-${{ matrix.target }}
+          name: ProjectUzuki-${{ matrix.game }}-${{ matrix.target }}
           path: |
-            dist/ProjectUzuki-*.zip
-            dist/ProjectUzuki-*.zip.sha256
+            dist/ProjectUzuki*.zip
+            dist/ProjectUzuki*.zip.sha256
           if-no-files-found: error
           retention-days: 14
   android:
-    name: Android arm64
+    name: Android arm64 (${{ matrix.game }})
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [ep1, ep3]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
@@ -174,24 +195,28 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python tools/release.py android-arm64 --version "$BUILD_VERSION" \
+          python tools/release.py android-arm64 --game "${{ matrix.game }}" --version "$BUILD_VERSION" \
             --keystore "$RUNNER_TEMP/keys/release.keystore" \
             --keystore-user "$KEYSTORE_USER" --keystore-password "$KEYSTORE_PASSWORD" \
             2>&1 | tee "$RUNNER_TEMP/android-build.log" || {
-              echo "::error title=Android build failed::$(tail -n 25 "$RUNNER_TEMP/android-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              echo "::error title=Android ${{ matrix.game }} build failed::$(tail -n 25 "$RUNNER_TEMP/android-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
               exit 1
             }
       - name: Upload the Android player
         uses: actions/upload-artifact@v4
         with:
-          name: ProjectUzuki-android-arm64
+          name: ProjectUzuki-${{ matrix.game }}-android-arm64
           path: |
-            dist/ProjectUzuki-*.zip
-            dist/ProjectUzuki-*.zip.sha256
+            dist/ProjectUzuki*.zip
+            dist/ProjectUzuki*.zip.sha256
           if-no-files-found: error
           retention-days: 14
   ios:
-    name: iOS arm64
+    name: iOS arm64 (${{ matrix.game }})
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [ep1, ep3]
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -233,10 +258,10 @@ jobs:
           TEAM_ID: ${{ vars.IOS_TEAM_ID }}
         run: |
           set -o pipefail
-          python tools/release.py ios-arm64 --version "$BUILD_VERSION" \
+          python tools/release.py ios-arm64 --game "${{ matrix.game }}" --version "$BUILD_VERSION" \
             --team-id "$TEAM_ID" --signing-identity "$SIGNING_IDENTITY" \
             2>&1 | tee "$RUNNER_TEMP/ios-build.log" || {
-              echo "::error title=iOS build failed::$(tail -n 25 "$RUNNER_TEMP/ios-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              echo "::error title=iOS ${{ matrix.game }} build failed::$(tail -n 25 "$RUNNER_TEMP/ios-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
               exit 1
             }
       - name: Build and audit the iOS project without an Apple identity
@@ -244,18 +269,18 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python tools/release.py ios-arm64 --version "$BUILD_VERSION" --project-only \
+          python tools/release.py ios-arm64 --game "${{ matrix.game }}" --version "$BUILD_VERSION" --project-only \
             2>&1 | tee "$RUNNER_TEMP/ios-build.log" || {
-              echo "::error title=iOS build failed::$(tail -n 25 "$RUNNER_TEMP/ios-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              echo "::error title=iOS ${{ matrix.game }} build failed::$(tail -n 25 "$RUNNER_TEMP/ios-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
               exit 1
             }
       - name: Upload the iOS player
         uses: actions/upload-artifact@v4
         with:
-          name: ProjectUzuki-ios-arm64
+          name: ProjectUzuki-${{ matrix.game }}-ios-arm64
           path: |
-            dist/ProjectUzuki-*.zip
-            dist/ProjectUzuki-*.zip.sha256
+            dist/ProjectUzuki*.zip
+            dist/ProjectUzuki*.zip.sha256
           if-no-files-found: error
           retention-days: 14
   release:

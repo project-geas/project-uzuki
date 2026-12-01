@@ -360,6 +360,14 @@ class WorkflowVersionTests(unittest.TestCase):
         self.assertIn("format('v0.1.0-preview.main.{0}', github.run_id)", text)
         self.assertNotIn('github.run_number', text)
 
+    def test_workflow_and_release_script_support_both_ep1_and_ep3(self):
+        workflow = (Path(__file__).resolve().parents[2] / '.github/workflows/players.yml').read_text()
+        self.assertIn('game: ep1', workflow)
+        self.assertIn('game: ep3', workflow)
+        self.assertIn('ep3/tests/gameplay/GameplayContracts.csproj', workflow)
+        self.assertEqual(release_module.DesktopRelease.GAMES['ep1']['archive_prefix'], 'ProjectUzuki')
+        self.assertEqual(release_module.DesktopRelease.GAMES['ep3']['archive_prefix'], 'ProjectUzukiEp3')
+
 
 if __name__ == '__main__':
     unittest.main()

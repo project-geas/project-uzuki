@@ -41,13 +41,58 @@ class DesktopRelease:
     HOST_NATIVE = {"Linux": ("linux", "x86_64", "so"), "Windows": ("windows", "x86_64", "dll"),
                    "Darwin": ("macos", "universal", "dylib")}
 
+    GAMES = {
+        "ep1": {
+            "archive_prefix": "ProjectUzuki",
+            "csproj": "Saga.csproj",
+            "sln": "Saga.sln",
+            "deps_name": "Saga.deps.json",
+            "source_subdir": None,
+            "executables": {
+                "linux-x64": "ProjectUzuki.x86_64",
+                "windows-x64": "ProjectUzuki.exe",
+                "macos-universal": "Project Uzuki.app",
+                "android-arm64": "ProjectUzuki.apk",
+                "ios-arm64": "Project Uzuki.ipa",
+            },
+            "digest_files": ("gameplay/installation/retail_digests.json",),
+        },
+        "ep3": {
+            "archive_prefix": "ProjectUzukiEp3",
+            "csproj": "Saga3.csproj",
+            "sln": "Saga3.sln",
+            "deps_name": "Saga3.deps.json",
+            "source_subdir": "ep3",
+            "executables": {
+                "linux-x64": "ProjectUzukiEp3.x86_64",
+                "windows-x64": "ProjectUzukiEp3.exe",
+                "macos-universal": "Project Uzuki Ep3.app",
+                "android-arm64": "ProjectUzukiEp3.apk",
+                "ios-arm64": "Project Uzuki Ep3.ipa",
+            },
+            "digest_files": (
+                "ep3/gameplay/installation/retail_digests_disc1.json",
+                "ep3/gameplay/installation/retail_digests_disc2.json",
+                "gameplay/installation/retail_digests.json",
+            ),
+        },
+    }
+    SHARED_EP3_RUNTIME_FILES = (
+        "Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
+        "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs",
+    )
+
     def __init__(self, args):
         self.args = args
+        self.game = getattr(args, "game", "ep1") or "ep1"
+        self.game_config = self.GAMES[self.game]
         self.root = Path(__file__).resolve().parents[1]
         self.engine = self.root / "addons/wol_engine"
         self.cache = Path.home() / ".cache/saga-release-tools" / self.VERSION
         self.cache.mkdir(parents=True, exist_ok=True)
-        self.preset, self.native_platform, self.arch, self.executable = self.TARGETS[args.target or "linux-x64"]
+        target_key = args.target or "linux-x64"
+        self.preset, self.native_platform, self.arch, _ = self.TARGETS[target_key]
+        self.executable = self.game_config["executables"][target_key]
         #: The packages the ahead-of-time compiler used, for the iOS player's own notices.
         self.aot_packages = {}
 
@@ -319,7 +364,14 @@ class DesktopRelease:
 
     def audit(self, output):
         # Inspect loose files as well as the PCK, whose contents the exported player checks below.
-        retail = json.loads((self.root / "gameplay/installation/retail_digests.json").read_text())
+        game_cfg = getattr(self, "game_config", self.GAMES["ep1"])
+        retail = {}
+        for digest_rel in game_cfg["digest_files"]:
+            digest_path = self.root / digest_rel
+            if digest_path.is_file():
+                retail.update(json.loads(digest_path.read_text()))
+        if not retail:
+            raise RuntimeError("Missing retail digest catalog for audit.")
         retail_hashes = set(retail.values())
         retail_formats = {Path(name).suffix.lower() for name in retail} | {".str", ".xa", ".cue", ".iso", ".chd", ".img"}
         forbidden = {".cs", ".cpp", ".hpp", ".h", ".pdb", ".mdb", ".csproj", ".sln", ".cue", ".iso", ".chd", ".xml"}
@@ -401,7 +453,10 @@ class DesktopRelease:
                     raise RuntimeError("The player did not carry the engine's native library: " + native)
 
     def build(self):
-        output = Path(self.args.output or self.root / "dist" / self.args.target).resolve()
+        game = getattr(self, "game", "ep1")
+        game_cfg = getattr(self, "game_config", self.GAMES[game])
+        default_dir = self.args.target if game == "ep1" else f"{game}-{self.args.target}"
+        output = Path(self.args.output or self.root / "dist" / default_dir).resolve()
         if output.exists() and any(output.iterdir()):
             raise RuntimeError("Choose an empty output directory; existing files are not removed.")
         version = self.args.version
@@ -413,19 +468,40 @@ class DesktopRelease:
         # A whitelist prevents local discs, caches, test assets and unrelated engine content entering the exporter.
         # The editor may still hold the stage when the export ends, and a locked directory is not a
         # failed build: the stage is a cache, and the next build makes another.
-        with tempfile.TemporaryDirectory(prefix="saga-export-", dir=self.cache, ignore_cleanup_errors=True) as temp:
+        with tempfile.TemporaryDirectory(prefix=f"saga-{game}-export-", dir=self.cache, ignore_cleanup_errors=True) as temp:
             stage = Path(temp)
-            for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
-                source = self.root / name
-                if source.is_dir():
-                    shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
-                else:
-                    shutil.copy2(source, stage / name)
+            if game == "ep1":
+                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
+                    source = self.root / name
+                    if source.is_dir():
+                        shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
+                    else:
+                        shutil.copy2(source, stage / name)
+            else:
+                ep_root = self.root / game_cfg["source_subdir"]
+                for name in ("project.godot", "Saga3.csproj", "Saga3.sln", "export_presets.cfg", "gameplay", "runtime", "scenes"):
+                    source = ep_root / name
+                    if source.is_dir():
+                        shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
+                    else:
+                        shutil.copy2(source, stage / name)
+                for name in ("global.json", "Directory.Build.props"):
+                    shutil.copy2(self.root / name, stage / name)
+                shared_rt = stage / "shared/gameplay/runtime"
+                shared_rt.mkdir(parents=True)
+                for shared_file in self.SHARED_EP3_RUNTIME_FILES:
+                    shutil.copy2(self.root / "gameplay/runtime" / shared_file, shared_rt / shared_file)
+                shared_harness = stage / "shared/tests/harness"
+                shared_harness.mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", shared_harness / "Presentation.cs")
             # The staged project builds against the target's platform, not the host's.
             props = stage / "Directory.Build.props"
+            extra_props = f"    <WolEngineTarget>{self.args.target}</WolEngineTarget>\n"
+            if game == "ep3":
+                extra_props += "    <SagaSharedRoot>$(MSBuildThisFileDirectory)shared</SagaSharedRoot>\n"
             props.write_text(props.read_text().replace(
                 "<Project>",
-                "<Project>\n  <PropertyGroup>\n    <WolEngineTarget>" + self.args.target + "</WolEngineTarget>\n  </PropertyGroup>",
+                f"<Project>\n  <PropertyGroup>\n{extra_props}  </PropertyGroup>",
                 1))
             addon = stage / "addons/wol_engine"
             shutil.copytree(self.engine / "runtime", addon / "runtime")
@@ -482,8 +558,9 @@ class DesktopRelease:
                                         f'application/code_sign_identity_release="{self.args.signing_identity}"')
             preset.write_text(text)
             # The editor loads Debug autoloads during import; the player is published as ExportRelease.
-            self.run("dotnet", "build", stage / "Saga.csproj", "-c", "Debug", "--nologo")
-            self.run("dotnet", "build", stage / "Saga.csproj", "-c", "ExportRelease", "--nologo")
+            csproj = game_cfg["csproj"]
+            self.run("dotnet", "build", stage / csproj, "-c", "Debug", "--nologo")
+            self.run("dotnet", "build", stage / csproj, "-c", "ExportRelease", "--nologo")
             self.run(editor, "--headless", "--editor", "--import", "--path", stage, "--quit")
             command = [editor, "--headless", "--path", stage, "--export-release", self.preset, output / self.executable]
             if self.args.target == "android-arm64":
@@ -531,12 +608,13 @@ class DesktopRelease:
         shutil.copy2(self.engine / "licenses/PS1-SPU-LICENSE.txt", notices / "PS1-SPU-LICENSE.txt")
         # The self-contained .NET runtime is distributed under its own MIT/third-party notices.
         runtime_notices = 0
-        dependencies = {deps.name: deps.read_text() for deps in output.rglob("Saga.deps.json")}
+        deps_name = game_cfg["deps_name"]
+        dependencies = {deps.name: deps.read_text() for deps in output.rglob(deps_name)}
         if self.args.target == "android-arm64":
             # A phone's player carries its dependencies inside its own package.
             with zipfile.ZipFile(output / self.executable) as packed:
                 for name in packed.namelist():
-                    if name.endswith("Saga.deps.json"):
+                    if name.endswith(deps_name):
                         dependencies[name.rsplit("/", 1)[-1]] = packed.read(name).decode("utf-8")
         packages = set()
         for text in dependencies.values():
@@ -572,7 +650,7 @@ class DesktopRelease:
                 native = {name.rsplit("/", 1)[-1]: hashlib.sha256(packed.read(name)).hexdigest()
                           for name in packed.namelist() if "spatial" in name}
         manifest = {
-            "version": version, "target": self.args.target,
+            "game": game, "version": version, "target": self.args.target,
             **identity,
             "engine_commit": self.runtime["commit"],
             "engine_binary_commit": self.runtime.get("binary_commit", self.runtime["commit"]),
@@ -587,13 +665,14 @@ class DesktopRelease:
                 with (executable / "Contents/Info.plist").open("rb") as info:
                     executable = executable / "Contents/MacOS" / plistlib.load(info)["CFBundleExecutable"]
             executable.chmod(executable.stat().st_mode | 0o111)
-            with tempfile.TemporaryDirectory(prefix="saga-no-disc-", ignore_cleanup_errors=True) as empty:
+            with tempfile.TemporaryDirectory(prefix=f"saga-{game}-no-disc-", ignore_cleanup_errors=True) as empty:
                 self.run(executable, "--headless", "--", "--verify-package", "--install-root=" + empty, cwd=output)
-        archive = output.parent / f"ProjectUzuki-{version}-{self.args.target}.zip"
+        prefix = game_cfg["archive_prefix"]
+        archive = output.parent / f"{prefix}-{version}-{self.args.target}.zip"
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as packed:
             for file in sorted(output.rglob("*")):
                 if file.is_file():
-                    packed.write(file, Path("ProjectUzuki") / file.relative_to(output))
+                    packed.write(file, Path(prefix) / file.relative_to(output))
         archive.with_suffix(".zip.sha256").write_text(
             hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n",
             encoding="utf-8", newline="\n")
@@ -603,6 +682,7 @@ class DesktopRelease:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=DesktopRelease.TARGETS, nargs="?")
+    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I) or ep3 (Xenosaga III)")
     parser.add_argument("--version", default="development")
     parser.add_argument("--output")
     parser.add_argument("--vendor-runtime", nargs="+", metavar="SDK_ZIP", help="Vendor the upstream release SDKs; this maintainer operation is never run by CI")

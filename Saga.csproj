@@ -18,7 +18,7 @@
     <Compile Remove="tests/**/*.cs" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="gameplay/**/*.cs;tests/gameplay/**/*.cs" />
+    <Compile Remove="gameplay/**/*.cs;tests/gameplay/**/*.cs;ep3/**/*.cs" />
     <ProjectReference Include="gameplay/Saga.Gameplay.csproj" />
   </ItemGroup>
   <Import Project="$(WolEngineSdkRoot)/WolEngine.props" />
