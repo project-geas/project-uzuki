@@ -11,19 +11,19 @@ Project Uzuki is a C# consumer of [`wol-engine`](https://github.com/RakuenSoftwa
 flowchart LR
     subgraph Portable["Saga.Gameplay.csproj (50 files, 0 Godot refs)"]
         Inst["gameplay/installation/ (20 files)<br/>Disc reader, decoders, bytecode translator"]
-        Run["gameplay/runtime/ (23 files)<br/>RetailCatalog, SceneScript, GameState,<br/>RetailRigState, EffectSimulation,<br/>DefocusState, MessageLayout,<br/>Battle & Minigame sessions"]
+        Run["gameplay/runtime/ (30 files)<br/>SagaApp · GameSession · FieldMapState · SceneStageState<br/>FieldMenuSession · TitleAttractState · RetailCatalog<br/>SceneScript · GameState · RetailRigState · EffectSimulation<br/>DefocusState · MessageLayout · Battle & Minigame sessions"]
     end
 
     subgraph Core["WolEngine.Core + WolEngine.PS2 (Portable)"]
-        Contracts["IInstallHost · IPs2GraphicsLayout<br/>IPs2IopAudioSandbox · IPortableFieldPresentation<br/>IScreenOverlay · IUIOverlay · IAudioHost<br/>IPS2Disc · IMovie · IPS2MovieAudio"]
+        Contracts["IGameApp · IGameHost · WolGameAppAttribute<br/>IInstallHost · IPs2GraphicsLayout · IPs2IopAudioSandbox<br/>IPortableFieldPresentation · IScreenOverlay · IUIOverlay<br/>IAudioHost · IPS2Disc · IMovie · IPS2MovieAudio"]
     end
 
-    subgraph Host["Saga.csproj (7 Godot host files)"]
-        App["Startup · SettingsDialog · TitleSequence<br/>RetailContent · Presentation<br/>FieldMap · SceneStage"]
+    subgraph Host["Saga.csproj (0 Godot C# files)"]
+        App["EngineBootstrap.cs (19 lines)<br/>[assembly: WolGameApp(typeof(SagaApp))]<br/>scenes/startup/startup.tscn -> GodotGameHost"]
     end
 
     subgraph Engine["WolEngine.dll + libspatial (Godot 4.7.2)"]
-        Impl["GodotInstallHost · GodotPs2IopAudioSandbox<br/>GodotPortableFieldPresentation · GodotScreenOverlay<br/>GodotUIOverlay · GodotAudioHost · FieldScene · PS2Movie"]
+        Impl["GodotGameHost · EngineRuntime · GodotInstallHost<br/>GodotPs2IopAudioSandbox · GodotPortableFieldPresentation<br/>GodotScreenOverlay · GodotUIOverlay · GodotAudioHost<br/>FieldScene · PS2Movie"]
     end
 
     Portable --> Contracts
@@ -41,7 +41,7 @@ flowchart LR
 | --- | --- | --- |
 | `gameplay/Saga.Gameplay.csproj` | Portable .NET 10 library | **50 Godot-free files** (100% of Saga's runtime & game logic) referencing only `WolEngine.Core` and `WolEngine.PS2`. |
 | `gameplay/installation/` | Disc install & decoders (20 files) | `RetailDisc`, `RetailArchive`, `ArxArchive`, `RetailExecutable`, `RetailNames`, `RetailScene`, `RetailUndu`, `RetailEffect`, `RetailJoint`, `RetailMotion`, `RetailModel`, `RetailAsset`, `RetailSheet`, `JavaClass`, `ScriptPackage`, `SceneTranslation`, `SystemFont`, `SystemSounds`, `TitleConversion`, `RetailInstallation`, plus `retail_digests.json`. |
-| `gameplay/runtime/` | Portable runtime & rules (23 files) | `RetailCatalog`, `SceneScript`, `ISceneHost`, `GameState`, `FieldPlace`, `FieldActor`, `FieldWindow`, `FieldMenu`, `Gaze`, `RetailRigState`, `EffectDefinition`, `EffectSimulation`, `DefocusState`, `MessageLayout`, `BattleRules`, `BattleSession`, `PokerRules`, `PokerSession`, `SlotsRules`, `SlotsSession`, `XenocardRules`, `XenocardSession`, `AgwsArenaRules`, `AgwsArenaSession`. |
+| `gameplay/runtime/` | Portable runtime & rules (30 files) | `SagaApp`, `GameSession`, `FieldMapState`, `SceneStageState`, `FieldMenuSession`, `TitleAttractState`, `RetailCatalog`, `SceneScript`, `ISceneHost`, `GameState`, `FieldPlace`, `FieldActor`, `FieldWindow`, `FieldMenu`, `Gaze`, `RetailRigState`, `EffectDefinition`, `EffectSimulation`, `DefocusState`, `MessageLayout`, `BattleRules`, `BattleSession`, `PokerRules`, `PokerSession`, `SlotsRules`, `SlotsSession`, `XenocardRules`, `XenocardSession`, `AgwsArenaRules`, `AgwsArenaSession`. |
 | `EngineBootstrap.cs` | Entry registration (1 file, 19 lines, 0 `using Godot;`) | `[assembly: WolGameApp(typeof(SagaApp))]` + `[ModuleInitializer]` calling `EngineRuntime.Initialize()`. |
 | `scenes/startup/startup.tscn` | Godot launch scene (0 `.cs` files) | Attaches `res://addons/wol_engine/runtime/host/GodotGameHost.cs` directly. |
 | `addons/wol_engine/` | Vendored binary engine SDK | Prebuilt `WolEngine.Core.dll`, `WolEngine.PS2.dll`, `WolEngine.dll`, `GodotSharp.dll`, `libspatial.*`, licenses, and `VENDOR.json` across all 5 targets. |
@@ -72,10 +72,10 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    Startup["Startup.cs<br/>Verify install or run installer<br/>(--install-disc / --verify-package)"] --> Title["TitleSequence.cs<br/>Logos -> Title -> Settings -> New Game / Continue"]
+    Startup["GodotGameHost (wol-engine)<br/>Verify install or run installer<br/>(--install-disc / --verify-package)"] --> Title["SagaApp / GameSession<br/>Logos -> Title -> Settings -> New Game / Continue"]
     Title --> Movie["PS2Movie (IMovie)<br/>Prologue & Opening .pss"]
-    Title --> Stage["SceneStage.cs<br/>181 Cutscenes (SceneScript + RetailRigState + EffectSimulation)"]
-    Stage --> Field["FieldMap.cs<br/>387 Field Places (Walkmesh, NPCs, Breakables, Radar)"]
+    Title --> Stage["SceneStageState<br/>181 Cutscenes (SceneScript + RetailRigState + EffectSimulation)"]
+    Stage --> Field["FieldMapState<br/>387 Field Places (Walkmesh, NPCs, Breakables, Radar)"]
     Field --> Battle["BattleSession & Minigame Sessions<br/>Driven over IUIOverlay"]
     Field --> Stage
     Battle --> Field

@@ -20,7 +20,7 @@ An independent, unofficial C# runtime for **Xenosaga Episode I: Der Wille zur Ma
 
 ## Downloads & Supported Platforms
 
-Automated preview builds are published to [GitHub Releases](https://github.com/RakuenSoftware/saga/releases) for all 5 targets:
+Automated preview builds are published to [GitHub Releases](https://github.com/project-geas/project-uzuki/releases) for all 5 targets:
 
 | Platform | Archive | Notes |
 | --- | --- | --- |
@@ -141,6 +141,6 @@ Rendering checks (`*_render.tscn`) run on an isolated headless compositor (`game
 
 ## License
 
-Project Uzuki is licensed under **AGPL-3.0-only** — see [LICENSE](LICENSE).
+Project Uzuki is licensed under **AGPL-3.0-only** — see [LICENSE](LICENSE), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 Third-party software (Godot Engine, .NET runtime, `wol-engine` dependencies) retains its own licenses under `distribution/` and `addons/wol_engine/licenses/`.
 Xenosaga Episode I is © Bandai Namco Entertainment / Monolith Soft; this project is an independent, unofficial runtime and contains none of its data.

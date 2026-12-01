@@ -141,7 +141,23 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
             "ps_r1" => GameAction.R1,
             _ => GameAction.None,
         };
-        return mapped != GameAction.None && _session.HandleAction(mapped);
+        if (mapped != GameAction.None && _session.HandleAction(mapped)) return true;
+        if (_session.Stage == GameStage.Field)
+        {
+            int fieldKey = action switch
+            {
+                "ps_circle" => FieldWindow.ConfirmKey,
+                "ps_cross" => FieldMapState.KeyCancel,
+                "ps_square" => FieldMapState.KeyShoot,
+                "ps_up" => FieldMapState.KeyUp,
+                "ps_down" => FieldMapState.KeyDown,
+                "ps_left" => FieldMapState.KeyLeft,
+                "ps_right" => FieldMapState.KeyRight,
+                _ => 0,
+            };
+            if (fieldKey != 0 && _field.HandleKey(fieldKey)) return true;
+        }
+        return false;
     }
 
     public bool HandleRawKey(int key) => _session.Stage == GameStage.Field && _field.HandleKey(key);
