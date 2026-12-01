@@ -584,6 +584,37 @@ public static class RetailModel
         }
 
         /// <summary>
+        /// Folds a triangle's three texture coordinates together so quads spanning [0, 1] or [n, n+1] keep their
+        /// full [0, 1] span instead of collapsing the upper edge back to 0.
+        /// </summary>
+        public (Vector2 A, Vector2 B, Vector2 C) TriangleCoordinates(float sA, float tA, float sB, float tB, float sC, float tC)
+        {
+            var (uA, uB, uC) = FoldAxis(sA * Width, sB * Width, sC * Width, WindowX, WindowWidth, MaskU);
+            var (vA, vB, vC) = FoldAxis(tA * Height, tB * Height, tC * Height, WindowY, WindowHeight, MaskV);
+            return (new Vector2(uA, vA), new Vector2(uB, vB), new Vector2(uC, vC));
+        }
+
+        private static (float A, float B, float C) FoldAxis(float a, float b, float c, int window, int size, int mask)
+        {
+            float min = MathF.Min(a, MathF.Min(b, c));
+            float max = MathF.Max(a, MathF.Max(b, c));
+            if (max - min <= size + 1e-3f)
+            {
+                float period = mask > 0 ? mask + 1 : size;
+                float origin = mask > 0 ? 0f : window;
+                float shift = MathF.Floor((min - origin) / period) * period;
+                return (
+                    Math.Clamp((a - origin - shift) / size, 0f, 1f),
+                    Math.Clamp((b - origin - shift) / size, 0f, 1f),
+                    Math.Clamp((c - origin - shift) / size, 0f, 1f));
+            }
+            return (
+                (Fold(a, window, size, mask) - window) / size,
+                (Fold(b, window, size, mask) - window) / size,
+                (Fold(c, window, size, mask) - window) / size);
+        }
+
+        /// <summary>
         /// The texel a coordinate falls on inside a window: masked into it when the window keeps a mask, and folded
         /// around it otherwise.
         /// </summary>
@@ -856,9 +887,14 @@ public static class RetailModel
         for (int i = 0; i + 2 < count; i++)
         {
             bool turn = i % 2 == 1;
-            AddCorner(positions, textures, vertexColors, bones, weights, group.Bones, turn ? i + 2 : i, haveNormals, part);
-            AddCorner(positions, textures, vertexColors, bones, weights, group.Bones, i + 1, haveNormals, part);
-            AddCorner(positions, textures, vertexColors, bones, weights, group.Bones, turn ? i : i + 2, haveNormals, part);
+            int a = turn ? i + 2 : i, b = i + 1, c = turn ? i : i + 2;
+            var (uvA, uvB, uvC) = part.Texture.TriangleCoordinates(
+                positions[a].W, textures[a].W,
+                positions[b].W, textures[b].W,
+                positions[c].W, textures[c].W);
+            AddCorner(positions, textures, vertexColors, bones, weights, group.Bones, a, haveNormals, uvA, part);
+            AddCorner(positions, textures, vertexColors, bones, weights, group.Bones, b, haveNormals, uvB, part);
+            AddCorner(positions, textures, vertexColors, bones, weights, group.Bones, c, haveNormals, uvC, part);
         }
         return at;
     }
@@ -951,13 +987,13 @@ public static class RetailModel
 
     /// <summary>One corner of a triangle: its position, its normal, its texture coordinate and its colour.</summary>
     private static void AddCorner(Vector4[] positions, Vector4[] textures, SurfaceColor[] vertexColors, int[] bones, float[] weights,
-        IReadOnlyList<int> list, int corner, bool haveNormals, Part part)
+        IReadOnlyList<int> list, int corner, bool haveNormals, Vector2 uv, Part part)
     {
         var position = positions[corner];
         var texture = textures[corner];
         part.Vertices.Add(new Vector3(position.X, position.Y, position.Z));
         if (haveNormals) part.Normals.Add(new Vector3(texture.X, texture.Y, texture.Z));
-        part.Uv.Add(part.Texture.Coordinate(position.W, texture.W));
+        part.Uv.Add(uv);
         part.Colors.Add(vertexColors[corner]);
         // The bone the vertex follows: the retail's own index names the block's list of bones, counted in fours.
         var names = new int[BoneLanes];

@@ -544,6 +544,16 @@ public sealed class FieldMapState
         // The camera watches the ground of the camera floor it belongs to, and stays within it.
         if (_areas.TryGetValue(camera, out var area))
             _portableField.SetCameraLimits(new Vector2(area.MinX, area.MinZ), new Vector2(area.MaxX, area.MaxZ));
+        ApplyFog(camera);
+    }
+
+    private void ApplyFog(int camera)
+    {
+        if (_portableField == null) return;
+        if (_fogs.TryGetValue(camera, out var fog) && fog.Far > fog.Near)
+            _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, fog.Far);
+        else
+            _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 0f, 0f);
     }
 
     /// <summary>
@@ -2037,7 +2047,7 @@ public sealed class FieldMapState
     {
         int camera = call.Ints[0];
         float near = call.Floats[0], far = call.Floats[1];
-        var colour = new Vector4(call.Ints[2] / 255f, call.Ints[3] / 255f, call.Ints[4] / 255f, call.Ints[5] / 255f);
+        var colour = new Vector4(call.Ints[1] / 255f, call.Ints[2] / 255f, call.Ints[3] / 255f, call.Ints[4] / 255f);
         if (near <= 0f && far <= 0f) { _fogs.Remove(camera); return; }
         _fogs[camera] = (colour, near, far);
     }
@@ -2062,11 +2072,6 @@ public sealed class FieldMapState
                 _portableField.PrepareDirectionalLight(id);
                 _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
             }
-        }
-        if (_fogs.Count > 0)
-        {
-            var fog = _fogs.OrderBy(entry => entry.Key).First().Value;
-            if (fog.Far > fog.Near) _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, fog.Far);
         }
         ApplyPointLights();
     }

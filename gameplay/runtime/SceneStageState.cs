@@ -1521,7 +1521,7 @@ public sealed class SceneStageState
     private void SetFog(NativeCall call)
     {
         float near = call.Floats[0], far = call.Floats[1];
-        var colour = new Rgba32((byte)Math.Clamp(call.Ints[2], 0, 255), (byte)Math.Clamp(call.Ints[3], 0, 255), (byte)Math.Clamp(call.Ints[4], 0, 255), (byte)Math.Clamp(call.Ints[5], 0, 255));
+        var colour = new Rgba32((byte)Math.Clamp(call.Ints[1], 0, 255), (byte)Math.Clamp(call.Ints[2], 0, 255), (byte)Math.Clamp(call.Ints[3], 0, 255), (byte)Math.Clamp(call.Ints[4], 0, 255));
         if (far > near) _portableField.SetDepthFog(colour, near, far);
     }
 

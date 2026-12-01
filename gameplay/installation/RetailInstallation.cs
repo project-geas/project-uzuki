@@ -22,7 +22,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 14;
+    public const int Schema = 15;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
