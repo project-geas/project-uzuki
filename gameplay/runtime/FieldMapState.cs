@@ -42,10 +42,11 @@ public sealed class FieldMapState
     /// <summary>
     /// One of the place's cameras: where it stands in relation to the player and how much of the map it sees.
     /// </summary>
-    /// <param name="Azimuth">The direction the camera stands in, in degrees.</param>
+    /// <param name="Pitch">The elevation angle the camera looks down from, in degrees.</param>
+    /// <param name="Azimuth">The horizontal direction the camera stands in, in degrees.</param>
     /// <param name="Distance">How far the camera stands from the player.</param>
     /// <param name="Field">How much the camera sees, in degrees.</param>
-    public readonly record struct CameraPreset(float Azimuth, float Distance, float Field);
+    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field);
 
     /// <summary>
     /// The height the retail's field camera looks down from: every camera of the retail starts with this angle, and
@@ -523,20 +524,22 @@ public sealed class FieldMapState
         // A map that names no camera under the player keeps the place's first camera.
         if (camera == 0 || !_cameras.ContainsKey(camera))
             camera = _cameras.OrderBy(entry => entry.Key).First().Key;
-        UseCamera(camera);
+        UseCamera(camera, snap: true);
     }
 
     /// <summary>
     /// Uses one of the place's cameras: the one the stage script sets, watching the ground of its own camera floor.
     /// </summary>
     /// <param name="camera">The number the stage script names that camera with.</param>
-    private void UseCamera(int camera)
+    /// <param name="snap">True on initial place load to place the camera immediately without lerping from the origin.</param>
+    private void UseCamera(int camera, bool snap = false)
     {
         if (!_cameras.TryGetValue(camera, out var preset)) return;
         _camera = camera;
         if (_portableField == null) return;
-        _portableField.SetCameraGeometry(preset.Distance, preset.Field, DegToRad(preset.Azimuth), CameraPitch);
-        float ticks = _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
+        float pitch = preset.Pitch > 0f ? preset.Pitch : CameraPitch;
+        _portableField.SetCameraGeometry(preset.Distance, preset.Field, DegToRad(preset.Azimuth), pitch);
+        float ticks = !snap && _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
         _portableField.FollowCamera(_playerId.ToString(), ticks);
         // The camera watches the ground of the camera floor it belongs to, and stays within it.
         if (_areas.TryGetValue(camera, out var area))
@@ -1636,10 +1639,10 @@ public sealed class FieldMapState
             ["xeno/Stage.setColor(FFF)V"] = (_, call) => _stageColour = new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], 1f),
             // The fog of one of the stage's cameras.
             ["xeno/Camera.setFog(IFFFFIIII)V"] = (_, call) => Fog(call),
-            // One of the place's cameras: the direction it stands in, how far it stands from the player and how
-            // much it sees. The angles and the field of view are in degrees.
+            // One of the place's cameras: pitch (Floats[0], negative looking down), azimuth (Floats[1]),
+            // roll (Floats[2]), distance from the player (Floats[3]), and vertical FOV (Floats[4]) in degrees.
             ["xeno/Camera.setCFAnglePers(IFFFFF)V"] = (_, call) => _cameras[call.Ints[0]] = new CameraPreset(
-                call.Floats[0], call.Floats[3], call.Floats[4]),
+                -call.Floats[0], call.Floats[1], call.Floats[3], call.Floats[4]),
             // The map's points: a layout manager holds the group of points it places actors at.
             ["xeno/util/Layout.getManager(I)Lxeno/util/Layout;"] = (scene, call) =>
             {
@@ -2045,7 +2048,9 @@ public sealed class FieldMapState
         if (_portableField == null) return;
         if (!_lights.TryGetValue(CurrentLightSet(), out var lights))
         {
-            _portableField.SetAmbientLight(ToRgba32(new Vector4(0.3f, 0.3f, 0.35f, 1f)));
+            _portableField.SetAmbientLight(ToRgba32(new Vector4(0.65f, 0.65f, 0.7f, 1f)));
+            _portableField.PrepareDirectionalLight("light1");
+            _portableField.SetDirectionalLight("light1", ToRgba32(new Vector4(0.85f, 0.85f, 0.9f, 1f)), new Vector3(0.4f, -0.8f, 0.4f));
         }
         else
         {
@@ -2612,7 +2617,7 @@ public sealed class FieldMapState
         else
         {
             var b = BuildEulerYxzBasis(
-                DegToRad(-_cameraTurn.X),
+                DegToRad(_cameraTurn.X),
                 DegToRad(_cameraTurn.Y),
                 DegToRad(-(_cameraTurn.Z + _cameraRoll)));
             _portableField.SetCameraTransform(_cameraPlace, _cameraPlace - b.Z, b.Y);

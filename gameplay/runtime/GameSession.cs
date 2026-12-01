@@ -190,19 +190,22 @@ public sealed class GameSession : IDisposable
     public void Process(double delta)
     {
         if (_movie is not { } movie || _paused) return;
-        _movieClock += delta;
+        // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.
+        if (_movieShown > 0) _movieClock += Math.Min(delta, 0.1);
         int wanted = (int)(_movieClock * movie.FrameRate);
+        MoviePicture? latest = null;
         while (_movieShown <= wanted)
         {
             if (movie.TryReadPicture(out var picture) && picture is { } frame)
             {
                 _movieShown++;
-                _host.ShowMovieFrame(frame);
+                latest = frame;
                 continue;
             }
             _movieOver = true;
             break;
         }
+        if (latest is { } finalFrame) _host.ShowMovieFrame(finalFrame);
         if (_movieOver && (!_audio.IsPlaying("movie") || _movieClock >= _movieLength))
         {
             if (Stage == GameStage.Scene) MovieDone();

@@ -122,7 +122,12 @@ public sealed class RetailCatalog : IDisposable
         var entry = _assets[name] ?? throw new InvalidDataException($"The installation is missing {name}. Install from your disc again.");
         string path = Path.Combine(_content, (string)entry["file"]!);
         if (_verified.Contains(name)) return path;
-        if (!File.Exists(path) || Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))) != (string)entry["sha256"]!)
+        if (!File.Exists(path))
+            throw new InvalidDataException($"The installed {name} is missing or damaged. Install from your disc again.");
+        string digest;
+        using (var stream = File.OpenRead(path))
+            digest = Convert.ToHexStringLower(SHA256.HashData(stream));
+        if (digest != (string)entry["sha256"]!)
             throw new InvalidDataException($"The installed {name} is missing or damaged. Install from your disc again.");
         _verified.Add(name);
         return path;
@@ -155,7 +160,8 @@ public sealed class RetailCatalog : IDisposable
     {
         string key = index == 0 ? "logo_publisher" : "logo_developer";
         return _assets.TryGetPropertyValue(key, out var node)
-            && node?.GetValue<string>() is { } rel
+            && node is JsonObject obj
+            && (string?)obj["file"] is { } rel
             && rel.EndsWith(".ipu", StringComparison.OrdinalIgnoreCase);
     }
 

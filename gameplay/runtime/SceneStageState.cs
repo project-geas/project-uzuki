@@ -1757,7 +1757,7 @@ public sealed class SceneStageState
         else
         {
             var b = BuildEulerYxzBasis(
-                DegToRad(-_activeCamera.Rotation.X),
+                DegToRad(_activeCamera.Rotation.X),
                 DegToRad(_activeCamera.Rotation.Y),
                 DegToRad(-(_activeCamera.Rotation.Z + _activeCamera.Roll)));
             _portableField.SetCameraTransform(eye, eye - b.Z, b.Y);

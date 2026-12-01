@@ -65,8 +65,8 @@ public partial class FieldContracts : Node
             // The place's camera: where it stands in relation to the player and how much it sees.
             if (field.Cameras.Count != 1) throw new InvalidOperationException($"The place 210 should hold {field.Cameras.Count} cameras, not 1.");
             var camera = field.Cameras[1];
-            if (Mathf.Abs(camera.Azimuth + 28f) > 0.001f || Mathf.Abs(camera.Distance - 10f) > 0.001f || Mathf.Abs(camera.Field - 25f) > 0.001f)
-                throw new InvalidOperationException($"The place 210's camera should stand at -28 degrees, 10 units away and see 25 degrees, not {camera}.");
+            if (Mathf.Abs(camera.Pitch - 28f) > 0.001f || Mathf.Abs(camera.Azimuth) > 0.001f || Mathf.Abs(camera.Distance - 10f) > 0.001f || Mathf.Abs(camera.Field - 25f) > 0.001f)
+                throw new InvalidOperationException($"The place 210's camera should stand at pitch 28, azimuth 0, 10 units away and see 25 degrees, not {camera}.");
 
             // The map's camera zones: the zone under the player names the camera that watches it.
             if (field.Camera != 1)
