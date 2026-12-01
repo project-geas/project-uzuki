@@ -236,6 +236,13 @@ public sealed class RetailInstallation
                         faceSheets.TryAdd(model, character[..character.LastIndexOf('.')] + ".xtx");
                         faces[Asset(character)] = Asset(model);
                     }
+                    foreach (string actorAsset in held)
+                    {
+                        string faceFile = actorAsset + "_face" + RetailNames.ModelExtension;
+                        if (!data.Contains(faceFile)) continue;
+                        models.Add(faceFile);
+                        faceSheets.TryAdd(faceFile, actorAsset + ".xtx");
+                    }
                     places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
                     {
                         ["map"] = place.Map,

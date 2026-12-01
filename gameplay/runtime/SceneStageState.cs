@@ -574,7 +574,9 @@ public sealed class SceneStageState
         if (name == null) return;
         int index = Model(name);
         string actor = "character" + _actors++;
-        if (!_portableField.AddActor(actor, index, Vector3.Zero)) return;
+        var initialPos = new Vector3(Number(peer, "px"), Number(peer, "py"), Number(peer, "pz"));
+        var initialRot = new Vector3(Number(peer, "rx"), Number(peer, "ry"), Number(peer, "rz"));
+        if (!_portableField.AddActor(actor, index, initialPos)) return;
         // A character with a skeleton is drawn through the bones its motions move.
         if (Skeleton(name) is { } skeleton)
         {
@@ -587,7 +589,9 @@ public sealed class SceneStageState
         Face(actor, name);
         _peers[peer] = actor;
         _loaded = peer;
-        _characters.Add(new Character(name, actor, Vector3.Zero, Vector3.Zero, Vector3.One, true, null));
+        _characters.Add(new Character(name, actor, initialPos, initialRot, Vector3.One, true, null));
+        if (initialPos != Vector3.Zero || initialRot != Vector3.Zero)
+            SetActorPose(actor, initialPos, initialRot, Vector3.One);
     }
 
     /// <summary>
@@ -598,8 +602,11 @@ public sealed class SceneStageState
     /// <param name="model">The model of the character, as the place names it.</param>
     private void Face(string actor, string model)
     {
-        if (_place == null || !_place.Faces.TryGetValue(model, out var face) || face == null) return;
-        if (_catalog == null || !_catalog.HasAsset($"actor/{face}")) return;
+        if (_catalog == null) return;
+        string? face = _place != null && _place.Faces.TryGetValue(model, out var listed) ? listed : null;
+        if (face == null && _catalog.HasAsset($"actor/{model}_face"))
+            face = model + "_face";
+        if (face == null || !_catalog.HasAsset($"actor/{face}")) return;
         if (Skeleton(face) is not { } skeleton) return;
         int index = Model(face);
         string drawn = "face" + _faces.Count;
@@ -1093,11 +1100,10 @@ public sealed class SceneStageState
     /// <param name="script">The object the script keeps, which writes where its character stands.</param>
     private void Move(object? script)
     {
-        object? owner = Holder(script);
-        if (owner == null) return;
+        if (script == null) return;
         string actor = ActorOf(script);
         if (actor.Length == 0) return;
-        var position = new Vector3(Number(owner, "px"), Number(owner, "py"), Number(owner, "pz"));
+        var position = new Vector3(Number(script, "px"), Number(script, "py"), Number(script, "pz"));
         SetActorPose(actor, position, Angles(actor), SizeOf(actor));
         Replace(actor, position, Angles(actor), SizeOf(actor), _portableField.ActorVisible(actor));
     }
@@ -1106,11 +1112,10 @@ public sealed class SceneStageState
     /// <param name="script">The object the script keeps, which writes which way its character faces.</param>
     private void Turn(object? script)
     {
-        object? owner = Holder(script);
-        if (owner == null) return;
+        if (script == null) return;
         string actor = ActorOf(script);
         if (actor.Length == 0) return;
-        var angles = new Vector3(Number(owner, "rx"), Number(owner, "ry"), Number(owner, "rz"));
+        var angles = new Vector3(Number(script, "rx"), Number(script, "ry"), Number(script, "rz"));
         Facing(actor, angles);
     }
 
@@ -1893,11 +1898,16 @@ public sealed class SceneStageState
     /// <summary>A light's colour as the stage's colour tints it.</summary>
     private Vector4 Tint(Vector4 colour) => new(colour.X * _stageColour.X, colour.Y * _stageColour.Y, colour.Z * _stageColour.Z, colour.W);
 
+    // PS2 GS lighting is computed in display-referred (gamma) space; encode to sRGB bytes so Godot's linear
+    // shader pass decodes back to the retail light intensity rather than darkening shadows by ~v^2.2.
     private static Rgba32 ToRgba32(Vector4 c) => new(
-        (byte)Math.Clamp(c.X * 255f, 0f, 255f),
-        (byte)Math.Clamp(c.Y * 255f, 0f, 255f),
-        (byte)Math.Clamp(c.Z * 255f, 0f, 255f),
+        ToSrgbByte(c.X),
+        ToSrgbByte(c.Y),
+        ToSrgbByte(c.Z),
         (byte)Math.Clamp(c.W * 255f, 0f, 255f));
+
+    private static byte ToSrgbByte(float v) =>
+        (byte)Math.Clamp(MathF.Pow(Math.Clamp(v, 0f, 1f), 1f / 2.2f) * 255f, 0f, 255f);
 
     private void SetActorPose(string actor, Vector3 position, Vector3 anglesDeg, Vector3 size)
     {
