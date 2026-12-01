@@ -71,8 +71,8 @@ public static class RetailModel
     /// </summary>
     public const int NoGroup = -1;
 
-    /// <summary>The group's own structure: its payload's offset and size, its flags, its texture and shader names.</summary>
-    private const int PayloadOffset = 0x24, PayloadSize = 0x28, MaterialFlags = 0xc0, TextureName = 0x150, ShaderName = 0x170;
+    /// <summary>The group's own structure: its payload's offset and size, its flags, its material opacity, its texture and shader names.</summary>
+    private const int PayloadOffset = 0x24, PayloadSize = 0x28, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, TextureName = 0x150, ShaderName = 0x170;
 
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
@@ -189,6 +189,9 @@ public static class RetailModel
         var surfaces = new Dictionary<string, Surface>();
         var drawn = new List<string>();
         for (int index = 0; index < groups.Count; index++)
+        {
+            // Specular-only overlay groups (e.g. eye cornea lenses with 0% diffuse opacity) carry no diffuse surface.
+            if (groups[index].Alpha <= 0.001f) continue;
             foreach (var part in groups[index].Parts)
             {
                 string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}";
@@ -203,7 +206,12 @@ public static class RetailModel
                 surface.Vertices.AddRange(part.Vertices);
                 surface.Uv.AddRange(part.Uv);
                 surface.Normals.AddRange(part.Normals);
-                surface.Colors.AddRange(part.Colors);
+                float alpha = groups[index].Alpha;
+                if (alpha >= 0.999f)
+                    surface.Colors.AddRange(part.Colors);
+                else
+                    foreach (var c in part.Colors)
+                        surface.Colors.Add(new SurfaceColor(c.R, c.G, c.B, c.A * alpha));
                 // The bones the vertices follow, counted from the model's own lowest bone.
                 if (named)
                 {
@@ -213,6 +221,7 @@ public static class RetailModel
                     surface.Weights.AddRange(part.Weights);
                 }
             }
+        }
         var list = new List<Surface>();
         foreach (string key in drawn) list.Add(surfaces[key]);
         // A surface is drawn as one mesh, so every part of it must be bound to the joints in the same way.
@@ -385,6 +394,9 @@ public static class RetailModel
 
         /// <summary>Whether the retail draws the group without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
+
+        /// <summary>Material diffuse opacity (<c>0..1</c>) from header offset <c>+0xc4</c>.</summary>
+        public float Alpha { get; init; } = 1f;
 
         /// <summary>
         /// The runs of strips the group is drawn in: each with the material in force while it is drawn, because a
@@ -654,6 +666,7 @@ public static class RetailModel
             // The map's blocks carry their lighting in their colours, so the retail draws them without a light; the
             // blocks with per-vertex normal indices are lit by point lights instead.
             Unshaded = map && (flags & NormalIndices) == 0,
+            Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
             Matrices = matrices,
             Bones = Bones(matrices),
         };

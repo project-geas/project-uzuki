@@ -1275,25 +1275,10 @@ public sealed class SceneStageState
         if (entry < 0 || entry >= _motions.Count) return;
         var curve = _motions.Motions[entry];
         if (curve == null) return;
-        // A motion moves one skeleton: match exact name or numeric variant suffix (e.g. SHION -> SHION_3).
-        if (!SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        // A motion moves one skeleton: match exact name or numeric/_H variant (e.g. SHION -> SHION_3 / SHION_H).
+        if (!RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
         rig.Play(curve, motion.Start, motion.End, motion.Speed, motion.Loop);
         SyncRig(actor, rig);
-    }
-
-    private static bool SkeletonMatches(string motionSkeleton, string rigSkeleton)
-    {
-        if (string.Equals(motionSkeleton, rigSkeleton, StringComparison.Ordinal)) return true;
-        return IsNumericVariant(rigSkeleton, motionSkeleton) || IsNumericVariant(motionSkeleton, rigSkeleton);
-    }
-
-    private static bool IsNumericVariant(string candidate, string baseName)
-    {
-        if (candidate.Length <= baseName.Length + 1 || !candidate.StartsWith(baseName, StringComparison.Ordinal) || candidate[baseName.Length] != '_')
-            return false;
-        for (int i = baseName.Length + 1; i < candidate.Length; i++)
-            if (!char.IsAsciiDigit(candidate[i])) return false;
-        return true;
     }
 
     /// <summary>The number a field of an object the script holds holds; zero when it has no such field.</summary>

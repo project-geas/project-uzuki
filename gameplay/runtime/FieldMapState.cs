@@ -176,6 +176,9 @@ public sealed class FieldMapState
     private readonly Dictionary<string, RetailRigState> _rigs = new();
     private readonly Dictionary<string, RetailJoint> _skeletons = new(StringComparer.Ordinal);
     private RetailMotion.Pack? _motions;
+    private RetailMotion.Pack? _playerMotions;
+    private Vector3 _playerLastPos;
+    private bool _playerMoving;
     private double _rigTickAccum;
 
     /// <summary>The rig attached to a field actor node, or null when unrigged.</summary>
@@ -431,6 +434,9 @@ public sealed class FieldMapState
         _rigs.Clear();
         _rigTickAccum = 0;
         _motions = found.Stage.Length > 0 && catalog.MotionPack(found.Stage) is { } motions ? new RetailMotion.Pack(motions) : null;
+        _playerMotions = Player != null && PlayerFieldPack(Player.Model) is { Length: > 0 } cfName && catalog.MotionPack(cfName) is { } cfBytes
+            ? new RetailMotion.Pack(cfBytes) : null;
+        _playerMoving = false;
         var modelBindings = new List<(string NodeId, string Model)>();
         string prefix;
         int number = models.Count;
@@ -494,16 +500,47 @@ public sealed class FieldMapState
                 if (texture.Length > 0 && !textures.ContainsKey(texture))
                     throw new InvalidOperationException($"The place {place} is drawn with a picture that is not installed: {texture}.");
             }
+        var staticModels = new List<PortableModel>();
+        var actorModels = new List<PortableModel>();
+        if (found.Map.Length > 0 && models.Count > 0)
+        {
+            staticModels.Add(models[0]);
+            for (int i = 1; i < models.Count; i++) actorModels.Add(models[i]);
+        }
+        else
+        {
+            actorModels.AddRange(models);
+        }
+        var staticObjects = new List<PortableSceneObject>();
+        var dynamicActors = new List<PortableSceneObject>();
+        foreach (var obj in objects)
+        {
+            if (obj.Id == "0") staticObjects.Add(obj);
+            else dynamicActors.Add(obj);
+        }
         var document = new PortableFieldDocument
         {
             Walkmeshes = found.Map.Length > 0 ? Walkmeshes(catalog, found.Map) : [],
-            Models = models,
-            Objects = objects,
+            Models = staticModels,
+            Objects = staticObjects,
         };
         if (!_portableField.LoadField(document, textures))
             throw new InvalidOperationException($"The engine refused the map {found.Map}.");
-        AttachRigs(modelBindings);
+        if (actorModels.Count > 0 && !_portableField.LoadModels(actorModels, textures))
+            throw new InvalidOperationException($"The engine refused the actors of {found.Map}.");
+        foreach (var obj in dynamicActors)
+        {
+            if (!_portableField.AddActor(obj.Id, obj.ModelIndex, obj.Position)) continue;
+            var rot = RetailJoint.JointBasis.RotationY(obj.RotationRadians.Y);
+            var basis = new System.Numerics.Matrix4x4(
+                rot.X.X, rot.X.Y, rot.X.Z, 0f,
+                rot.Y.X, rot.Y.Y, rot.Y.Z, 0f,
+                rot.Z.X, rot.Z.Y, rot.Z.Z, 0f,
+                0f, 0f, 0f, 1f);
+            _portableField.SetActorBasisTransform(obj.Id, obj.Position, basis);
+        }
         AttachPlayer();
+        AttachRigs(modelBindings);
         _group = _playerId >= 0 && _portableField.HasActor(_playerId.ToString()) ? GroupAt(_portableField.ActorPosition(_playerId.ToString())) : 0;
         ApplyActors();
         // The player walks on the map's floor while it has the control of its own actor.
@@ -1480,11 +1517,51 @@ public sealed class FieldMapState
             if (actor.Motion >= 0) PlayActorMotion(actor);
             ApplyActorGroups(actor);
         }
+        if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
+            && _rigs.TryGetValue(_playerId.ToString(), out var playerRig)
+            && RetailJoint.SkeletonMatches(idle.Name, playerRig.Skeleton))
+        {
+            playerRig.Play(idle, -1, -1, 1f, loop: true);
+            SyncRig(_playerId.ToString(), playerRig);
+            if (_portableField != null && _portableField.HasActor(_playerId.ToString()))
+                _playerLastPos = _portableField.ActorPosition(_playerId.ToString());
+        }
+    }
+
+    private static string PlayerFieldPack(string model)
+    {
+        if (model.Contains("shion", StringComparison.OrdinalIgnoreCase)) return "shion_cf";
+        if (model.Contains("kosmos", StringComparison.OrdinalIgnoreCase)) return "kosmos_cf";
+        if (model.Contains("ziggy", StringComparison.OrdinalIgnoreCase)) return "ziggy_cf";
+        if (model.Contains("momo", StringComparison.OrdinalIgnoreCase)) return "momo_cf";
+        if (model.Contains("chaos", StringComparison.OrdinalIgnoreCase)) return "chaos_cf";
+        if (model.Contains("jr", StringComparison.OrdinalIgnoreCase)) return "jr_cf";
+        return "";
     }
 
     private void AdvanceRigs(double delta)
     {
         if (_rigs.Count == 0) return;
+        if (_playerControl && _playerId >= 0 && _playerMotions is { Count: > 2 } && _portableField != null)
+        {
+            string playerKey = _playerId.ToString();
+            if (_portableField.HasActor(playerKey) && _rigs.TryGetValue(playerKey, out var playerRig))
+            {
+                var pos = _portableField.ActorPosition(playerKey);
+                bool moving = Vector3.DistanceSquared(pos, _playerLastPos) > 1e-6f;
+                _playerLastPos = pos;
+                if (moving != _playerMoving)
+                {
+                    _playerMoving = moving;
+                    var curve = _playerMotions.Motions[moving ? 2 : 0];
+                    if (curve != null && RetailJoint.SkeletonMatches(curve.Name, playerRig.Skeleton))
+                    {
+                        playerRig.Play(curve, -1, -1, 1f, loop: true);
+                        SyncRig(playerKey, playerRig);
+                    }
+                }
+            }
+        }
         _rigTickAccum += delta;
         const double step = 1.0 / 30.0;
         while (_rigTickAccum >= step)
@@ -1513,7 +1590,7 @@ public sealed class FieldMapState
         int entry = (actor.Motion - 1) & 0xff;
         if (entry < 0 || entry >= _motions.Count) return;
         var curve = _motions.Motions[entry];
-        if (curve == null || curve.Name != rig.Skeleton) return;
+        if (curve == null || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
         rig.Play(curve, start, end, speed > 0f ? speed : 1f, actor.Loops);
         SyncRig(nodeId, rig);
     }

@@ -64,6 +64,40 @@ public sealed class RetailJoint
     /// <summary>The skeleton's name, as the retail names it ("KOSMOS").</summary>
     public string Name { get; private set; } = "";
 
+    /// <summary>
+    /// Whether a motion curve set targeting <paramref name="motionSkeleton"/> can drive a rig with
+    /// <paramref name="rigSkeleton"/> (matching exact names as well as numeric and <c>_H</c> high-poly variants
+    /// that share the same body joint hierarchy).
+    /// </summary>
+    public static bool SkeletonMatches(string motionSkeleton, string rigSkeleton)
+    {
+        if (string.Equals(motionSkeleton, rigSkeleton, StringComparison.Ordinal)) return true;
+        return string.Equals(SkeletonBase(motionSkeleton), SkeletonBase(rigSkeleton), StringComparison.Ordinal);
+    }
+
+    private static string SkeletonBase(string name)
+    {
+        ReadOnlySpan<char> span = name;
+        while (true)
+        {
+            if (span.EndsWith("_H", StringComparison.Ordinal) && span.Length > 2)
+            {
+                span = span[..^2];
+                continue;
+            }
+            int sep = span.LastIndexOf('_');
+            if (sep > 0 && sep + 1 < span.Length)
+            {
+                bool digits = true;
+                for (int i = sep + 1; i < span.Length; i++)
+                    if (!char.IsAsciiDigit(span[i])) { digits = false; break; }
+                if (digits) { span = span[..sep]; continue; }
+            }
+            break;
+        }
+        return span.Length == name.Length ? name : span.ToString();
+    }
+
     /// <summary>The version of the format the file is written in.</summary>
     public int Version { get; }
 

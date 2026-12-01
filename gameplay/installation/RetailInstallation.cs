@@ -207,6 +207,7 @@ public sealed class RetailInstallation
                             break;
                         }
                 }
+                var faceSheets = new Dictionary<string, string>(StringComparer.Ordinal);
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);
@@ -232,6 +233,7 @@ public sealed class RetailInstallation
                         string model = FaceModel(data, names, characterId);
                         if (model.Length == 0) continue;
                         models.Add(model);
+                        faceSheets.TryAdd(model, character[..character.LastIndexOf('.')] + ".xtx");
                         faces[Asset(character)] = Asset(model);
                     }
                     places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)] = new JsonObject
@@ -255,7 +257,7 @@ public sealed class RetailInstallation
 
                 progress("Converting the game's models…");
                 foreach (string model in models)
-                    ConvertActor(_host, data, normals, model, Asset(model), stage, files);
+                    ConvertActor(_host, data, normals, model, Asset(model), stage, files, faceSheets.GetValueOrDefault(model));
 
                 progress("Translating the game's stage scripts…");
                 Directory.CreateDirectory(Path.Combine(stage, "script"));
@@ -285,6 +287,14 @@ public sealed class RetailInstallation
                     string volume = $"mtnpack/{script}.arc";
                     if (archive.Contains(volume))
                         ExtractStageCameras(ArxArchive.Extract(archive.Read(volume)), script, stage, files);
+                }
+                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf" })
+                {
+                    string member = $"motion/{packName}.fpk";
+                    if (!data.Contains(member)) continue;
+                    string motion = $"motion/{packName}.fpk";
+                    File.WriteAllBytes(Path.Combine(stage, motion), ArxArchive.Extract(data.Read(member)));
+                    files[$"motion/{packName}"] = motion;
                 }
 
                 progress("Converting the game's effects…");
@@ -505,7 +515,7 @@ public sealed class RetailInstallation
     /// <param name="asset">The name the installation holds the character under.</param>
     /// <param name="stage">The directory the installation is written into.</param>
     /// <param name="files">The assets the installation holds, which the character's own files are added to.</param>
-    public static void ConvertActor(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string model, string asset, string stage, SortedDictionary<string, string> files)
+    public static void ConvertActor(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string model, string asset, string stage, SortedDictionary<string, string> files, string? fallbackSheet = null)
     {
         var converted = RetailModel.Convert(ArxArchive.Extract(data.Read(model)), normals, apart: true);
         Directory.CreateDirectory(Path.Combine(stage, "actor", asset));
@@ -520,8 +530,16 @@ public sealed class RetailInstallation
             File.WriteAllBytes(Path.Combine(stage, joints), data.Read(skeleton));
             files[$"actor/{asset}/skeleton"] = joints;
         }
-        // A few models carry their pictures inside themselves and have no sheet of their own; they are drawn plain.
+        // Face models share their character's texture sheet rather than carrying a separate _face.xtx; a few other
+        // models carry no sheet of their own and are drawn plain.
         string sheet = model[..model.LastIndexOf('.')] + ".xtx";
+        if (!data.Contains(sheet) && fallbackSheet is { Length: > 0 } && data.Contains(fallbackSheet))
+            sheet = fallbackSheet;
+        if (!data.Contains(sheet) && model.EndsWith("_face.lex", StringComparison.Ordinal))
+        {
+            string stripped = model[..^"_face.lex".Length] + ".xtx";
+            if (data.Contains(stripped)) sheet = stripped;
+        }
         if (!data.Contains(sheet))
         {
             foreach (var surface in converted.Surfaces) surface.TextureName = "";
