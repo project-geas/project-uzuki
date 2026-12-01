@@ -1237,6 +1237,14 @@ public sealed class SceneStageState
         }
         // The character's rig plays the motion: the motion the script names, the frames of it that play and how fast.
         if (!_rigs.TryGetValue(actor, out var rig) || _motions == null) return;
+        // 0x80000000 stops the current motion and returns the rig to its rest pose; pack 0 motions belong to the
+        // character's base idle/talk bank rather than the scene's .fpk pack, so clear any scene root-motion offset.
+        if (motion.Id == int.MinValue || ((motion.Id >> 8) & 0xff) == 0)
+        {
+            rig.Stop();
+            SyncRig(actor, rig);
+            return;
+        }
         // A motion names a pack by its high bits and a motion in it by its low ones, counted from one.
         int entry = (motion.Id - 1) & 0xff;
         if (entry < 0 || entry >= _motions.Count) return;

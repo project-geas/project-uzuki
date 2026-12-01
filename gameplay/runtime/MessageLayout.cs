@@ -114,7 +114,8 @@ public static class MessageLayout
             return;
         }
         float originX = windowX + OffsetX;
-        float originY = windowY + OffsetY + TextOffsetY;
+        float effectiveY = windowY > 0 ? windowY : ScreenHeight - DefaultHeight - OffsetY;
+        float originY = effectiveY + TextOffsetY;
         var glyphs = new List<OverlayGlyph>();
         for (int row = 0; row < lines.Count; row++)
         {
@@ -160,7 +161,7 @@ public static class MessageLayout
         for (int i = 0; i < text.Length && lines.Count < maxLines; i++)
         {
             char ch = text[i];
-            if (ch == '\n') continue;
+            if (ch == '\r') continue;
             if (ch == '\n')
             {
                 FinishLine();
