@@ -564,9 +564,20 @@ public sealed class FieldMapState
         _portableField.SetCameraGeometry(preset.Distance, preset.Field, DegToRad(preset.Azimuth), pitch);
         float ticks = !snap && _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
         _portableField.FollowCamera(_playerId.ToString(), ticks);
-        // The camera watches the ground of the camera floor it belongs to, and stays within it.
+        // The camera watches the ground of the camera floor it belongs to, and stays within it (plus any setCFLock axis locks).
+        const float Unbounded = 1e6f;
+        float minX = -Unbounded, minZ = -Unbounded, maxX = Unbounded, maxZ = Unbounded;
         if (_areas.TryGetValue(camera, out var area))
-            _portableField.SetCameraLimits(new Vector2(area.MinX, area.MinZ), new Vector2(area.MaxX, area.MaxZ));
+        {
+            minX = area.MinX; minZ = area.MinZ;
+            maxX = area.MaxX; maxZ = area.MaxZ;
+        }
+        if (_cameraLock.TryGetValue(camera, out var camLock))
+        {
+            if ((camLock.Mask & 1) != 0) minX = maxX = camLock.Point.X;
+            if ((camLock.Mask & 4) != 0) minZ = maxZ = camLock.Point.Z;
+        }
+        _portableField.SetCameraLimits(new Vector2(minX, minZ), new Vector2(maxX, maxZ));
         ApplyFog(camera);
     }
 
@@ -1100,11 +1111,16 @@ public sealed class FieldMapState
         if (show && window != null)
         {
             Vector2? pos = window.X > 0 || window.Y > 0 ? new Vector2(window.X / 2f, window.Y / 2f) : null;
-            Vector2? size = pos != null ? new Vector2(MathF.Max(RetailScreen.X / 2f - window.X, 120f), MathF.Max(RetailScreen.Y / 2f - window.Y, 40f)) : null;
+            Vector2? size = pos != null
+                ? new Vector2(
+                    MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
+                    MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 56f))
+                : null;
             var markerSize = size ?? new Vector2(300f, 64f);
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
-            string body = window.Speaker.Length > 0 ? $"{window.Speaker}\n{window.Text}" : window.Text;
-            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, Marker: marker));
+            string text = window.Text.Trim('\r', '\n');
+            string body = window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text;
+            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker));
             _windowOpen = true;
         }
         else if (_windowOpen)

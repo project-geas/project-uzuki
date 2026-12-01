@@ -53,6 +53,9 @@ public sealed class FieldWindow
     /// <summary>The lines the window shows now.</summary>
     private readonly List<string> _buffer = new();
 
+    /// <summary>Whether the current input line has already appended text to the last entry of <see cref="_buffer"/>.</summary>
+    private bool _lineOpen;
+
     /// <summary>The pages the window has shown, for the checks.</summary>
     private readonly List<Page> _pages = new();
 
@@ -103,7 +106,10 @@ public sealed class FieldWindow
     public void Print(IEnumerable<string> lines)
     {
         foreach (string line in lines)
+        {
             foreach (Part part in Parts(line)) _queue.Enqueue(part);
+            _queue.Enqueue(new Part("eol", "", 0));
+        }
         if (_ended) _ended = false;
         Take();
     }
@@ -160,12 +166,18 @@ public sealed class FieldWindow
             {
                 case "label": _speaker = part.Text; break;
                 case "waitkey":
+                    _lineOpen = false;
                     _wait = part.Number;
                     _pages.Add(new Page(_speaker, _buffer.ToArray(), part.Number));
                     return;
-                case "clear": _buffer.Clear(); break;
-                case "close": _ended = true; _buffer.Clear(); _queue.Clear(); return;
-                case "": if (part.Text.Length > 0) _buffer.Add(part.Text); break;
+                case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; break;
+                case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _queue.Clear(); return;
+                case "eol": _lineOpen = false; break;
+                case "":
+                    if (part.Text.Length == 0) break;
+                    if (_lineOpen && _buffer.Count > 0) _buffer[^1] += part.Text;
+                    else { _buffer.Add(part.Text); _lineOpen = true; }
+                    break;
                 default: break;
             }
         }
