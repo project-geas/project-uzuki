@@ -151,6 +151,17 @@ public sealed class RetailCatalog : IDisposable
         return null;
     }
 
+    public bool HasIpuLogo(int index)
+    {
+        string key = index == 0 ? "logo_publisher" : "logo_developer";
+        return _assets.TryGetPropertyValue(key, out var node)
+            && node?.GetValue<string>() is { } rel
+            && rel.EndsWith(".ipu", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public IMovie? OpenLogoMovie(int index) =>
+        HasIpuLogo(index) ? Ps2IpuMovie.Open(Asset(index == 0 ? "logo_publisher" : "logo_developer")) : null;
+
     public IMovie OpenOpeningMovie(int index) => PS2Movie.Open(_openingMoviePaths[index]);
 
     public IMovie? OpenSceneMovie(string name)
@@ -170,7 +181,11 @@ public sealed class RetailCatalog : IDisposable
         {
             if (RetailInstallation.VoiceStreams[i].Id == id)
             {
-                audio.PlayOgg(channelId, Asset(RetailInstallation.VoiceStreams[i].Asset), volumeDb);
+                string path = Asset(RetailInstallation.VoiceStreams[i].Asset);
+                if (path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+                    audio.PlayWav(channelId, File.ReadAllBytes(path), volumeDb);
+                else
+                    audio.PlayOgg(channelId, path, volumeDb);
                 return true;
             }
         }

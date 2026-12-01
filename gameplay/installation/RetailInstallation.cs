@@ -91,7 +91,6 @@ public sealed class RetailInstallation
     /// <summary>Installs from <paramref name="discPath"/> (an ISO). Throws with a player-facing message on rejection.</summary>
     public JsonObject Install(string discPath, Action<string> progress)
     {
-        string ffmpeg = Executable("ffmpeg"), ffprobe = Executable("ffprobe");
         Directory.CreateDirectory(Root);
         string content = Path.Combine(Root, "content");
         Directory.CreateDirectory(content);
@@ -107,24 +106,19 @@ public sealed class RetailInstallation
             {
                 var data = new RetailArchive(disc, 0);
 
-                progress("Converting the logos…");
+                progress("Installing the logos…");
                 foreach (var (member, asset, frames) in Logos)
                 {
-                    string movie = Path.Combine(stage, member);
-                    File.WriteAllBytes(movie, data.Read(member));
-                    string converted = asset + ".ogv";
-                    // Every IPU picture becomes one frame at 30 per second. The decoder runs on one thread: threaded IPU
-                    // decoding drops pictures nondeterministically. Theora writes a repeated picture as an empty
-                    // packet, so the frames are counted as packets.
-                    Run(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "fatal", "-y", "-threads", "1", "-f", "ipu", "-i", movie,
-                        "-vf", $"settb=1/{MovieRate},setpts=N", "-fps_mode", "passthrough",
-                        "-an", "-c:v", "libtheora", "-q:v", "8", "-pix_fmt", "yuv420p", Path.Combine(stage, converted));
-                    File.Delete(movie);
-                    var video = JsonNode.Parse(Run(ffprobe, "-v", "error", "-count_packets", "-select_streams", "v:0",
-                        "-show_entries", "stream=width,height,nb_read_packets", "-of", "json", Path.Combine(stage, converted)))!["streams"]![0]!;
-                    if ((int)video["width"]! != MovieWidth || (int)video["height"]! != MovieHeight || int.Parse((string)video["nb_read_packets"]!) != frames)
-                        throw new InvalidDataException($"The converted {member} does not match the retail picture.");
-                    files[asset] = converted;
+                    string installed = asset + ".ipu";
+                    string path = Path.Combine(stage, installed);
+                    File.WriteAllBytes(path, data.Read(member));
+                    using (var parsed = Ps2IpuMovie.Open(path))
+                    {
+                        if (parsed.Width != MovieWidth || parsed.Height != MovieHeight || parsed.FrameCount != frames
+                            || !parsed.TryReadPicture(out var first) || first is not { })
+                            throw new InvalidDataException($"The logo movie {member} does not match the retail picture.");
+                    }
+                    files[asset] = installed;
                 }
 
                 progress("Converting the title screen…");
@@ -174,16 +168,14 @@ public sealed class RetailInstallation
                     files[asset] = installed;
                 }
 
-                progress("Converting the opening's voices…");
+                progress("Installing the opening's voices…");
                 foreach (var (_, set, member, asset, rate, expected) in VoiceStreams)
                 {
                     IPS2MovieAudio voice = PS2MovieAudio.Interleaved(sets[set].Read(member), rate, 2, VoiceInterleave);
                     if (Math.Abs(voice.Seconds - expected) > 0.5) throw new InvalidDataException($"The voice stream {member} does not match the retail disc.");
-                    string sound = Path.Combine(stage, asset + ".wav"), converted = asset + ".ogg";
-                    File.WriteAllBytes(sound, Wav(voice));
-                    Run(ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "fatal", "-y", "-i", sound, "-c:a", "libvorbis", "-q:a", "6", Path.Combine(stage, converted));
-                    File.Delete(sound);
-                    files[asset] = converted;
+                    string sound = asset + ".wav";
+                    File.WriteAllBytes(Path.Combine(stage, sound), Wav(voice));
+                    files[asset] = sound;
                 }
 
                 progress("Translating the opening's scene scripts…");
@@ -618,31 +610,6 @@ public sealed class RetailInstallation
         writer.Write(audio.Pcm);
         writer.Flush();
         return stream.ToArray();
-    }
-
-    internal static string Executable(string name)
-    {
-        foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-        {
-            foreach (string candidate in new[] { name, name + ".exe" })
-            {
-                string path = Path.Combine(directory, candidate);
-                if (File.Exists(path)) return path;
-            }
-        }
-        throw new FileNotFoundException($"Installing requires {name} (FFmpeg) on PATH to convert the game's movies.");
-    }
-
-    internal static string Run(string executable, params string[] arguments)
-    {
-        var start = new ProcessStartInfo(executable) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (string argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new IOException($"Could not start {executable}.");
-        var error = process.StandardError.ReadToEndAsync();
-        string output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0) throw new IOException($"{Path.GetFileName(executable)} failed: {error.Result.Trim()}");
-        return output;
     }
 
     /// <summary>Deletes content generations that the current manifest no longer references.</summary>

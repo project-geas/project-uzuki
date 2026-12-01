@@ -183,7 +183,7 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     void IGameSessionHost.ClearMoviePicture() => _host.ClearMoviePicture();
 
     void IGameSessionHost.ApplyStageView(GameStage stage) => _host.SetStageLayout(
-        showVideo: stage is GameStage.Publisher or GameStage.Developer,
+        showVideo: stage is GameStage.Publisher or GameStage.Developer && !_catalog.HasIpuLogo((int)stage),
         show2DScreen: stage == GameStage.Title,
         showNotice: stage is GameStage.NewGame or GameStage.Continue,
         showFrame: stage != GameStage.Field,

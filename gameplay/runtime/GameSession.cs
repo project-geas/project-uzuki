@@ -409,7 +409,8 @@ public sealed class GameSession : IDisposable
         {
             case GameStage.Publisher:
             case GameStage.Developer:
-                _host.PlayLogo((int)stage);
+                if (_catalog.OpenLogoMovie((int)stage) is { } logoMovie) StartMovie(logoMovie);
+                else _host.PlayLogo((int)stage);
                 break;
             case GameStage.Title:
                 Attract.Start();
@@ -448,8 +449,11 @@ public sealed class GameSession : IDisposable
         _movieLength = movie.Sound.Seconds;
         _movieShown = 0;
         _movieOver = false;
-        _audio.PlayPcm("movie", movie.Sound.Pcm, movie.Sound.SampleRate, movie.Sound.Channels == 2);
-        _audio.SetPaused("movie", false);
+        if (movie.Sound.Pcm.Length > 0)
+        {
+            _audio.PlayPcm("movie", movie.Sound.Pcm, movie.Sound.SampleRate, movie.Sound.Channels == 2);
+            _audio.SetPaused("movie", false);
+        }
     }
 
     private void StopMovie()
