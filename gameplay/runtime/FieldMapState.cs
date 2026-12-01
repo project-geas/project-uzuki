@@ -69,6 +69,7 @@ public sealed class FieldMapState
     private readonly Dictionary<int, (int Mask, Vector3 Point)> _cameraLock = new();
     private readonly Dictionary<int, bool> _cameraPedestalHokan = new();
     private readonly Dictionary<int, (Vector4 Colour, float Near, float Far)> _fogs = new();
+    private readonly Dictionary<int, float> _fogMaxDensity = new();
     private readonly Dictionary<int, int[]> _mapGroups = new();
     private readonly Dictionary<string, Dictionary<int, int[]>> _actorGroups = new();
     private readonly HashSet<int> _hiddenMapGroups = new();
@@ -386,31 +387,42 @@ public sealed class FieldMapState
         RunPlace(catalog, place, entrance);
         var found = Place ?? throw new InvalidOperationException($"The place {place} is not installed.");
 
-        var map = catalog.Map(found.Map);
-        LoadCameras(catalog, found.Map);
-        LoadGroups(catalog, found.Map);
         var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
         var models = new List<PortableModel>();
         var objects = new List<PortableSceneObject>();
-
-        // The map the place shows is the first model of the scene.
-        string prefix = "map/";
-        var mapGroups = new Dictionary<int, List<int>>();
-        for (int surfaceIndex = 0; surfaceIndex < map.Surfaces.Count; surfaceIndex++)
-        {
-            var surface = map.Surfaces[surfaceIndex];
-            if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
-                textures[prefix + surface.TextureName] = _loadImage!($"map/{found.Map}/{surface.TextureName}");
-            if (surface.Group != RetailModel.NoGroup)
-            {
-                if (!mapGroups.TryGetValue(surface.Group, out var list)) mapGroups[surface.Group] = list = [];
-                list.Add(surfaceIndex);
-            }
-        }
         _mapGroups.Clear();
-        foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
-        models.Add(RetailModel.ToPortableModel(map.Surfaces, prefix));
-        objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
+        if (found.Map.Length > 0)
+        {
+            var map = catalog.Map(found.Map);
+            LoadCameras(catalog, found.Map);
+            LoadGroups(catalog, found.Map);
+
+            // The map the place shows is the first model of the scene.
+            string mapPrefix = "map/";
+            var mapGroups = new Dictionary<int, List<int>>();
+            for (int surfaceIndex = 0; surfaceIndex < map.Surfaces.Count; surfaceIndex++)
+            {
+                var surface = map.Surfaces[surfaceIndex];
+                if (surface.TextureName.Length > 0 && !textures.ContainsKey(mapPrefix + surface.TextureName))
+                    textures[mapPrefix + surface.TextureName] = _loadImage!($"map/{found.Map}/{surface.TextureName}");
+                if (surface.Group != RetailModel.NoGroup)
+                {
+                    if (!mapGroups.TryGetValue(surface.Group, out var list)) mapGroups[surface.Group] = list = [];
+                    list.Add(surfaceIndex);
+                }
+            }
+            foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
+            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix));
+            objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
+        }
+        else
+        {
+            _zoneVertices = Array.Empty<Vector3>();
+            _zoneTriangles = Array.Empty<(int, int, int)>();
+            _zoneCameras = Array.Empty<int>();
+            _areas.Clear();
+            _groups = Array.Empty<int>();
+        }
 
         // Every actor the stage script placed is a model of its own, drawn where the script put it.
         _actorNodes.Clear();
@@ -420,7 +432,8 @@ public sealed class FieldMapState
         _rigTickAccum = 0;
         _motions = found.Stage.Length > 0 && catalog.MotionPack(found.Stage) is { } motions ? new RetailMotion.Pack(motions) : null;
         var modelBindings = new List<(string NodeId, string Model)>();
-        int number = 1;
+        string prefix;
+        int number = models.Count;
         // The player comes first: the game puts the actor under the player's control on the map itself.
         if (Player is { } player)
         {
@@ -483,7 +496,7 @@ public sealed class FieldMapState
             }
         var document = new PortableFieldDocument
         {
-            Walkmeshes = Walkmeshes(catalog, found.Map),
+            Walkmeshes = found.Map.Length > 0 ? Walkmeshes(catalog, found.Map) : [],
             Models = models,
             Objects = objects,
         };
@@ -519,7 +532,17 @@ public sealed class FieldMapState
     /// </remarks>
     private void ApplyCamera()
     {
-        if (_cameras.Count == 0 || _playerId < 0) return;
+        if (_playerId < 0) return;
+        if (_cameras.Count == 0)
+        {
+            if (_portableField != null)
+            {
+                _portableField.SetCameraGeometry(12f, 40f, 0f, CameraPitch);
+                _portableField.FollowCamera(_playerId.ToString(), 0f);
+                ApplyFog(0);
+            }
+            return;
+        }
         int camera = ZoneAt();
         // A map that names no camera under the player keeps the place's first camera.
         if (camera == 0 || !_cameras.ContainsKey(camera))
@@ -551,9 +574,18 @@ public sealed class FieldMapState
     {
         if (_portableField == null) return;
         if (_fogs.TryGetValue(camera, out var fog) && fog.Far > fog.Near)
-            _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, fog.Far);
+        {
+            float maxDensity = _fogMaxDensity.TryGetValue(camera, out var d) ? d : 1f;
+            if (maxDensity <= 0.001f)
+            {
+                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+                return;
+            }
+            float effectiveFar = fog.Near + (fog.Far - fog.Near) / Math.Clamp(maxDensity, 0.05f, 1f);
+            _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, effectiveFar);
+        }
         else
-            _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 0f, 0f);
+            _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
     }
 
     /// <summary>
@@ -1601,6 +1633,7 @@ public sealed class FieldMapState
         _lights.Clear();
         ResetGlobalPointLights();
         _fogs.Clear();
+        _fogMaxDensity.Clear();
         _cameras.Clear();
         _cameraHokan.Clear();
         _cameraLock.Clear();
@@ -1841,13 +1874,19 @@ public sealed class FieldMapState
                 _portableField?.SetCameraPerspective(_cameraFov, _cameraNear, _cameraFar);
             },
             ["xeno/Camera.setMode(I)V"] = (_, call) => _cameraMode = call.Ints[0],
-            ["xeno/Camera.resetFog(I)V"] = (_, call) => _fogs.Remove(call.Ints[0]),
+            ["xeno/Camera.resetFog(I)V"] = (_, call) => { _fogs.Remove(call.Ints[0]); _fogMaxDensity.Remove(call.Ints[0]); if (call.Ints[0] == _camera) ApplyFog(_camera); },
             ["xeno/Camera.change()V"] = (_, _) => { _scriptedCamera = true; ApplyScriptedCamera(); },
             ["xeno/Camera.changeID(III)V"] = (_, call) => { _scriptedCamera = false; UseCamera(call.Ints[0]); },
             ["xeno/Camera.start(ILjava/lang/Object;)V"] = static (_, _) => { },
             ["xeno/Camera.setCFHokan(IFF)V"] = (_, call) => SetCameraHokan(call.Ints[0], call.Floats[0], call.Floats[1]),
             ["xeno/Camera.setCFLock(IIFFF)V"] = (_, call) => SetCameraLock(call.Ints[0], call.Ints[1], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2])),
-            ["xeno/Camera.setCFPedestal(IFFFFFFFF)V"] = static (_, _) => { },
+            ["xeno/Camera.setCFPedestal(IFFFFFFFF)V"] = (_, call) =>
+            {
+                float fov = call.Floats[3] > 0f ? call.Floats[3] : 40f;
+                float pitch = MathF.Abs(call.Floats[4]) > 0.1f ? MathF.Abs(call.Floats[4]) : CameraPitch;
+                float azimuth = call.Floats[5];
+                _cameras[call.Ints[0]] = new CameraPreset(pitch, azimuth, 15f, fov);
+            },
             ["xeno/Camera.setCFPedestalHokan(II)V"] = (_, call) => SetCameraPedestalHokan(call.Ints[0], call.Ints[1] != 0),
             ["xeno/Camera.fovSPL([FI)V"] = (scene, call) => { _cameraFovMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, -1); _scriptedCamera = true; },
             ["xeno/Camera.viewSPL([FIII)V"] = (scene, call) => { _cameraViewMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, call.Ints[1] < 0 ? -1 : call.Ints[2]); _scriptedCamera = true; },
@@ -2042,14 +2081,15 @@ public sealed class FieldMapState
         lights.Lit[light] = true;
     }
 
-    /// <summary>The fog of one of the stage's cameras: its near and far distance and its colour.</summary>
+    /// <summary>The fog of one of the stage's cameras: its near and far distance, max density, and colour.</summary>
     private void Fog(NativeCall call)
     {
         int camera = call.Ints[0];
-        float near = call.Floats[0], far = call.Floats[1];
+        float near = call.Floats[0], far = call.Floats[1], maxDensity = call.Floats[3];
         var colour = new Vector4(call.Ints[1] / 255f, call.Ints[2] / 255f, call.Ints[3] / 255f, call.Ints[4] / 255f);
-        if (near <= 0f && far <= 0f) { _fogs.Remove(camera); return; }
+        if (near <= 0f && far <= 0f) { _fogs.Remove(camera); _fogMaxDensity.Remove(camera); return; }
         _fogs[camera] = (colour, near, far);
+        _fogMaxDensity[camera] = maxDensity > 0f ? maxDensity : 1f;
     }
 
     /// <summary>Lights the map as the stage script lights it.</summary>

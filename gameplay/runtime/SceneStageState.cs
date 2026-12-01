@@ -510,7 +510,7 @@ public sealed class SceneStageState
             _portableField.SetCameraPerspective(_activeCamera.Field, _cameraNear, _cameraFar);
         };
         natives["xeno/Camera.setFog(IFFFFIIII)V"] = (_, call) => SetFog(call);
-        natives["xeno/Camera.resetFog(I)V"] = (_, _) => _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 0f, 0f);
+        natives["xeno/Camera.resetFog(I)V"] = (_, _) => _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
         // The camera's smooth moves: the points it passes, and the times it passes them at.
         natives["xeno/Camera.transSPL([FI)V"] = (scene, call) => ResolveCamera(call.This).TransMove = Spline(call.References[0] as float[], scene.Tick, -1);
         natives["xeno/Camera.transSPL([FIII)V"] = (scene, call) => ResolveCamera(call.This).TransMove = Spline(call.References[0] as float[], scene.Tick, End(call));
@@ -1520,9 +1520,18 @@ public sealed class SceneStageState
 
     private void SetFog(NativeCall call)
     {
-        float near = call.Floats[0], far = call.Floats[1];
+        float near = call.Floats[0], far = call.Floats[1], maxDensity = call.Floats[3];
         var colour = new Rgba32((byte)Math.Clamp(call.Ints[1], 0, 255), (byte)Math.Clamp(call.Ints[2], 0, 255), (byte)Math.Clamp(call.Ints[3], 0, 255), (byte)Math.Clamp(call.Ints[4], 0, 255));
-        if (far > near) _portableField.SetDepthFog(colour, near, far);
+        if (far > near)
+        {
+            if (maxDensity <= 0.001f && call.Floats[2] <= 0.001f)
+            {
+                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+                return;
+            }
+            float effectiveFar = near + (far - near) / Math.Clamp(maxDensity > 0f ? maxDensity : 1f, 0.05f, 1f);
+            _portableField.SetDepthFog(colour, near, effectiveFar);
+        }
     }
 
     private void SetStageVisible(int group, bool visible)
