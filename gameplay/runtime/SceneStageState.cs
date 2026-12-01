@@ -309,6 +309,7 @@ public sealed class SceneStageState
         if (!_portableField.LoadField(document, _textures)) throw new InvalidOperationException($"The engine refused the map {Map}.");
         _portableField.ControlEnabled = false;
         _portableField.PrepareEnvironment();
+        _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
         _portableField.SetCameraPerspective(DefaultField, _cameraNear, _cameraFar);
         Defocus = new DefocusState();
         ApplyCamera();
@@ -1259,23 +1260,40 @@ public sealed class SceneStageState
         }
         // The character's rig plays the motion: the motion the script names, the frames of it that play and how fast.
         if (!_rigs.TryGetValue(actor, out var rig) || _motions == null) return;
-        // 0x80000000 stops the current motion and returns the rig to its rest pose; pack 0 motions belong to the
-        // character's base idle/talk bank rather than the scene's .fpk pack, so clear any scene root-motion offset.
-        if (motion.Id == int.MinValue || ((motion.Id >> 8) & 0xff) == 0)
+        // 0x80000000 stops the current motion and returns the rig to its rest pose.
+        if (motion.Id == int.MinValue)
         {
             rig.Stop();
             SyncRig(actor, rig);
             return;
         }
+        // Pack 0 motions (low IDs 1..N) are base/facial layer motions (e.g. eye blink / lip-sync on layers 8..9),
+        // not part of the scene's .fpk pack; ignore them rather than stopping the active full-body scene animation.
+        if (((motion.Id >> 8) & 0xff) == 0) return;
         // A motion names a pack by its high bits and a motion in it by its low ones, counted from one.
         int entry = (motion.Id - 1) & 0xff;
         if (entry < 0 || entry >= _motions.Count) return;
         var curve = _motions.Motions[entry];
         if (curve == null) return;
-        // A motion moves one skeleton: a motion of another character leaves this one as it stands.
-        if (curve.Name != rig.Skeleton) return;
+        // A motion moves one skeleton: match exact name or numeric variant suffix (e.g. SHION -> SHION_3).
+        if (!SkeletonMatches(curve.Name, rig.Skeleton)) return;
         rig.Play(curve, motion.Start, motion.End, motion.Speed, motion.Loop);
         SyncRig(actor, rig);
+    }
+
+    private static bool SkeletonMatches(string motionSkeleton, string rigSkeleton)
+    {
+        if (string.Equals(motionSkeleton, rigSkeleton, StringComparison.Ordinal)) return true;
+        return IsNumericVariant(rigSkeleton, motionSkeleton) || IsNumericVariant(motionSkeleton, rigSkeleton);
+    }
+
+    private static bool IsNumericVariant(string candidate, string baseName)
+    {
+        if (candidate.Length <= baseName.Length + 1 || !candidate.StartsWith(baseName, StringComparison.Ordinal) || candidate[baseName.Length] != '_')
+            return false;
+        for (int i = baseName.Length + 1; i < candidate.Length; i++)
+            if (!char.IsAsciiDigit(candidate[i])) return false;
+        return true;
     }
 
     /// <summary>The number a field of an object the script holds holds; zero when it has no such field.</summary>

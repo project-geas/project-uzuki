@@ -207,10 +207,10 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 var testOverlay = new InMemoryScreenOverlay();
-defocus.Quick(0, 1, 12, 4);
+defocus.Quick(0, 5, 12, 4);
 defocus.Present(testOverlay);
 MessageLayout.Present(testOverlay, "system_font", null, fontMetrics, laidOut, 0, 320);
-if (testOverlay.Quads.Count != 2 || testOverlay.Glyphs.Count == 0)
+if (testOverlay.Quads.Count != 1 || testOverlay.Glyphs.Count == 0)
     throw new InvalidOperationException("DefocusState / MessageLayout -> IScreenOverlay contract failed.");
 
 var uiOverlay = new InMemoryUIOverlay();

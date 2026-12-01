@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Optimize>true</Optimize>
+    <RootNamespace>Wol.Games.Saga2</RootNamespace>
+    <AssemblyName>Saga2.Gameplay</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' != 'Debug'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <EmbedAllSources>false</EmbedAllSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="installation/retail_digests_disc1.json" LogicalName="Wol.Games.Saga2.Installation.RetailDigestsDisc1" />
+    <EmbeddedResource Include="installation/retail_digests_disc2.json" LogicalName="Wol.Games.Saga2.Installation.RetailDigestsDisc2" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SagaSharedRoot)' != ''">
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/*.cs" Link="shared/runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/installation/*.cs" Link="shared/installation/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/ep23/gameplay/runtime/*.cs" Link="shared/ep23/runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/ep23/gameplay/installation/*.cs" Link="shared/ep23/installation/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Import Project="$(WolEngineCoreRoot)/WolEngine.Core.props" />
+  <Import Project="$(WolEngineCoreRoot)/WolEngine.PS2.props" />
+</Project>

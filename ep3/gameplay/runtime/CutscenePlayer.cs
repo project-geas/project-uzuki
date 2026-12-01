@@ -4,6 +4,7 @@ using System.Numerics;
 using Wol.Engine.Audio;
 using Wol.Engine.Display;
 using Wol.Engine.Imaging;
+using Wol.Games.Saga.Installation;
 using Wol.Games.Saga3.Installation;
 
 namespace Wol.Games.Saga3.Runtime;

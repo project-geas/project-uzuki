@@ -115,7 +115,7 @@ class ReleasePreflightTests(unittest.TestCase):
         # Git does not preserve the old, now-empty installation directory.
         for name in ('project.godot', 'Saga.csproj', 'Saga.sln', 'Directory.Build.props', 'export_presets.cfg', 'EngineBootstrap.cs'):
             (self.root / name).write_text('deliberate project fixture')
-        for name in ('gameplay/installation', 'scenes', 'tests'):
+        for name in ('gameplay/installation', 'scenes', 'shared/gameplay/runtime', 'tests'):
             (self.root / name).mkdir(parents=True)
         catalog = self.root / 'gameplay/installation/retail_digests.json'
         catalog.write_text('{"synthetic": "catalog fixture"}')
@@ -148,6 +148,7 @@ class ReleasePreflightTests(unittest.TestCase):
                     stage = Path(command[2]).parent
                     self.assertFalse((stage / 'installation').exists())
                     self.assertEqual((stage / 'gameplay/installation/retail_digests.json').read_bytes(), catalog.read_bytes())
+                    self.assertTrue((stage / 'shared/gameplay/runtime').is_dir())
                     self.assertTrue((stage / 'addons/wol_engine/runtime').is_dir())
                     raise RuntimeError('Compilation stage observed')
                 with patch.object(self.release, 'preflight', return_value={}), \

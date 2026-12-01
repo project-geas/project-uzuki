@@ -21,7 +21,7 @@ config/features=PackedStringArray("4.7", "C#", "Forward Plus")
 
 [autoload]
 
-RetailContent="*res://runtime/RetailContent.cs"
+EngineBootstrap="*res://EngineBootstrap.cs"
 DisplaySettings="*res://addons/wol_engine/runtime/display/DisplaySettings.cs"
 SceneManager="*res://addons/wol_engine/runtime/SceneManager.cs"
 InputBindings="*res://addons/wol_engine/runtime/controls/InputBindings.cs"

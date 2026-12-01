@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Nodes;
+using Wol.Engine.Display;
+using Wol.Engine.Imaging;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// Pure retail proportional font metrics from <c>data\font1.tex</c> and <c>SLUS_204.69</c>
+/// (<c>xglFontGetProportionalSize</c>, 0x21ac78), with zero rendering-backend dependencies.
+/// </summary>
+public sealed class RetailFontMetrics
+{
+    public int CellWidth { get; }
+    public int CellHeight { get; }
+    public int Columns { get; }
+    private readonly int[] _ascii;
+    private readonly int[] _left;
+    private readonly int[] _width;
+
+    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width)
+    {
+        CellWidth = cellWidth;
+        CellHeight = cellHeight;
+        Columns = columns;
+        _ascii = ascii;
+        _left = left;
+        _width = width;
+    }
+
+    public static RetailFontMetrics Read(JsonObject metrics)
+    {
+        int cellWidth = (int)metrics["cell_width"]!;
+        int cellHeight = (int)metrics["cell_height"]!;
+        int columns = (int)metrics["columns"]!;
+        return new RetailFontMetrics(cellWidth, cellHeight, columns,
+            ReadArray(metrics["ascii"]!.AsArray()),
+            ReadArray(metrics["left"]!.AsArray()),
+            ReadArray(metrics["width"]!.AsArray()));
+    }
+
+    private static int[] ReadArray(JsonArray array)
+    {
+        var values = new int[array.Count];
+        for (int i = 0; i < array.Count; i++) values[i] = (int)array[i]!;
+        return values;
+    }
+
+    public int GlyphOf(char ch) => ch >= 0x20 && ch - 0x20 < _ascii.Length ? _ascii[ch - 0x20] : -1;
+
+    public int MeasureChar(char ch)
+    {
+        int glyph = GlyphOf(ch);
+        return glyph >= 0 && glyph < _width.Length ? _width[glyph] : CellWidth;
+    }
+
+    public int MeasureWord(string text, int start)
+    {
+        int width = 0;
+        for (int i = start; i < text.Length; i++)
+        {
+            char ch = text[i];
+            if (ch == ' ' || ch == '\n') break;
+            width += MeasureChar(ch);
+        }
+        return width;
+    }
+
+    public (int X, int Y, int Width, int Height) GlyphRect(int glyph)
+    {
+        int col = glyph % Columns, row = glyph / Columns;
+        return (col * CellWidth + _left[glyph], row * CellHeight, _width[glyph], CellHeight);
+    }
+}
+
+/// <summary>One positioned glyph on a laid-out retail message line.</summary>
+public readonly record struct PlacedGlyph(int Glyph, int X, Rgba32 Colour);
+
+/// <summary>One laid-out line of retail message text: its plain text, pixel width, and positioned glyphs.</summary>
+public sealed record LaidOutLine(string Text, int Width, IReadOnlyList<PlacedGlyph> Glyphs);
+
+/// <summary>
+/// Pure retail message tag parser (<c>MSG_convert</c>, 0x25c8f0) and proportional line wrapper
+/// (<c>MSG_queuePop</c>, 0x25b688).
+/// </summary>
+public static class MessageLayout
+{
+    public const int ScreenWidth = 512, ScreenHeight = 448;
+    public const int DefaultWidth = 480, DefaultHeight = 86, DefaultLines = 3, LineSpacing = 26;
+    public const int OffsetX = 16, OffsetY = 16, TextOffsetY = 4;
+
+    private readonly record struct Segment(string Text, Rgba32 Colour);
+
+    private static readonly Rgba32 White = new(255, 255, 255, 255);
+    public static readonly Rgba32 OutlineColour = new(0x18, 0x18, 0x18, 255);
+
+    /// <summary>Submits laid-out retail cutscene subtitles (horizontally centered when <paramref name="windowX"/> is 0) directly to a portable <see cref="IScreenOverlay"/>.</summary>
+    public static void Present(
+        IScreenOverlay overlay,
+        string atlasId,
+        RasterImage? atlas,
+        RetailFontMetrics font,
+        IReadOnlyList<LaidOutLine> lines,
+        float windowX,
+        float windowY)
+    {
+        if (lines.Count == 0)
+        {
+            overlay.ClearBitmapGlyphs();
+            return;
+        }
+        float effectiveY = windowY > 0 ? windowY : ScreenHeight - DefaultHeight - OffsetY;
+        float originY = effectiveY + TextOffsetY;
+        var glyphs = new List<OverlayGlyph>();
+        for (int row = 0; row < lines.Count; row++)
+        {
+            var line = lines[row];
+            float lineX = windowX > 0 ? windowX + OffsetX : MathF.Floor((ScreenWidth - line.Width) * 0.5f);
+            float y = originY + row * LineSpacing;
+            foreach (var placed in line.Glyphs)
+            {
+                var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
+                glyphs.Add(new OverlayGlyph(sx, sy, sw, sh, lineX + placed.X, y, placed.Colour));
+            }
+        }
+        overlay.SetBitmapGlyphs(atlasId, atlas, ScreenWidth, ScreenHeight, glyphs, OutlineColour);
+    }
+
+    public static IReadOnlyList<LaidOutLine> Layout(string raw, RetailFontMetrics font, int maxWidth = DefaultWidth, int maxLines = DefaultLines)
+    {
+        if (string.IsNullOrEmpty(raw)) return Array.Empty<LaidOutLine>();
+        var segments = ParseTags(raw);
+        if (segments.Count == 0) return Array.Empty<LaidOutLine>();
+
+        var chars = new StringBuilder();
+        var colours = new List<Rgba32>();
+        foreach (var segment in segments)
+        {
+            chars.Append(segment.Text);
+            for (int i = 0; i < segment.Text.Length; i++) colours.Add(segment.Colour);
+        }
+        string text = chars.ToString();
+
+        var lines = new List<LaidOutLine>();
+        var lineText = new StringBuilder();
+        var glyphs = new List<PlacedGlyph>();
+        int x = 0;
+        int spaceWidth = font.MeasureChar(' ');
+
+        void FinishLine()
+        {
+            lines.Add(new LaidOutLine(lineText.ToString(), x, glyphs.ToArray()));
+            lineText.Clear();
+            glyphs.Clear();
+            x = 0;
+        }
+
+        for (int i = 0; i < text.Length && lines.Count < maxLines; i++)
+        {
+            char ch = text[i];
+            if (ch == '\r') continue;
+            if (ch == '\n')
+            {
+                FinishLine();
+                continue;
+            }
+            if (ch == ' ')
+            {
+                int nextWord = font.MeasureWord(text, i + 1);
+                if (x > 0 && x + spaceWidth + nextWord >= maxWidth)
+                {
+                    FinishLine();
+                    continue;
+                }
+                lineText.Append(' ');
+                x += spaceWidth;
+                continue;
+            }
+            int glyph = font.GlyphOf(ch);
+            int advance = font.MeasureChar(ch);
+            if (x > 0 && x + advance > maxWidth)
+            {
+                FinishLine();
+                if (lines.Count >= maxLines) break;
+            }
+            lineText.Append(ch);
+            if (glyph >= 0) glyphs.Add(new PlacedGlyph(glyph, x, colours[i]));
+            x += advance;
+        }
+        if (lines.Count < maxLines && (lineText.Length > 0 || glyphs.Count > 0))
+            FinishLine();
+        return lines;
+    }
+
+    private static List<Segment> ParseTags(string raw)
+    {
+        var segments = new List<Segment>();
+        var colour = White;
+        var current = new StringBuilder();
+        int at = 0;
+        while (at < raw.Length)
+        {
+            int open = raw.IndexOf("/[", at, StringComparison.Ordinal);
+            if (open < 0)
+            {
+                current.Append(raw, at, raw.Length - at);
+                break;
+            }
+            if (open > at) current.Append(raw, at, open - at);
+            int close = raw.IndexOf(']', open + 2);
+            if (close < 0)
+            {
+                current.Append(raw, open, raw.Length - open);
+                break;
+            }
+            string body = raw[(open + 2)..close].Trim();
+            if (body.StartsWith("color", StringComparison.OrdinalIgnoreCase))
+            {
+                if (current.Length > 0) { segments.Add(new Segment(current.ToString(), colour)); current.Clear(); }
+                colour = ParseColour(body[5..], colour);
+            }
+            at = close + 1;
+        }
+        if (current.Length > 0) segments.Add(new Segment(current.ToString(), colour));
+        return segments;
+    }
+
+    private static Rgba32 ParseColour(string argument, Rgba32 fallback)
+    {
+        string trimmed = argument.Trim().Trim('(', ')');
+        if (trimmed.Length == 0) return White;
+        string[] parts = trimmed.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 3) return fallback;
+        if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int r)
+            || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int g)
+            || !int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int b))
+            return fallback;
+        return new Rgba32((byte)Math.Clamp(r, 0, 255), (byte)Math.Clamp(g, 0, 255), (byte)Math.Clamp(b, 0, 255), 255);
+    }
+}

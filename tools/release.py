@@ -57,6 +57,25 @@ class DesktopRelease:
             },
             "digest_files": ("gameplay/installation/retail_digests.json",),
         },
+        "ep2": {
+            "archive_prefix": "ProjectUzukiEp2",
+            "csproj": "Saga2.csproj",
+            "sln": "Saga2.sln",
+            "deps_name": "Saga2.deps.json",
+            "source_subdir": "ep2",
+            "executables": {
+                "linux-x64": "ProjectUzukiEp2.x86_64",
+                "windows-x64": "ProjectUzukiEp2.exe",
+                "macos-universal": "Project Uzuki Ep2.app",
+                "android-arm64": "ProjectUzukiEp2.apk",
+                "ios-arm64": "Project Uzuki Ep2.ipa",
+            },
+            "digest_files": (
+                "ep2/gameplay/installation/retail_digests_disc1.json",
+                "ep2/gameplay/installation/retail_digests_disc2.json",
+                "gameplay/installation/retail_digests.json",
+            ),
+        },
         "ep3": {
             "archive_prefix": "ProjectUzukiEp3",
             "csproj": "Saga3.csproj",
@@ -77,10 +96,6 @@ class DesktopRelease:
             ),
         },
     }
-    SHARED_EP3_RUNTIME_FILES = (
-        "Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
-        "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs",
-    )
 
     def __init__(self, args):
         self.args = args
@@ -471,7 +486,7 @@ class DesktopRelease:
         with tempfile.TemporaryDirectory(prefix=f"saga-{game}-export-", dir=self.cache, ignore_cleanup_errors=True) as temp:
             stage = Path(temp)
             if game == "ep1":
-                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
+                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes", "shared"):
                     source = self.root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
@@ -479,7 +494,7 @@ class DesktopRelease:
                         shutil.copy2(source, stage / name)
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
-                for name in ("project.godot", "Saga3.csproj", "Saga3.sln", "export_presets.cfg", "gameplay", "runtime", "scenes"):
+                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
                     source = ep_root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
@@ -487,18 +502,10 @@ class DesktopRelease:
                         shutil.copy2(source, stage / name)
                 for name in ("global.json", "Directory.Build.props"):
                     shutil.copy2(self.root / name, stage / name)
-                shared_rt = stage / "shared/gameplay/runtime"
-                shared_rt.mkdir(parents=True)
-                for shared_file in self.SHARED_EP3_RUNTIME_FILES:
-                    shutil.copy2(self.root / "gameplay/runtime" / shared_file, shared_rt / shared_file)
-                shared_harness = stage / "shared/tests/harness"
-                shared_harness.mkdir(parents=True)
-                shutil.copy2(self.root / "tests/harness/Presentation.cs", shared_harness / "Presentation.cs")
+                shutil.copytree(self.root / "shared", stage / "shared", ignore=shutil.ignore_patterns("bin", "obj"))
             # The staged project builds against the target's platform, not the host's.
             props = stage / "Directory.Build.props"
             extra_props = f"    <WolEngineTarget>{self.args.target}</WolEngineTarget>\n"
-            if game == "ep3":
-                extra_props += "    <SagaSharedRoot>$(MSBuildThisFileDirectory)shared</SagaSharedRoot>\n"
             props.write_text(props.read_text().replace(
                 "<Project>",
                 f"<Project>\n  <PropertyGroup>\n{extra_props}  </PropertyGroup>",
