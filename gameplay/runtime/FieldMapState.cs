@@ -2844,10 +2844,13 @@ public sealed class FieldMapState
     }
 
     private static Rgba32 ToRgba32(Vector4 c) => new(
-        (byte)Math.Clamp(c.X * 255f, 0f, 255f),
-        (byte)Math.Clamp(c.Y * 255f, 0f, 255f),
-        (byte)Math.Clamp(c.Z * 255f, 0f, 255f),
+        ToSrgbByte(c.X),
+        ToSrgbByte(c.Y),
+        ToSrgbByte(c.Z),
         (byte)Math.Clamp(c.W * 255f, 0f, 255f));
+
+    private static byte ToSrgbByte(float v) =>
+        (byte)Math.Clamp(MathF.Pow(Math.Clamp(v, 0f, 1f), 1f / 2.2f) * 255f, 0f, 255f);
 
     private static float DegToRad(float degrees) => degrees * (MathF.PI / 180f);
     private static float RadToDeg(float radians) => radians * (180f / MathF.PI);
