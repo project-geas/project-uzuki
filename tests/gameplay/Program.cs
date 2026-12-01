@@ -203,7 +203,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 16 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 17 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 var testOverlay = new InMemoryScreenOverlay();

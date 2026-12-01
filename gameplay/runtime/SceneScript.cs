@@ -58,8 +58,8 @@ public sealed class ScriptObject(ScriptClass type)
 /// <summary>A script thread: the flow running its method and the object it runs on.</summary>
 public sealed class ScriptThread(int program, object? target)
 {
-    public int Program { get; } = program;
-    public object? Target { get; } = target;
+    public int Program { get; set; } = program;
+    public object? Target { get; set; } = target;
 }
 
 /// <summary>One flow's typed slots: its expanded methods' locals and the stack values held across its transitions.</summary>
@@ -415,16 +415,21 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
 
     private void StartThread(ScriptThread thread)
     {
+        if (thread.Program < 0) return;
         _slots[thread.Program].References[0] = thread.Target;
         _runtime.Start(thread.Program);
     }
 
-    private void StopThread(ScriptThread thread) => _runtime.Cancel(thread.Program);
+    private void StopThread(ScriptThread thread)
+    {
+        if (thread.Program < 0) return;
+        _runtime.Cancel(thread.Program);
+    }
 
     private bool HasEnded(object? value) => value switch
     {
         null => true,
-        ScriptThread thread => _runtime.Status(thread.Program) is FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled or FlowStatus.Faulted,
+        ScriptThread thread => thread.Program < 0 || _runtime.Status(thread.Program) is FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled or FlowStatus.Faulted,
         // A menu the player has answered ends like the thread a script waits on.
         FieldMenu menu => menu.Ended,
         // A window whose message has closed ends like the thread a script waits on.
@@ -545,6 +550,13 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
             if (effect.TryGetProperty("call", out _)) { var call = Call(effect); return world => call(world); }
             if (effect.TryGetProperty("start", out var started)) { var thread = Reference(started); return world => { if (thread(world) is ScriptThread value) world.StartThread(value); }; }
             if (effect.TryGetProperty("stop", out var stopped)) { var thread = Reference(stopped); return world => { if (thread(world) is ScriptThread value) world.StopThread(value); }; }
+            if (effect.TryGetProperty("set_target", out var retargeted))
+            {
+                var thread = Reference(retargeted);
+                int index = effect.GetProperty("program").GetInt32();
+                var target = Reference(effect.GetProperty("target"));
+                return world => { if (thread(world) is ScriptThread value) { value.Program = index; value.Target = target(world); } };
+            }
             char kind = effect.GetProperty("k").GetString()![0];
             var value = effect.GetProperty("v");
             switch (effect.GetProperty("set").GetString())
@@ -704,7 +716,12 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
                     _ => world => new object?[length(world)],
                 };
             }
-            if (expression.TryGetProperty("thread", out var program)) { int index = program.GetInt32(); var target = Reference(expression.GetProperty("target")); return world => new ScriptThread(index, target(world)); }
+            if (expression.TryGetProperty("thread", out var program))
+            {
+                int index = program.GetInt32();
+                var target = expression.TryGetProperty("target", out var tgt) ? Reference(tgt) : null;
+                return world => new ScriptThread(index, target?.Invoke(world));
+            }
             if (expression.TryGetProperty("call", out _)) { var call = Call(expression); return world => call(world).Reference; }
             throw new InvalidDataException("Unknown reference expression " + expression.GetRawText());
         }

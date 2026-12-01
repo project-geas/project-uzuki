@@ -581,6 +581,23 @@ public sealed class SceneTranslation
             var thread = new JsonObject { ["thread"] = program, ["target"] = arguments[0].Expression.DeepClone() };
             return Store(flow, thread, 'A', ThreadClass, resume, result);
         }
+        if (type == ThreadClass && name == "create" && descriptor == "()Lxeno/vm/Thread;")
+        {
+            var thread = new JsonObject { ["thread"] = -1 };
+            return Store(flow, thread, 'A', ThreadClass, resume, result);
+        }
+        if (type == ThreadClass && name == "setTarget" && descriptor == "(Ljava/lang/Object;Ljava/lang/String;)V"
+            && arguments.Length == 2 && arguments[1].Constant is { Length: > 0 } targetMethod)
+        {
+            int program = ThreadProgram(arguments[0].Type, targetMethod);
+            flow.Effect(new JsonObject
+            {
+                ["set_target"] = receiver!.Value.Expression.DeepClone(),
+                ["program"] = program,
+                ["target"] = arguments[0].Expression.DeepClone(),
+            });
+            return null;
+        }
         if (type == ThreadClass && name is "start" or "stop" && descriptor == "()V")
         {
             flow.Effect(new JsonObject { [name] = receiver!.Value.Expression.DeepClone() });
