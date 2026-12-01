@@ -224,6 +224,7 @@ public sealed class RetailCatalog : IDisposable
 
     public byte[]? Skeleton(string name) => InstalledPath($"actor/{name}/skeleton") is { } path ? File.ReadAllBytes(path) : null;
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;
+    public byte[]? StageCamera(string stage, string name) => InstalledPath($"camera/{stage}/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public string StageScript(string name) => File.ReadAllText(Asset($"script/{name}"));
     public string Walkmesh(string name) => File.ReadAllText(Asset($"map/{name}.walk"));
     public string Locators(string name) => File.ReadAllText(Asset($"map/{name}.locators"));

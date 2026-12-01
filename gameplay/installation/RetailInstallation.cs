@@ -22,7 +22,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 15;
+    public const int Schema = 16;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -282,6 +282,9 @@ public sealed class RetailInstallation
                         File.WriteAllBytes(Path.Combine(stage, motion), ArxArchive.Extract(archive.Read(pack)));
                         files[$"motion/{script}"] = motion;
                     }
+                    string volume = $"mtnpack/{script}.arc";
+                    if (archive.Contains(volume))
+                        ExtractStageCameras(ArxArchive.Extract(archive.Read(volume)), script, stage, files);
                 }
 
                 progress("Converting the game's effects…");
@@ -610,6 +613,35 @@ public sealed class RetailInstallation
         writer.Write(audio.Pcm);
         writer.Flush();
         return stream.ToArray();
+    }
+
+    /// <summary>Extracts CAM camera motion packs from a script's FL00 resource volume (<c>mtnpack/SCExxxxx.arc</c>).</summary>
+    private static void ExtractStageCameras(byte[] volume, string script, string stage, SortedDictionary<string, string> files)
+    {
+        // FL00 header: magic (4), version (2), groupCount (2), totalSize (4), group(nameOff:4, nameLen:2, entryCount:2)
+        if (volume.Length < 0x14 || volume[0] != 'F' || volume[1] != 'L' || volume[2] != '0' || volume[3] != '0')
+            return;
+        int entryCount = volume[0x12] | (volume[0x13] << 8);
+        if (entryCount <= 0 || 0x14 + entryCount * 16 > volume.Length) return;
+        string? dir = null;
+        for (int i = 0; i < entryCount; i++)
+        {
+            int at = 0x14 + i * 16;
+            int nameOff = BitConverter.ToInt32(volume, at);
+            int nameLen = BitConverter.ToUInt16(volume, at + 4);
+            int dataOff = BitConverter.ToInt32(volume, at + 8);
+            int dataLen = BitConverter.ToInt32(volume, at + 12);
+            if (nameOff < 0 || nameLen <= 0 || nameOff + nameLen > volume.Length) continue;
+            if (dataOff < 0 || dataLen < 0x10 || dataOff + dataLen > volume.Length) continue;
+            if (BitConverter.ToUInt32(volume, dataOff) != RetailMotion.CameraMagic) continue;
+            string name = System.Text.Encoding.ASCII.GetString(volume, nameOff, nameLen).TrimEnd('\0');
+            if (name.Length == 0 || name.IndexOfAny(['/', '\\']) >= 0) continue;
+            dir ??= Path.Combine(stage, "camera", script);
+            Directory.CreateDirectory(dir);
+            string relative = $"camera/{script}/{name}";
+            File.WriteAllBytes(Path.Combine(stage, relative), volume.AsSpan(dataOff, dataLen).ToArray());
+            files[relative] = relative;
+        }
     }
 
     /// <summary>Deletes content generations that the current manifest no longer references.</summary>

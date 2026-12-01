@@ -197,8 +197,12 @@ public partial class ModelContracts : Node
             var engineNormals = mesh.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Normal].AsVector3Array();
             if (engineNormals.Length < headPart.Normals.Count) throw new InvalidOperationException($"The engine's mesh should hold at least {headPart.Normals.Count} normals, not {engineNormals.Length}.");
             for (int vertex = 0; vertex < headPart.Normals.Count; vertex++)
-                if (engineNormals[vertex].DistanceTo(new Vector3(headPart.Normals[vertex].X, headPart.Normals[vertex].Y, headPart.Normals[vertex].Z)) > 0.001f)
+            {
+                // ToPortableModel swaps corners 1 and 2 of each triangle to convert PS2 CCW strips to Godot CW front faces.
+                int mapped = (vertex % 3) switch { 1 => vertex + 1, 2 => vertex - 1, _ => vertex };
+                if (engineNormals[mapped].DistanceTo(new Vector3(headPart.Normals[vertex].X, headPart.Normals[vertex].Y, headPart.Normals[vertex].Z)) > 0.001f)
                     throw new InvalidOperationException($"The engine's normal {vertex} is not the retail's.");
+            }
 
             GD.Print("MODEL_CONTRACTS_OK: the ARX container extracts exactly; the character model holds 37 groups and its texture is an XTX container");
             GD.Print("MODEL_CONTRACTS_OK: the character model converts to the engine's format and the engine loads it");

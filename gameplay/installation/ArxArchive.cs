@@ -93,9 +93,9 @@ public static class ArxArchive
                 word = Word(dictionary, (int)offset * 4);
             }
             output[written++] = (byte)word;
-            output[written++] = (byte)(word >> 8);
-            output[written++] = (byte)(word >> 16);
-            output[written++] = (byte)(word >> 24);
+            if (written < unpacked) output[written++] = (byte)(word >> 8);
+            if (written < unpacked) output[written++] = (byte)(word >> 16);
+            if (written < unpacked) output[written++] = (byte)(word >> 24);
 
             // Once the output has caught up with the stream, the rest of the stream is copied into the dictionary and
             // read from there, which is where the retail extractor keeps it.

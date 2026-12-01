@@ -221,6 +221,10 @@ public sealed class SceneStageState
         public int Elapsed { get; set; }
     }
     private readonly Dictionary<int, (Vector3 Colour, Vector3 Position)> _pointLights = new();
+    private readonly Dictionary<object, string> _resourceNames = new(ReferenceEqualityComparer.Instance);
+    private RetailMotion.CameraMotion? _playCamera;
+    private bool _playRunning;
+    private float _playFrame, _playEnd, _playSpeed = 1f;
     private Vector3 _fadeColour = Vector3.Zero;
     private float _fadeFrom, _fadeTo, _fadeAlpha;
     private int _fadeElapsed, _fadeDuration;
@@ -260,6 +264,8 @@ public sealed class SceneStageState
         _gazes.Clear(); _effects.Clear(); _signals.Clear(); _flags.Clear(); _motionFlags.Clear(); _pivots.Clear();
         _parents.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
         _mapGroups.Clear();
+        _resourceNames.Clear();
+        _playCamera = null; _playRunning = false; _playFrame = 0f; _playEnd = 0f; _playSpeed = 1f;
         ResetGlobalPointLights();
         _fadeAlpha = 0f; _fadeFrom = 0f; _fadeTo = 0f; _fadeElapsed = 0; _fadeDuration = 0;
         _motions = null;
@@ -334,7 +340,13 @@ public sealed class SceneStageState
         // A motion pack is not a model: the retail binds the pack it was given to the character, and the motions it
         // holds are not read yet.
         natives["xeno/util/Toolkit.loadResource(Ljava/lang/Object;Ljava/lang/Object;I)V"] = static (_, _) => { };
-        natives["xeno/util/Toolkit.loadResource(Ljava/lang/String;)Ljava/lang/Object;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/Unit"));
+        natives["xeno/util/Toolkit.loadResource(Ljava/lang/String;)Ljava/lang/Object;"] = (scene, call) =>
+        {
+            var resource = scene.Create(scene.Class("xeno/Unit"));
+            if (call.References[0] is string name && name.Length > 0)
+                _resourceNames[resource] = name;
+            call.Reference = resource;
+        };
         // The peer of the model that was loaded last: the character binds itself to it.
         natives["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = (_, call) => call.Reference = _loaded ?? call.This;
         natives["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = (_, call) => Bind(call.This, call.References[0]);
@@ -386,11 +398,21 @@ public sealed class SceneStageState
         natives["xeno/Unit.transCNS(Ljava/lang/Object;IFFF)V"] = (_, call) => FollowTarget(call.This, call.References[0], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
         natives["xeno/Stage.clrBackBuffer()V"] = static (_, _) => { };
         natives["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/PlayControl"));
-        natives["xeno/PlayControl.init(II)V"] = static (_, _) => { };
-        natives["xeno/PlayControl.init(IIIIF)V"] = static (_, _) => { };
-        natives["xeno/PlayControl.loadCamera(Ljava/lang/Object;)V"] = static (_, _) => { };
-        natives["xeno/PlayControl.start()V"] = static (_, _) => { };
-        natives["xeno/PlayControl.stop()V"] = static (_, _) => { };
+        natives["xeno/PlayControl.init(II)V"] = (_, _) =>
+        {
+            _playFrame = _playCamera?.StartFrame ?? 0f;
+            _playEnd = _playCamera?.EndFrame ?? 0f;
+            _playSpeed = 1f;
+        };
+        natives["xeno/PlayControl.init(IIIIF)V"] = (_, call) =>
+        {
+            _playFrame = call.Ints[2];
+            _playEnd = call.Ints[3];
+            _playSpeed = call.Floats[0] > 0f ? call.Floats[0] : 1f;
+        };
+        natives["xeno/PlayControl.loadCamera(Ljava/lang/Object;)V"] = (_, call) => LoadPlayCamera(call.References[0]);
+        natives["xeno/PlayControl.start()V"] = (_, _) => { _playRunning = true; SamplePlayCamera(advance: false); };
+        natives["xeno/PlayControl.stop()V"] = (_, _) => _playRunning = false;
         natives["xeno/Movie.init(I)V"] = (_, call) => { SceneMovieId = call.Ints[0]; SceneMovieFrames = 0; };
         natives["xeno/Movie.update()V"] = (_, _) => { if (SceneMovieId >= 0) SceneMovieFrames++; };
         natives["xeno/Scene.stop()V"] = static (_, _) => { };
@@ -1343,6 +1365,7 @@ public sealed class SceneStageState
             if (studio.ViewMove != null) studio.View = studio.ViewMove.At(tick);
             if (studio.FovMove != null) studio.Field = studio.FovMove.At(tick).X;
         }
+        SamplePlayCamera(advance: true);
         ApplyCamera();
         AdvanceSplines();
         AttachEffects();
@@ -1516,6 +1539,36 @@ public sealed class SceneStageState
             if (actor.Length == 0 || !_portableField.HasActor(actor)) continue;
             effect.Position = _portableField.ActorPosition(actor);
         }
+    }
+
+    private void LoadPlayCamera(object? resource)
+    {
+        _playCamera = null;
+        if (resource == null || _catalog == null || _place == null || _place.Stage.Length == 0) return;
+        if (!_resourceNames.TryGetValue(resource, out var name)) return;
+        var bytes = _catalog.StageCamera(_place.Stage, name);
+        if (bytes == null) return;
+        _playCamera = new RetailMotion.CameraMotion(bytes);
+        _playFrame = _playCamera.StartFrame;
+        _playEnd = _playCamera.EndFrame;
+        _playSpeed = 1f;
+    }
+
+    private void SamplePlayCamera(bool advance)
+    {
+        if (!_playRunning || _playCamera == null) return;
+        var (pos, look, rollDeg, fovDeg) = _playCamera.Sample(_playFrame);
+        _activeCamera.TransMove = null;
+        _activeCamera.RotateMove = null;
+        _activeCamera.ViewMove = null;
+        _activeCamera.FovMove = null;
+        _activeCamera.Position = pos;
+        _activeCamera.View = look;
+        _activeCamera.HasView = true;
+        _activeCamera.Roll = rollDeg;
+        _activeCamera.Field = fovDeg;
+        if (!advance) ApplyCamera();
+        else _playFrame = MathF.Min(_playFrame + _playSpeed, _playEnd);
     }
 
     private void SetFog(NativeCall call)

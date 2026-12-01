@@ -1045,29 +1045,52 @@ public static class RetailModel
     private static int Word(ReadOnlySpan<byte> data, int offset) =>
         data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16 | data[offset + 3] << 24;
 
-    /// <summary>Converts retail surfaces into a backend-free <see cref="PortableModel"/> preserving PS2 GS overbright vertex colours.</summary>
+    /// <summary>Converts retail surfaces into a backend-free <see cref="PortableModel"/> preserving PS2 GS overbright vertex colours and CW front-face winding.</summary>
     public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "")
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
         {
             var src = surfaces[s];
+            int count = src.Vertices.Count;
+            var positions = src.Vertices.ToArray();
+            var normals = src.Normals.ToArray();
+            var uvs = src.Uv.ToArray();
             var floatColors = new Vector4[src.Colors.Count];
             for (int i = 0; i < src.Colors.Count; i++)
             {
                 var c = src.Colors[i];
                 floatColors[i] = new Vector4(c.R, c.G, c.B, c.A);
             }
+            var bones = src.Bones.Count > 0 ? src.Bones.ToArray() : Array.Empty<int>();
+            var weights = src.Weights.Count > 0 ? src.Weights.ToArray() : Array.Empty<float>();
+            // PS2 strips emit right-handed CCW front faces; convert to CW front faces for backface culling.
+            for (int i = 0; i + 2 < count; i += 3)
+            {
+                int b = i + 1, c = i + 2;
+                (positions[b], positions[c]) = (positions[c], positions[b]);
+                if (c < normals.Length) (normals[b], normals[c]) = (normals[c], normals[b]);
+                if (c < uvs.Length) (uvs[b], uvs[c]) = (uvs[c], uvs[b]);
+                if (c < floatColors.Length) (floatColors[b], floatColors[c]) = (floatColors[c], floatColors[b]);
+                if (c * BoneLanes + 3 < bones.Length)
+                {
+                    for (int lane = 0; lane < BoneLanes; lane++)
+                    {
+                        (bones[b * BoneLanes + lane], bones[c * BoneLanes + lane]) = (bones[c * BoneLanes + lane], bones[b * BoneLanes + lane]);
+                        (weights[b * BoneLanes + lane], weights[c * BoneLanes + lane]) = (weights[c * BoneLanes + lane], weights[b * BoneLanes + lane]);
+                    }
+                }
+            }
             list[s] = new PortableSurface
             {
                 TextureName = src.TextureName,
                 Unlit = src.Unshaded,
-                Positions = src.Vertices.ToArray(),
-                Normals = src.Normals.ToArray(),
-                Uvs = src.Uv.ToArray(),
+                Positions = positions,
+                Normals = normals,
+                Uvs = uvs,
                 FloatColours = floatColors,
-                Bones = src.Bones.Count > 0 ? src.Bones.ToArray() : Array.Empty<int>(),
-                Weights = src.Weights.Count > 0 ? src.Weights.ToArray() : Array.Empty<float>(),
+                Bones = bones,
+                Weights = weights,
             };
         }
         return new PortableModel { TexturePrefix = texturePrefix, Surfaces = list };

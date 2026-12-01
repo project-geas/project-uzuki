@@ -38,6 +38,9 @@ public sealed class RetailMotion
     /// <summary>The magic of a curve set, 'FCV\0'.</summary>
     public const uint CurveMagic = 0x00564346;
 
+    /// <summary>The magic of a camera motion pack, 'CAM\0'.</summary>
+    public const uint CameraMagic = 0x004D4143;
+
     /// <summary>The length of a frame, in seconds: the game counts motion time in frames of a thirtieth of a second.</summary>
     public const double FrameTime = 1.0 / 30.0;
 
@@ -203,46 +206,49 @@ public sealed class RetailMotion
                 for (int bit = 0; bit < 10; bit++)
                 {
                     if ((mask & 1 << bit) == 0) continue;
-                    if (record + 4 > data.Length) throw new InvalidDataException("The motion's keys lie outside the file.");
-                    int count = Half(data, record), shape = Half(data, record + 2) & 0xf;
-                    if (shape == (int)Shape.Constant)
-                    {
-                        curves[bit] = new Curve { Shape = Shape.Constant, Constant = Float(data, record + 4) };
-                        record += 8;
-                    }
-                    else if (shape == (int)Shape.Spline)
-                    {
-                        var keys = new List<Key>(count);
-                        record += 4;
-                        for (int index = 0; index < count; index++)
-                        {
-                            var bend = (Bend)Half(data, record);
-                            var key = new Key { Bend = bend, Frame = Half(data, record + 2), Value = Float(data, record + 4) };
-                            record += 8;
-                            if (bend == Bend.Hermite)
-                            {
-                                key.In = Float(data, record);
-                                key.Out = Float(data, record + 4);
-                                record += 8;
-                            }
-                            else if (bend == Bend.Tangent)
-                            {
-                                key.Tangent = Float(data, record);
-                                record += 4;
-                            }
-                            keys.Add(key);
-                        }
-                        curves[bit] = new Curve { Shape = Shape.Spline, Keys = keys };
-                    }
-                    else
-                    {
-                        curves[bit] = new Curve { Shape = Shape.Zero };
-                        record += 4;
-                    }
+                    curves[bit] = ReadCurve(data, ref record);
                 }
                 joints.Add(new Joint { Flags = flags, Mask = mask, Translation = translation, Pivot = pivot, Rotation = rotation, Curves = curves });
             }
             Joints = joints;
+        }
+
+        internal static Curve ReadCurve(byte[] data, ref int record)
+        {
+            if (record + 4 > data.Length) throw new InvalidDataException("The motion's keys lie outside the file.");
+            int count = Half(data, record), shape = Half(data, record + 2) & 0xf;
+            if (shape == (int)Shape.Constant)
+            {
+                var curve = new Curve { Shape = Shape.Constant, Constant = Float(data, record + 4) };
+                record += 8;
+                return curve;
+            }
+            if (shape == (int)Shape.Spline)
+            {
+                var keys = new List<Key>(count);
+                record += 4;
+                for (int index = 0; index < count; index++)
+                {
+                    var bend = (Bend)Half(data, record);
+                    var key = new Key { Bend = bend, Frame = Half(data, record + 2), Value = Float(data, record + 4) };
+                    record += 8;
+                    if (bend == Bend.Hermite)
+                    {
+                        key.In = Float(data, record);
+                        key.Out = Float(data, record + 4);
+                        record += 8;
+                    }
+                    else if (bend == Bend.Tangent)
+                    {
+                        key.Tangent = Float(data, record);
+                        record += 4;
+                    }
+                    keys.Add(key);
+                }
+                return new Curve { Shape = Shape.Spline, Keys = keys };
+            }
+            record += 4;
+            return new Curve { Shape = Shape.Zero };
         }
 
         /// <summary>
@@ -292,6 +298,43 @@ public sealed class RetailMotion
                 }
             }
             return pose;
+        }
+    }
+
+        /// <summary>The movement of one camera cut: 8 FCV2 curves for position (x,y,z), look-at (x,y,z), roll (rad), and FOV (rad).</summary>
+    public sealed class CameraMotion
+    {
+        public int StartFrame { get; }
+        public int EndFrame { get; }
+        private readonly Curve[] _curves = new Curve[8];
+
+        public CameraMotion(byte[] data)
+        {
+            if (data.Length < 0x10 || Word(data, 0) != CameraMagic)
+                throw new InvalidDataException("The camera motion is not a retail 'CAM' file.");
+            StartFrame = Half(data, 0x08);
+            EndFrame = Half(data, 0x0a);
+            int record = 0x10;
+            for (int i = 0; i < 8; i++)
+                _curves[i] = CurveSet.ReadCurve(data, ref record);
+        }
+
+        public (System.Numerics.Vector3 Position, System.Numerics.Vector3 LookAt, float RollDegrees, float FovDegrees) Sample(float frame)
+        {
+            int span = Math.Max(1, EndFrame);
+            double seconds = Math.Clamp(frame, StartFrame, EndFrame) * FrameTime;
+            var pos = new System.Numerics.Vector3(
+                _curves[0].Value(seconds, span),
+                _curves[1].Value(seconds, span),
+                _curves[2].Value(seconds, span));
+            var look = new System.Numerics.Vector3(
+                _curves[3].Value(seconds, span),
+                _curves[4].Value(seconds, span),
+                _curves[5].Value(seconds, span));
+            float rollDeg = _curves[6].Value(seconds, span) * (180f / MathF.PI);
+            float fovDeg = _curves[7].Value(seconds, span) * (180f / MathF.PI);
+            if (!float.IsFinite(fovDeg) || fovDeg < 1f || fovDeg > 170f) fovDeg = 40f;
+            return (pos, look, rollDeg, fovDeg);
         }
     }
 
