@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Player packages
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Archive version (letters, digits, dots and hyphens)
+        default: development
+        required: true
+  push:
+    branches: [main]
+    tags: ['v*']
+
+concurrency:
+  group: packages-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # The preview number comes from the repository-wide run id, not the per-workflow
+  # run counter: the counter restarts whenever this file is renamed, which would
+  # publish a version below the previous one and eventually reuse an existing tag.
+  BUILD_VERSION: ${{ (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || inputs.version || (github.event_name == 'pull_request' && format('pr-{0}', github.event.number)) || (github.ref == 'refs/heads/main' && format('v0.1.0-preview.main.{0}', github.run_id)) || github.ref_name }}
+
+jobs:
+  build_tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/release.py
+            /tests/release/
+            /.github/workflows/players.yml
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check release preflight and source-ZIP provenance without exporting
+        run: python -m unittest discover -s tests/release -v
+  gameplay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /global.json
+            /Directory.Build.props
+            /gameplay/
+            /tests/gameplay/
+            /addons/wol_engine/platforms/*/portable/
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.403'
+      - name: Check gameplay with only the portable core and no Godot backend
+        run: dotnet run --project tests/gameplay/GameplayContracts.csproj -c Release
+  player:
+    needs: [gameplay, build_tools]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux-x64
+          - os: windows-2022
+            target: windows-x64
+          - os: macos-15
+            target: macos-universal
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.403'
+      - name: Install Linux desktop runtime dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon0 libxcursor1 libxinerama1 libxi6 libgl1
+      - name: Build, audit and verify the player using binary engine dependencies
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/release.py "$TARGET" --version "$BUILD_VERSION" \
+            2>&1 | tee "$RUNNER_TEMP/player-build.log" || {
+              echo "::error title=$TARGET build failed::$(tail -n 25 "$RUNNER_TEMP/player-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              exit 1
+            }
+      - name: Upload player archives only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectUzuki-${{ matrix.target }}
+          path: |
+            dist/ProjectUzuki-*.zip
+            dist/ProjectUzuki-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+  android:
+    name: Android arm64
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.403'
+      - name: Install the Android workload
+        run: dotnet workload install android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install the Android SDK
+        shell: bash
+        run: |
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          sdkmanager_dir="$sdk_root/cmdline-tools/latest/bin"
+          mkdir -p "$sdkmanager_dir"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/commandlinetools.zip" \
+            https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          unzip -q "$RUNNER_TEMP/commandlinetools.zip" -d "$RUNNER_TEMP/cmdline"
+          mv "$RUNNER_TEMP/cmdline/cmdline-tools" "$sdkmanager_dir"
+          yes | "$sdkmanager_dir/sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager_dir/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Prepare the signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          if [[ -n "$KEYSTORE" ]]; then
+            printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/keys/release.keystore"
+          else
+            # A pull request from a fork cannot reach the owner's key. The build is still
+            # exercised with a throwaway key, which signs nothing that is distributed.
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/keys/release.keystore" \
+              -storepass throwaway -keypass throwaway -alias vagrant \
+              -keyalg RSA -keysize 2048 -validity 30 \
+              -dname "CN=Project Uzuki, OU=CI, O=Project Geas"
+            KEYSTORE_PASSWORD=throwaway
+            KEYSTORE_USER=vagrant
+          fi
+          # The build reads the key's alias and password from the environment, so the
+          # owner's secrets and the throwaway key reach it the same way.
+          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEYSTORE_USER=$KEYSTORE_USER" >> "$GITHUB_ENV"
+      - name: Build, audit and verify the Android player
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/release.py android-arm64 --version "$BUILD_VERSION" \
+            --keystore "$RUNNER_TEMP/keys/release.keystore" \
+            --keystore-user "$KEYSTORE_USER" --keystore-password "$KEYSTORE_PASSWORD" \
+            2>&1 | tee "$RUNNER_TEMP/android-build.log" || {
+              echo "::error title=Android build failed::$(tail -n 25 "$RUNNER_TEMP/android-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              exit 1
+            }
+      - name: Upload the Android player
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectUzuki-android-arm64
+          path: |
+            dist/ProjectUzuki-*.zip
+            dist/ProjectUzuki-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+  ios:
+    name: iOS arm64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.403'
+      - name: Install the iOS workload
+        run: dotnet workload install ios
+      - name: Select the Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app
+      - name: Import the signing certificate
+        if: vars.IOS_TEAM_ID != ''
+        env:
+          CERTIFICATE: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$CERTIFICATE" ]]; then
+            echo "The iOS signing certificate is missing: set the IOS_CERTIFICATE_P12_BASE64 secret." >&2
+            exit 1
+          fi
+          printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p ci-signing build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p ci-signing build.keychain
+          security import "$RUNNER_TEMP/signing.p12" -k build.keychain \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security list-keychain -d user -s build.keychain
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci-signing build.keychain
+      - name: Build, audit and verify the signed iOS player
+        if: vars.IOS_TEAM_ID != ''
+        shell: bash
+        env:
+          SIGNING_IDENTITY: ${{ vars.IOS_SIGNING_IDENTITY || 'Apple Distribution' }}
+          TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+        run: |
+          set -o pipefail
+          python tools/release.py ios-arm64 --version "$BUILD_VERSION" \
+            --team-id "$TEAM_ID" --signing-identity "$SIGNING_IDENTITY" \
+            2>&1 | tee "$RUNNER_TEMP/ios-build.log" || {
+              echo "::error title=iOS build failed::$(tail -n 25 "$RUNNER_TEMP/ios-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              exit 1
+            }
+      - name: Build and audit the iOS project without an Apple identity
+        if: vars.IOS_TEAM_ID == ''
+        shell: bash
+        run: |
+          set -o pipefail
+          python tools/release.py ios-arm64 --version "$BUILD_VERSION" --project-only \
+            2>&1 | tee "$RUNNER_TEMP/ios-build.log" || {
+              echo "::error title=iOS build failed::$(tail -n 25 "$RUNNER_TEMP/ios-build.log" | tr '\n' ' ' | sed 's/%/%25/g')"
+              exit 1
+            }
+      - name: Upload the iOS player
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProjectUzuki-ios-arm64
+          path: |
+            dist/ProjectUzuki-*.zip
+            dist/ProjectUzuki-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.ref, 'refs/tags/v')
+    needs: [player, android, ios]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+      - name: Verify release archive checksums
+        working-directory: release-dist
+        run: sha256sum -c *.zip.sha256
+      - name: Publish the verified preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          release_args=(--prerelease --title "Project Uzuki $BUILD_VERSION — unofficial runtime preview" --notes-file distribution/RELEASE-NOTES.txt)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            release_args+=(--verify-tag)
+          else
+            release_args+=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$BUILD_VERSION" release-dist/*.zip release-dist/*.zip.sha256 "${release_args[@]}"

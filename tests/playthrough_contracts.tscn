@@ -1,0 +1,7 @@
+; SPDX-License-Identifier: AGPL-3.0-only
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://tests/PlaythroughContracts.cs" id="1"]
+
+[node name="PlaythroughContracts" type="Node"]
+script = ExtResource("1")

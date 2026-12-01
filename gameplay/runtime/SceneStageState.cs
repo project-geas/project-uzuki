@@ -1,0 +1,1947 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Wol.Engine.Display;
+using Wol.Engine.Imaging;
+using Wol.Engine.World;
+using Wol.Games.Saga.Installation;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// A realtime scene of the game: the map it shows, the characters it holds, the camera it looks with and the light it
+/// is lit by.
+/// <para>
+/// The scene's script places the characters. It loads a model into a peer, binds a character to that peer, and writes
+/// where the character stands into the peer's own fields; the stage draws the model where the script says. The script
+/// also says how big a character is, and the stage draws it at that size. The script places the camera and the light,
+/// and the stage follows.
+/// </para>
+/// <para>
+/// The camera's smooth moves along a spline are read: the script gives the camera the points it passes and the times
+/// it passes them at, and the stage carries the camera along them as the script's clock runs.
+/// </para>
+/// </summary>
+public sealed class SceneStageState
+{
+    /// <summary>The camera's field of view, in degrees, as the retail's own camera has it before the script sets it.</summary>
+    private const float DefaultField = 40f;
+
+    private IPortableFieldPresentation _portableField = null!;
+    private IScreenOverlay? _overlay;
+    private Func<string, RasterImage>? _loadRasterImage;
+    private Action<int, Vector3, Vector3>? _onPointLight;
+    private Action? _onClearPointLights;
+    private readonly List<PortableBillboard> _billboardScratch = new();
+    private int _effectCounter;
+    private float _cameraNear = 0.05f;
+    private float _cameraFar = 10000f;
+    /// <summary>The pictures the scene's models are drawn with, by the name a model gives them.</summary>
+    private readonly Dictionary<string, RasterImage> _textures = new(StringComparer.Ordinal);
+    /// <summary>The models the scene has loaded, by the name the disc holds them under.</summary>
+    private readonly Dictionary<string, int> _models = new();
+    /// <summary>The surfaces of each model, by the group of the retail's model they belong to.</summary>
+    private readonly Dictionary<string, Dictionary<int, int[]>> _modelGroups = new();
+    /// <summary>The actor each peer holds its model in, by the peer the script keeps it in.</summary>
+    private readonly Dictionary<object, string> _peers = new();
+    /// <summary>The peer each character's model is in, by the character the script keeps.</summary>
+    private readonly Dictionary<object, object> _bound = new();
+    /// <summary>The peer of the model the script loaded last, which the next character binds itself to.</summary>
+    private object? _loaded;
+    /// <summary>The rig each character is drawn through, by the actor it is drawn in.</summary>
+    private readonly Dictionary<string, RetailRigState> _rigs = new();
+    /// <summary>The face each character is drawn with, by the actor the character is drawn in.</summary>
+    private readonly Dictionary<string, CharacterFace> _faces = new();
+    /// <summary>The place the scene shows, as the installation holds it.</summary>
+    private FieldPlace? _place;
+    /// <summary>The skeleton of each character the installation holds, by the name of the model.</summary>
+    private readonly Dictionary<string, RetailJoint> _skeletons = new();
+    /// <summary>The motions of the scene, as the installation holds them.</summary>
+    private RetailMotion.Pack? _motions;
+    /// <summary>The colour of each light of the scene, by the light's own number.</summary>
+    private readonly Dictionary<int, Vector4> _lightColours = new();
+    /// <summary>The direction of each light of the scene, by the light's own number.</summary>
+    private readonly Dictionary<int, Vector3> _lightDirections = new();
+    private Vector4 _stageColour = Vector4.One;
+    /// <summary>Whether the scene's effects are drawn; the script turns the renderer off and on as it goes.</summary>
+    private bool _effectsDrawn = true;
+    /// <summary>
+    /// One camera of the retail's eight-camera studio (<c>0x465e10</c>): its number, place, angles, field of view,
+    /// active splines, mode (<c>Camera.start</c>) and follow target.
+    /// </summary>
+    public sealed class StudioCamera
+    {
+        public int Id { get; }
+        public Vector3 Position { get; set; }
+        public Vector3 Rotation { get; set; }
+        public Vector3 View { get; set; }
+        public bool HasView { get; set; }
+        public float Field { get; set; } = DefaultField;
+        public float Roll { get; set; }
+        public int Mode { get; set; }
+        public object? Target { get; set; }
+        internal CameraMove? TransMove { get; set; }
+        internal CameraMove? RotateMove { get; set; }
+        internal CameraMove? ViewMove { get; set; }
+        internal CameraMove? FovMove { get; set; }
+
+        public StudioCamera(int id) => Id = id;
+    }
+
+    private readonly Dictionary<int, StudioCamera> _cameras = new();
+    private readonly Dictionary<object, StudioCamera> _cameraScripts = new(ReferenceEqualityComparer.Instance);
+    private StudioCamera _activeCamera = new(0);
+    private int _actors;
+    private RetailCatalog? _catalog;
+
+    /// <summary>The number of the camera the scene is currently drawn with.</summary>
+    public int ActiveCameraId => _activeCamera.Id;
+
+    /// <summary>The studio camera a script camera object refers to, or null when unknown.</summary>
+    public StudioCamera? CameraOf(object? script) => script != null && _cameraScripts.TryGetValue(script, out var camera) ? camera : null;
+
+    /// <summary>The map the scene shows, as the retail names it ("MC_VOK23").</summary>
+    public string Map { get; private set; } = "";
+
+    /// <summary>
+    /// The render level the stage's map is drawn with, as the script asks for it. The retail's own word is a set of
+    /// shading flags of its model library — the specular is one of them — and the engine's materials know no such word,
+    /// so the level is carried and not acted on.
+    /// </summary>
+    public int RenderLevel { get; private set; }
+
+    /// <summary>The last sound effect id started by <c>Sound.effectPlay</c> during this cutscene.</summary>
+    public int LastSoundEffect { get; private set; }
+    public int SceneMovieId { get; private set; } = -1;
+    public int SceneMovieFrames { get; private set; }
+
+    /// <summary>The characters the scene holds: the model each is drawn with and the actor it is drawn in.</summary>
+    public IReadOnlyList<Character> Characters => _characters;
+
+    /// <summary>The rig a character of the scene is drawn through, by the actor it is drawn in.</summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    public RetailRigState? RigOf(string actor) => _rigs.GetValueOrDefault(actor);
+
+    /// <summary>A character of the scene: the model it is drawn with, where it stands, which way it faces and how big it is.</summary>
+    public sealed record Character(string Model, string Actor, Vector3 Position, Vector3 Rotation, Vector3 Scale, bool Visible, Motion? Playing)
+    {
+        /// <summary>The groups of the model's own that the script has hidden, counted from the model's first group.</summary>
+        public IReadOnlyList<int> Hidden { get; init; } = [];
+
+        /// <summary>
+        /// The render level the script asks the character to be drawn with, as the retail's own word. The retail hands
+        /// the word to its model library, which shades the character with it; the engine's materials know no such word,
+        /// so the level is carried and not acted on.
+        /// </summary>
+        public int RenderLevel { get; init; }
+    }
+
+    /// <summary>
+    /// A motion a character plays: the motion the script names by its id, the frames of it that play, how fast it
+    /// plays and whether it plays again when it ends.
+    /// </summary>
+    public sealed record Motion(int Id, int Start, int End, float Speed, bool Loop);
+
+    /// <summary>
+    /// An effect of the scene: the one the script makes, where it stands, how big it is and whether it is shown.
+    /// The retail draws it with its own effect library; the game keeps what the script says of it.
+    /// </summary>
+    public sealed class Effect
+    {
+        /// <summary>The effect the script names by its id.</summary>
+        public int Id { get; set; }
+        /// <summary>Where it stands.</summary>
+        public Vector3 Position { get; set; }
+        /// <summary>Which way it faces, in radians, as the retail keeps the turn of an effect.</summary>
+        public Vector3 Rotation { get; set; }
+        /// <summary>How big it is.</summary>
+        public Vector3 Size { get; set; } = Vector3.One;
+        /// <summary>Whether the script has shown it.</summary>
+        public bool Shown { get; set; }
+        /// <summary>The retail's own flags of an effect: the clip, the loop, the motion and the attachment.</summary>
+        public int Flags { get; set; }
+        public object? Caster { get; set; }
+        public object? Target { get; set; }
+        public bool Called { get; set; }
+        /// <summary>Portable billboard group id in <see cref="IPortableFieldPresentation"/>.</summary>
+        public string GroupId { get; init; } = "";
+        /// <summary>Godot-free particle simulation driving this effect.</summary>
+        public EffectSimulation Sim { get; init; } = new();
+    }
+
+    /// <summary>The retail's flag of an effect that is clipped to what is behind it.</summary>
+    private const int EffectClip = 0x10;
+    /// <summary>The retail's flag of an effect that plays again when it ends.</summary>
+    private const int EffectForceLoop = 0x20;
+    /// <summary>The retail's flag of an effect that is not attached to what it is drawn with.</summary>
+    private const int EffectNoAttach = 0x400;
+    /// <summary>The retail's flag of an effect that moves.</summary>
+    private const int EffectMotion = 0x80;
+
+    private readonly List<Character> _characters = new();
+
+    /// <summary>The gaze of each character, by the script's own object for it.</summary>
+    private readonly Dictionary<object, Gaze> _gazes = new();
+
+    /// <summary>The effects the script makes, by the script's own object for each.</summary>
+    private readonly Dictionary<object, Effect> _effects = new();
+
+    /// <summary>The signal each character was given, by the script's own object for it.</summary>
+    private readonly Dictionary<object, int> _signals = new();
+    /// <summary>The flags each character holds (<c>Chr.setFlags</c>/<c>getFlags</c>).</summary>
+    private readonly Dictionary<object, int> _flags = new();
+    /// <summary>The motion flags each character holds (<c>Chr.setMotionFlags</c>, 0x3001d0).</summary>
+    private readonly Dictionary<object, int> _motionFlags = new();
+    /// <summary>The pivot offset each unit holds (<c>Unit.setPivot</c>, 0x304568).</summary>
+    private readonly Dictionary<object, Vector3> _pivots = new();
+    private readonly Dictionary<object, object> _parents = new();
+    private readonly Dictionary<object, byte[]> _args = new();
+    private readonly Dictionary<object, bool> _motNoUpdate = new();
+    private readonly Dictionary<int, Vector4> _windParams = new();
+    private readonly List<ActorSpline> _splines = new();
+    private readonly Dictionary<int, int[]> _mapGroups = new();
+
+    private sealed class StageSpline
+    {
+        public readonly Vector3[] Points = new Vector3[64];
+        public int Count;
+    }
+
+    private enum SplineTarget { Position, Rotation, Scale }
+
+    private sealed class ActorSpline(object script, SplineTarget target, StageSpline spline, int duration, bool loop)
+    {
+        public object Script { get; } = script;
+        public SplineTarget Target { get; } = target;
+        public StageSpline Spline { get; } = spline;
+        public int Duration { get; } = Math.Max(1, duration);
+        public bool Loop { get; } = loop;
+        public int Elapsed { get; set; }
+    }
+    private readonly Dictionary<int, (Vector3 Colour, Vector3 Position)> _pointLights = new();
+    private Vector3 _fadeColour = Vector3.Zero;
+    private float _fadeFrom, _fadeTo, _fadeAlpha;
+    private int _fadeElapsed, _fadeDuration;
+
+    /// <summary>
+    /// The face of a character: the actor it is drawn in and the rig its own bones move in. The face hangs on the head
+    /// of the character and turns with it.
+    /// </summary>
+    private sealed record CharacterFace(string Actor, RetailRigState Rig);
+
+    /// <summary>
+    /// Shows a place of the game: the map it names, and the pictures the map is drawn with. The characters the scene's
+    /// script loads are added as it loads them.
+    /// </summary>
+    /// <param name="content">The installed content the map comes from.</param>
+    /// <param name="place">The place the scene runs in; null when the installation holds no place for it.</param>
+    public void Show(
+        RetailCatalog catalog,
+        FieldPlace? place,
+        IPortableFieldPresentation portableField,
+        IScreenOverlay? overlay,
+        Func<string, RasterImage> loadRasterImage,
+        Action<int, Vector3, Vector3>? onPointLight = null,
+        Action? onClearPointLights = null)
+    {
+        _catalog = catalog;
+        _place = place;
+        _portableField = portableField;
+        _overlay = overlay;
+        _loadRasterImage = loadRasterImage;
+        _onPointLight = onPointLight;
+        _onClearPointLights = onClearPointLights;
+        Map = place?.Map ?? "";
+        _textures.Clear();
+        _peers.Clear(); _bound.Clear(); _models.Clear(); _modelGroups.Clear(); _characters.Clear();
+        _rigs.Clear(); _faces.Clear(); _skeletons.Clear();
+        _gazes.Clear(); _effects.Clear(); _signals.Clear(); _flags.Clear(); _motionFlags.Clear(); _pivots.Clear();
+        _parents.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
+        _mapGroups.Clear();
+        ResetGlobalPointLights();
+        _fadeAlpha = 0f; _fadeFrom = 0f; _fadeTo = 0f; _fadeElapsed = 0; _fadeDuration = 0;
+        _motions = null;
+        _lightColours.Clear(); _lightDirections.Clear();
+        _loaded = null; _actors = 0;
+        _stageColour = Vector4.One;
+        _effectsDrawn = true;
+        _cameras.Clear();
+        _cameraScripts.Clear();
+        _activeCamera = new StudioCamera(0);
+        _cameras[0] = _activeCamera;
+        _cameraNear = 0.05f;
+        _cameraFar = 10000f;
+
+        if (place?.Stage is { Length: > 0 } stage && catalog.MotionPack(stage) is { } motions)
+            _motions = new RetailMotion.Pack(motions);
+
+        var models = new List<PortableModel>();
+        var objects = new List<PortableSceneObject>();
+        if (Map.Length > 0)
+        {
+            var map = catalog.Map(Map);
+            string prefix = "map/";
+            var mapGroups = new Dictionary<int, List<int>>();
+            for (int surfaceIndex = 0; surfaceIndex < map.Surfaces.Count; surfaceIndex++)
+            {
+                var surface = map.Surfaces[surfaceIndex];
+                if (surface.TextureName.Length > 0 && !_textures.ContainsKey(prefix + surface.TextureName))
+                    _textures[prefix + surface.TextureName] = loadRasterImage($"map/{Map}/{surface.TextureName}");
+                if (surface.Group != RetailModel.NoGroup)
+                {
+                    if (!mapGroups.TryGetValue(surface.Group, out var list)) mapGroups[surface.Group] = list = [];
+                    list.Add(surfaceIndex);
+                }
+            }
+            foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
+            models.Add(RetailModel.ToPortableModel(map.Surfaces, prefix));
+            objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
+        }
+        var document = new PortableFieldDocument { Models = models, Objects = objects };
+        if (!_portableField.LoadField(document, _textures)) throw new InvalidOperationException($"The engine refused the map {Map}.");
+        _portableField.ControlEnabled = false;
+        _portableField.PrepareEnvironment();
+        _portableField.SetCameraPerspective(DefaultField, _cameraNear, _cameraFar);
+        Defocus = new DefocusState();
+        ApplyCamera();
+        ApplyLighting();
+        ApplyFade();
+    }
+
+    /// <summary>The screen's own effects: the depth of field and the washes the scene's script asks for.</summary>
+    public DefocusState? Defocus { get; private set; }
+
+    /// <summary>
+    /// Binds the natives of a scene's script to the stage: the models it loads, the characters it places, the camera it
+    /// moves and the light it lights the scene with.
+    /// </summary>
+    /// <param name="natives">The natives the script's calls are bound in.</param>
+    public void Bind(Dictionary<string, Action<SceneScript, NativeCall>?> natives)
+    {
+        // The screen's own effects: the depth of field and the washes the script asks for.
+        if (Defocus != null)
+        {
+            natives["xeno/util/Runtime.setDefocus(II[I)V"] = (_, call) => Defocus.Set(call.Ints[0], call.Ints[1], call.References[0] as int[]);
+            natives["xeno/util/Runtime.setDefocusQuick(IIII)V"] = (_, call) => Defocus.Quick(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]);
+            natives["xeno/util/Runtime.setDefocusParam(III)V"] = (_, call) => Defocus.Number(call.Ints[0], call.Ints[1], call.Ints[2]);
+        }
+        // The peer of an object is the object itself: the game keeps a character in the script that made it.
+        natives["xeno/util/Toolkit.getPeer(Ljava/lang/Object;)Ljava/lang/Object;"] = static (_, call) => call.Reference = call.References[0];
+        // A model the script loads is a character of the scene, standing where the script puts it.
+        natives["xeno/util/Toolkit.loadResource(Ljava/lang/Object;I)V"] = (_, call) => Load(call.References[0], call.Ints[0]);
+        // A motion pack is not a model: the retail binds the pack it was given to the character, and the motions it
+        // holds are not read yet.
+        natives["xeno/util/Toolkit.loadResource(Ljava/lang/Object;Ljava/lang/Object;I)V"] = static (_, _) => { };
+        natives["xeno/util/Toolkit.loadResource(Ljava/lang/String;)Ljava/lang/Object;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/Unit"));
+        // The peer of the model that was loaded last: the character binds itself to it.
+        natives["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = (_, call) => call.Reference = _loaded ?? call.This;
+        natives["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = (_, call) => Bind(call.This, call.References[0]);
+        // Where a character stands and which way it faces: the peer writes it into its own fields.
+        natives["xeno/Chr.setTranslate()V"] = (_, call) => Move(call.This);
+        natives["xeno/Chr.setRotate()V"] = (_, call) => Turn(call.This);
+        // How big a character or a unit of the scene is drawn: the retail writes the three values into the actor,
+        // whose own matrix is built of them after its turn, so the whole of it is drawn at that size.
+        natives["xeno/Chr.setScale(FFF)V"] = (_, call) => Scale(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Unit.setScale(FFF)V"] = (_, call) => Scale(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Chr.setVisible(Z)V"] = (_, call) => Show(call.This, call.Ints[0] != 0);
+        natives["xeno/Unit.setVisible(Z)V"] = (_, call) => Show(call.This, call.Ints[0] != 0);
+        // The shadow a character casts and the flags of its motion are not drawn yet.
+        natives["xeno/Chr.setShadow(II)V"] = static (_, _) => { };
+        natives["xeno/Chr.shadow_map_id(I)V"] = static (_, _) => { };
+        natives["xeno/Chr.shadow_map_reset()V"] = static (_, _) => { };
+        natives["xeno/Sound.effectPlay(III)V"] = (_, call) => LastSoundEffect = call.Ints[0];
+        natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; };
+        natives["xeno/Chr.shadow_clip_scale(F)V"] = static (_, _) => { };
+        natives["xeno/Chr.setMotionFlags(IZ)V"] = (_, call) => SetMotionFlags(call.This, call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) => { if (call.This != null) _motNoUpdate[call.This] = call.Ints[0] != 0; };
+        natives["xeno/Chr.setCollision(Z)V"] = static (_, _) => { };
+        natives["xeno/Chr.setFilter(I)I"] = static (_, call) => call.Int = 0;
+        natives["xeno/Chr.setFilterParam([F)V"] = static (_, _) => { };
+        natives["xeno/Chr.setSymmetryY(I)V"] = static (_, _) => { };
+        natives["xeno/Chr.hairStop(II)V"] = static (_, _) => { };
+        natives["xeno/Chr.setHand(I)V"] = static (_, _) => { };
+        natives["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { };
+        natives["xeno/Chr.setSortOffset(F)V"] = static (_, _) => { };
+        natives["xeno/Chr.setRotCNSParam(IFFFFF)V"] = static (_, _) => { };
+        natives["xeno/Chr.rotCNS(IFFF)V"] = (_, call) => FacePoint(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
+        natives["xeno/Unit.setShadow(II)V"] = static (_, _) => { };
+        natives["xeno/Unit.shadow_map_id(I)V"] = static (_, _) => { };
+        natives["xeno/Unit.setFilter(I)I"] = static (_, call) => call.Int = 0;
+        natives["xeno/Unit.setFilterParam([F)V"] = static (_, _) => { };
+        natives["xeno/Unit.setMonitorPrio(I)V"] = static (_, _) => { };
+        natives["xeno/Unit.setAxis(FFFF)V"] = (_, call) =>
+        {
+            string actor = ActorOf(call.This);
+            if (actor.Length == 0 || !_portableField.HasActor(actor)) return;
+            var axis = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]);
+            if (axis.LengthSquared() > 1e-6f)
+            {
+                var euler = AxisAngleToEulerYxz(Vector3.Normalize(axis), DegToRad(call.Floats[3]));
+                Facing(actor, new Vector3(RadToDeg(euler.X), RadToDeg(euler.Y), RadToDeg(euler.Z)));
+            }
+        };
+        natives["xeno/Unit.rotYCNS(Ljava/lang/Object;IFFF)V"] = (_, call) => FaceTarget(call.This, call.References[0], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
+        natives["xeno/Unit.transCNS(Ljava/lang/Object;IFFF)V"] = (_, call) => FollowTarget(call.This, call.References[0], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
+        natives["xeno/Stage.clrBackBuffer()V"] = static (_, _) => { };
+        natives["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/PlayControl"));
+        natives["xeno/PlayControl.init(II)V"] = static (_, _) => { };
+        natives["xeno/PlayControl.init(IIIIF)V"] = static (_, _) => { };
+        natives["xeno/PlayControl.loadCamera(Ljava/lang/Object;)V"] = static (_, _) => { };
+        natives["xeno/PlayControl.start()V"] = static (_, _) => { };
+        natives["xeno/PlayControl.stop()V"] = static (_, _) => { };
+        natives["xeno/Movie.init(I)V"] = (_, call) => { SceneMovieId = call.Ints[0]; SceneMovieFrames = 0; };
+        natives["xeno/Movie.update()V"] = (_, _) => { if (SceneMovieId >= 0) SceneMovieFrames++; };
+        natives["xeno/Scene.stop()V"] = static (_, _) => { };
+        natives["xeno/util/Runtime.progressEffect(I)V"] = static (_, _) => { };
+        natives["xeno/util/Runtime.mpeg2AfterCrossFade(I)V"] = static (_, _) => { };
+        natives["xeno/util/Input.getButton()I"] = static (_, call) => call.Int = 0;
+        natives["xeno/vm/Thread.create()Lxeno/vm/Thread;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/vm/Thread"));
+        natives["xeno/vm/Thread.setTarget(Ljava/lang/Object;Ljava/lang/String;)V"] = static (_, _) => { };
+        // The render level a character is drawn with: the retail keeps the word in the actor it draws and hands it to
+        // its model library, which shades the character with it.
+        natives["xeno/Chr.renderCommand(I)V"] = (_, call) => Level(call.This, call.Ints[0]);
+        natives["xeno/Unit.renderCommand(I)V"] = (_, call) => Level(call.This, call.Ints[0]);
+        natives["xeno/Unit.setPivot(FFF)V"] = (_, call) => SetPivot(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
+        natives["xeno/Unit.setParent(Ljava/lang/Object;I)V"] = (_, call) => { if (call.This != null && call.References[0] != null) _parents[call.This] = call.References[0]!; };
+        natives["xeno/Chr.setParent(Lxeno/Chr;III)V"] = (_, call) => { if (call.This != null && call.References[0] != null) _parents[call.This] = call.References[0]!; };
+        natives["xeno/Unit.setArgs(IIIII)V"] = (_, call) => SetArguments(call.This, call.Ints);
+        natives["xeno/Unit.setArgs(III)V"] = (_, call) => SetArgument(call.This, call.Ints[0], call.Ints[1], call.Ints[2]);
+        natives["xeno/Chr.setArgs(III)V"] = (_, call) => SetArgument(call.This, call.Ints[0], call.Ints[1], call.Ints[2]);
+        natives["xeno/Unit.getArgs(II)I"] = (_, call) => call.Int = GetArgument(call.This, call.Ints[0], call.Ints[1]);
+        natives["xeno/Chr.getArgs(II)I"] = (_, call) => call.Int = GetArgument(call.This, call.Ints[0], call.Ints[1]);
+        // A part of a character is shown or hidden: the retail's model is drawn in groups, and the script names the
+        // group it wants shown or hidden — the front hair of a character, or the ornament that stands in its place.
+        natives["xeno/Chr.setVisible(IZ)V"] = (_, call) => Part(call.This, call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Unit.setVisible(IZ)V"] = (_, call) => Part(call.This, call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Chr.setFlags(I)V"] = (_, call) => { if (call.This != null) _flags[call.This] = call.Ints[0]; };
+        natives["xeno/Chr.getFlags()I"] = (_, call) => call.Int = call.This != null && _flags.TryGetValue(call.This, out int flags) ? flags : 0;
+        // The motion a character plays: the motion the script names, the frames of it that play and how fast. The
+        // retail's short form plays the whole motion; its long form plays the frames the script gives.
+        natives["xeno/Chr.mtn(IIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], -1, -1, call.Floats[0], call.Ints[2] != 0));
+        natives["xeno/Chr.mtn(IIIIIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], call.Ints[1], call.Ints[2], call.Floats[0], call.Ints[5] != 0));
+        natives["xeno/Unit.mtn(IIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], -1, -1, call.Floats[0], call.Ints[2] != 0));
+        natives["xeno/Unit.mtn(IIIIIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], call.Ints[1], call.Ints[2], call.Floats[0], call.Ints[5] != 0));
+        natives["xeno/Chr.stop()V"] = (_, call) => ClearAction(call.This);
+        natives["xeno/Unit.stop()V"] = (_, call) => ClearAction(call.This);
+        natives["xeno/util/Spline.create()Lxeno/util/Spline;"] = (_, call) => call.Reference = new StageSpline();
+        natives["xeno/util/Spline.setCtrlVertex([FIII)V"] = (_, call) => SetVertex(call);
+        natives["xeno/Chr.move(IFFZ)V"] = (_, call) => StepActor(call.This, call.Ints[0], call.Floats[0], call.Floats[1], call.Ints[1] != 0);
+        natives["xeno/Unit.move(IFFZ)V"] = (_, call) => StepActor(call.This, call.Ints[0], call.Floats[0], call.Floats[1], call.Ints[1] != 0);
+        natives["xeno/Chr.move(Lxeno/util/Spline;IZ)V"] = (_, call) => StartSpline(call.This, SplineTarget.Position, call.References[0], call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Unit.move(Lxeno/util/Spline;IZ)V"] = (_, call) => StartSpline(call.This, SplineTarget.Position, call.References[0], call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Chr.rotate(Lxeno/util/Spline;IZ)V"] = (_, call) => StartSpline(call.This, SplineTarget.Rotation, call.References[0], call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Unit.rotate(Lxeno/util/Spline;IZ)V"] = (_, call) => StartSpline(call.This, SplineTarget.Rotation, call.References[0], call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Chr.scale(Lxeno/util/Spline;IZ)V"] = (_, call) => StartSpline(call.This, SplineTarget.Scale, call.References[0], call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Unit.scale(Lxeno/util/Spline;IZ)V"] = (_, call) => StartSpline(call.This, SplineTarget.Scale, call.References[0], call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Chr.rotY(IFZ)V"] = (_, call) => RotateAxis(call.This, 1, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Chr.rotZ(IFZ)V"] = (_, call) => RotateAxis(call.This, 2, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Unit.rotX(IFZ)V"] = (_, call) => RotateAxis(call.This, 0, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Unit.rotY(IFZ)V"] = (_, call) => RotateAxis(call.This, 1, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Unit.rotZ(IFZ)V"] = (_, call) => RotateAxis(call.This, 2, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Unit.sclX(IFZ)V"] = (_, call) => ScaleAxis(call.This, 0, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Unit.sclY(IFZ)V"] = (_, call) => ScaleAxis(call.This, 1, call.Floats[0], call.Ints[1] != 0);
+        natives["xeno/Unit.sclZ(IFZ)V"] = (_, call) => ScaleAxis(call.This, 2, call.Floats[0], call.Ints[1] != 0);
+        // Where a unit stands and which way it faces.
+        natives["xeno/Unit.setTranslate()V"] = (_, call) => Move(call.This);
+        natives["xeno/Unit.setRotate()V"] = (_, call) => Turn(call.This);
+        // The turn and the place of a character or a unit, read back into the script's own fields: the retail keeps
+        // them in degrees, and the script reads them in degrees.
+        natives["xeno/Chr.getRotate()V"] = (scene, call) => ReadRotate(scene, call.This);
+        natives["xeno/Unit.getRotate()V"] = (scene, call) => ReadRotate(scene, call.This);
+        natives["xeno/Chr.getTranslate()V"] = (scene, call) => ReadTranslate(scene, call.This);
+        natives["xeno/Unit.getTranslate()V"] = (scene, call) => ReadTranslate(scene, call.This);
+        // A character or a unit the script starts: the retail chooses how it is carried forward, and the path it
+        // names is the retail's own: a character and a unit are started differently.
+        natives["xeno/Chr.start(ILjava/lang/Object;)V"] = (scene, call) => Start(scene, call.This, call.Ints[0], character: true);
+        natives["xeno/Unit.start(ILjava/lang/Object;)V"] = (scene, call) => Start(scene, call.This, call.Ints[0], character: false);
+        // The signal a character or a unit is given: the retail keeps it in the actor of its own.
+        natives["xeno/Chr.signal(I)V"] = (_, call) => Signal(call.This, call.Ints[0]);
+        natives["xeno/Unit.signal(I)V"] = (_, call) => Signal(call.This, call.Ints[0]);
+        natives["xeno/Chr.getSignal()I"] = (_, call) => call.Int = SignalOf(call.This);
+        natives["xeno/Unit.getSignal()I"] = (_, call) => call.Int = SignalOf(call.This);
+        // Where a character looks: the point it looks at, what it looks at and how fast each of them turns.
+        natives["xeno/Chr.look_default()V"] = (_, call) => LookDefault(call.This);
+        natives["xeno/Chr.look_speed(F)V"] = (_, call) => LookSpeed(call.This, call.Floats[0]);
+        natives["xeno/Chr.look_eye_speed(F)V"] = (_, call) => EyeSpeed(call.This, call.Floats[0]);
+        natives["xeno/Chr.look_eye_set(FF)V"] = (_, call) => EyeSet(call.This, call.Floats[0], call.Floats[1]);
+        natives["xeno/Chr.look_point(FFF)V"] = (_, call) => LookPoint(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Chr.look_char(Ljava/lang/Object;)V"] = (_, call) => LookObject(call.This, GazeTarget.Character, call.References[0]);
+        natives["xeno/Chr.look_unit(Ljava/lang/Object;)V"] = (_, call) => LookObject(call.This, GazeTarget.Unit, call.References[0]);
+        natives["xeno/Chr.look_camera()V"] = (_, call) => LookCamera(call.This);
+        // The effects of the scene: the script makes them, places them and shows them.
+        natives["xeno/Effect.disp(Z)V"] = (_, call) => Disp(call.This, call.Ints[0] != 0);
+        natives["xeno/Effect.setTranslate()V"] = (_, call) => EffectTranslate(call.This);
+        natives["xeno/Effect.setTransOffset(FFF)V"] = (_, call) => EffectTransOffset(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Effect.setRotate()V"] = (_, call) => EffectRotate(call.This);
+        natives["xeno/Effect.setScale(FFF)V"] = (_, call) => EffectScale(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Effect.setClip(Z)Z"] = (_, call) => call.Int = EffectClip1(call.This, call.Ints[0] != 0);
+        natives["xeno/Effect.setForceLoop(Z)V"] = (_, call) => EffectFlag(call.This, EffectForceLoop, call.Ints[0] != 0);
+        natives["xeno/Effect.setMotion(Z)V"] = (_, call) => EffectFlag(call.This, EffectMotion, call.Ints[0] != 0);
+        natives["xeno/Effect.noAttach(Z)V"] = (_, call) => EffectFlag(call.This, EffectNoAttach, call.Ints[0] != 0);
+        natives["xeno/Effect.clearEffect()V"] = (_, call) => ClearEffect(call.This);
+        natives["xeno/Effect.call(I)V"] = (_, call) => EffectOf(call.This).Called = true;
+        natives["xeno/Effect.setCaster(Lxeno/Chr;)V"] = (_, call) => EffectOf(call.This).Caster = call.References[0];
+        natives["xeno/Effect.setCaster(Lxeno/Unit;)V"] = (_, call) => EffectOf(call.This).Caster = call.References[0];
+        natives["xeno/Effect.setTarget(Lxeno/Chr;)V"] = (_, call) => EffectOf(call.This).Target = call.References[0];
+        natives["xeno/util/Runtime.setWindParam(IFFFF)V"] = (_, call) => _windParams[call.Ints[0]] = new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], call.Floats[3]);
+        // The camera: the retail's studio holds eight cameras (0..7), each with its own place, angles, field of view,
+        // splines and mode; Camera.change makes one of them the camera the scene is drawn with.
+        natives["xeno/Camera.create(I)Lxeno/Camera;"] = (scene, call) => CreateCamera(scene, call);
+        natives["xeno/Camera.setTranslate(FFF)V"] = (_, call) => Camera(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Camera.getTranslateX()F"] = (_, call) => call.Float = ResolveCamera(call.This).Position.X;
+        natives["xeno/Camera.getTranslateY()F"] = (_, call) => call.Float = ResolveCamera(call.This).Position.Y;
+        natives["xeno/Camera.getTranslateZ()F"] = (_, call) => call.Float = ResolveCamera(call.This).Position.Z;
+        natives["xeno/Camera.setRotate(FFF)V"] = (_, call) => Turn(call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Camera.getRotateX()F"] = (_, call) => call.Float = ResolveCamera(call.This).Rotation.X;
+        natives["xeno/Camera.getRotateY()F"] = (_, call) => call.Float = ResolveCamera(call.This).Rotation.Y;
+        natives["xeno/Camera.getRotateZ()F"] = (_, call) => call.Float = ResolveCamera(call.This).Rotation.Z;
+        natives["xeno/Camera.setFov(F)V"] = (_, call) => View(call.This, call.Floats[0]);
+        natives["xeno/Camera.getFov()F"] = (_, call) => call.Float = ResolveCamera(call.This).Field;
+        natives["xeno/Camera.setRoll(F)V"] = (_, call) => { var studio = ResolveCamera(call.This); studio.Roll = call.Floats[0]; if (ReferenceEquals(studio, _activeCamera)) ApplyCamera(); };
+        natives["xeno/Camera.setView(FFF)V"] = (_, call) => { var studio = ResolveCamera(call.This); studio.View = new(call.Floats[0], call.Floats[1], call.Floats[2]); studio.HasView = true; if (ReferenceEquals(studio, _activeCamera)) ApplyCamera(); };
+        natives["xeno/Camera.setClipRange(FF)V"] = (_, call) =>
+        {
+            float near = MathF.Max(call.Floats[0], 0.001f);
+            float far = MathF.Max(call.Floats[1], near + 0.1f);
+            _cameraNear = near;
+            _cameraFar = far;
+            _portableField.SetCameraPerspective(_activeCamera.Field, _cameraNear, _cameraFar);
+        };
+        natives["xeno/Camera.setFog(IFFFFIIII)V"] = (_, call) => SetFog(call);
+        natives["xeno/Camera.resetFog(I)V"] = (_, _) => _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 0f, 0f);
+        // The camera's smooth moves: the points it passes, and the times it passes them at.
+        natives["xeno/Camera.transSPL([FI)V"] = (scene, call) => ResolveCamera(call.This).TransMove = Spline(call.References[0] as float[], scene.Tick, -1);
+        natives["xeno/Camera.transSPL([FIII)V"] = (scene, call) => ResolveCamera(call.This).TransMove = Spline(call.References[0] as float[], scene.Tick, End(call));
+        natives["xeno/Camera.rotateSPL([FI)V"] = (scene, call) => { var studio = ResolveCamera(call.This); studio.HasView = false; studio.ViewMove = null; studio.RotateMove = Spline(call.References[0] as float[], scene.Tick, -1); };
+        natives["xeno/Camera.rotateSPL([FIII)V"] = (scene, call) => { var studio = ResolveCamera(call.This); studio.HasView = false; studio.ViewMove = null; studio.RotateMove = Spline(call.References[0] as float[], scene.Tick, End(call)); };
+        natives["xeno/Camera.viewSPL([FI)V"] = (scene, call) => { var studio = ResolveCamera(call.This); studio.HasView = true; studio.ViewMove = Spline(call.References[0] as float[], scene.Tick, -1); };
+        natives["xeno/Camera.viewSPL([FIII)V"] = (scene, call) => { var studio = ResolveCamera(call.This); studio.HasView = true; studio.ViewMove = Spline(call.References[0] as float[], scene.Tick, End(call)); };
+        natives["xeno/Camera.fovSPL([FI)V"] = (scene, call) => ResolveCamera(call.This).FovMove = Spline(call.References[0] as float[], scene.Tick, -1);
+        natives["xeno/Camera.change()V"] = (_, call) => ChangeCamera(call.This);
+        natives["xeno/Camera.start(ILjava/lang/Object;)V"] = (_, call) => StartCamera(call.This, call.Ints[0], call.References[0]);
+        // The light of the scene: the ambient light first, then the three that shine on it.
+        natives["xeno/Light.setColor(FFF)V"] = (scene, call) => LightColour(scene, call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Light.setDirection2(FFF)V"] = (scene, call) => LightDirection(scene, call.This, call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Light.setGlobalPointLightCol(IFFF)V"] = (_, call) => SetGlobalPointLightColour(call.Ints[0], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
+        natives["xeno/Light.setGlobalPointLightPos(IFFF)V"] = (_, call) => SetGlobalPointLightPosition(call.Ints[0], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
+        natives["xeno/Light.setGlobalPointLightReset()V"] = (_, _) => ResetGlobalPointLights();
+        // The stage's colour tints the light the scene is lit by.
+        natives["xeno/Stage.setColor(FFF)V"] = (_, call) => StageColour(call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Stage.setVisible(IZ)V"] = (_, call) => SetStageVisible(call.Ints[0], call.Ints[1] != 0);
+        natives["xeno/Stage.setEffectRender(I)V"] = (_, call) => EffectRender(call.Ints[0] != 0);
+        natives["xeno/Stage.setFade(IIFFF)V"] = (_, call) => StartFade(call.Ints[0] != 0, call.Ints[1], call.Floats[0], call.Floats[1], call.Floats[2]);
+        natives["xeno/Stage.setEventFade(IFFFIFFF)V"] = (_, call) => StartFade(call.Ints[1] != 0, call.Ints[0], call.Floats[3], call.Floats[4], call.Floats[5]);
+        // The render level the stage's map is drawn with: the retail keeps the word in the game state and hands it to
+        // its model library when the map is drawn, which shades the map with it.
+        natives["xeno/Stage.renderCommand(I)V"] = (_, call) => RenderLevel = call.Ints[0];
+    }
+
+    /// <summary>Loads the model a resource id names, and gives the peer that asked for it a character of its own.</summary>
+    /// <param name="peer">The peer the model is loaded into.</param>
+    /// <param name="id">The id the script names the model by.</param>
+    private void Load(object? peer, int id)
+    {
+        if (peer == null) return;
+        _loaded = peer;
+        if (_catalog == null) return;
+        // The retail's resource id names a model of its own table; the model of the disc is held under its own name.
+        string? name = _catalog.Model(id & 0xffff);
+        if (name == null) return;
+        int index = Model(name);
+        string actor = "character" + _actors++;
+        if (!_portableField.AddActor(actor, index, Vector3.Zero)) return;
+        // A character with a skeleton is drawn through the bones its motions move.
+        if (Skeleton(name) is { } skeleton)
+        {
+            var rig = new RetailRigState(skeleton);
+            _rigs[actor] = rig;
+            _portableField.BindActorRig(actor, rig.BuildPortableRest());
+            SyncRig(actor, rig);
+        }
+        // The face of the character is a model of its own, hung on its head.
+        Face(actor, name);
+        _peers[peer] = actor;
+        _loaded = peer;
+        _characters.Add(new Character(name, actor, Vector3.Zero, Vector3.Zero, Vector3.One, true, null));
+    }
+
+    /// <summary>
+    /// Draws the face of a character: the model the place gives for it, hung on the head of the character and turned
+    /// by the head's own look.
+    /// </summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="model">The model of the character, as the place names it.</param>
+    private void Face(string actor, string model)
+    {
+        if (_place == null || !_place.Faces.TryGetValue(model, out var face) || face == null) return;
+        if (_catalog == null || !_catalog.HasAsset($"actor/{face}")) return;
+        if (Skeleton(face) is not { } skeleton) return;
+        int index = Model(face);
+        string drawn = "face" + _faces.Count;
+        if (!_portableField.AddActor(drawn, index, Vector3.Zero)) return;
+        var rig = new RetailRigState(skeleton);
+        _portableField.BindActorRig(drawn, rig.BuildPortableRest());
+        SyncRig(drawn, rig);
+        _faces[actor] = new CharacterFace(drawn, rig);
+    }
+
+    /// <summary>
+    /// Starts a character or a unit the script made. The retail does not make a model here: the model was made when
+    /// the script loaded it. Starting one chooses how it is carried forward: it stands as it is, it follows a
+    /// sequence of motions, it is the player, or it plays a motion pack. The retail's paths mean different things for
+    /// a character and for a unit, and the paths it does not use start nothing at all.
+    /// </summary>
+    /// <param name="scene">The script that is running, which holds the object it started.</param>
+    /// <param name="script">The object the script keeps, the character or unit it started.</param>
+    /// <param name="path">The path the script starts it by.</param>
+    /// <param name="character">Whether the script started a character or a unit.</param>
+    private void Start(SceneScript scene, object? script, int path, bool character)
+    {
+        if (script == null) return;
+        var behaviour = character ? CharacterBehaviour(path) : UnitBehaviour(script, path);
+        if (behaviour == null) return;
+        _behaviours[script] = behaviour.Value;
+        // The retail's system signals that the characters' own actions are to be cleared, and the character that
+        // starts with the sequence path clears its own action when it does.
+        if (character && path == 1 && scene.MethodCleared) ClearAction(script);
+    }
+
+    /// <summary>
+    /// How a character of the scene is carried forward, as the retail's own paths name it: it stands as it is, it
+    /// follows a sequence of motions, it is the player, or it plays a motion pack. The third path starts nothing.
+    /// </summary>
+    /// <param name="path">The path the script starts a character by.</param>
+    private static Behaviour? CharacterBehaviour(int path) => path switch
+    {
+        0 => Behaviour.Default,
+        1 => Behaviour.Sequence,
+        2 => Behaviour.Player,
+        4 => Behaviour.Sequence,
+        5 => Behaviour.MotionPack,
+        _ => null,
+    };
+
+    /// <summary>
+    /// How a unit of the scene is carried forward, as the retail's own paths name it: it stands as it is, its own
+    /// algorithm names the routine it follows, or it plays a motion pack. The third and the fourth paths start
+    /// nothing at all.
+    /// </summary>
+    /// <param name="script">The object the script keeps, the unit it started.</param>
+    /// <param name="path">The path the script starts a unit by.</param>
+    private static Behaviour? UnitBehaviour(object? script, int path) => path switch
+    {
+        0 => Behaviour.Default,
+        1 => UnitRoutine(script),
+        2 => UnitRoutine(script),
+        5 => Behaviour.MotionPack,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The routine a unit follows, as the retail's own algorithm names it: the retail reads the unit's algorithm and
+    /// takes the routine of it from the bits it holds. A unit whose algorithm names no routine follows none.
+    /// </summary>
+    /// <param name="script">The object the script keeps, the unit it started.</param>
+    private static Behaviour? UnitRoutine(object? script)
+    {
+        int algorithm = SceneScript.Field(script, "algorithm") is int value ? value : 0;
+        return ((algorithm >> 8) & 0xf) switch
+        {
+            0 => Behaviour.Sequence,
+            1 or 2 => Behaviour.Parts,
+            3 => Behaviour.Parts2,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Clears the action of a character of the scene: the retail clears the character's own action when the system has
+    /// signalled that it is to be cleared, so that the character starts again from nothing.
+    /// </summary>
+    /// <param name="character">The object the script keeps, the character it started.</param>
+    private void ClearAction(object? character)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        for (int index = 0; index < _characters.Count; index++)
+            if (_characters[index].Actor == actor) { _characters[index] = _characters[index] with { Playing = null }; break; }
+        if (_rigs.TryGetValue(actor, out var rig)) { rig.Stop(); SyncRig(actor, rig); }
+    }
+
+    /// <summary>How a character or a unit of the scene is carried forward, as the script started it.</summary>
+    public enum Behaviour { Default, Sequence, Parts, Parts2, Player, MotionPack }
+
+    /// <summary>How each character or unit of the scene is carried forward, by the script's own object for it.</summary>
+    private readonly Dictionary<object, Behaviour> _behaviours = new();
+
+    /// <summary>How a character or a unit of the scene is carried forward, for checks.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    public Behaviour? BehaviourOf(object? script) => script != null && _behaviours.TryGetValue(script, out var behaviour) ? behaviour : null;
+
+    /// <summary>The signal a character or a unit is given: the retail keeps it in the actor of its own.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="signal">The signal it is given.</param>
+    private void Signal(object? script, int signal)
+    {
+        if (script == null) return;
+        _signals[script] = signal;
+    }
+
+    /// <summary>The signal a character or a unit was given; zero when it was given none.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    public int SignalOf(object? script) => script != null && _signals.TryGetValue(script, out int signal) ? signal : 0;
+
+    private void SetMotionFlags(object? script, int flags, bool on)
+    {
+        if (script == null) return;
+        int current = _motionFlags.GetValueOrDefault(script);
+        _motionFlags[script] = on ? current | flags : current & ~flags;
+    }
+
+    public int MotionFlagsOf(object? script) => script != null && _motionFlags.TryGetValue(script, out int flags) ? flags : 0;
+
+    private void SetPivot(object? script, Vector3 pivot)
+    {
+        if (script == null) return;
+        _pivots[script] = pivot;
+    }
+
+    public Vector3 PivotOf(object? script) => script != null && _pivots.TryGetValue(script, out var pivot) ? pivot : Vector3.Zero;
+
+    /// <summary>The gaze of a character, as the script has it.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    private Gaze GazeOf(object? script)
+    {
+        if (script == null) return new Gaze();
+        if (!_gazes.TryGetValue(script, out var gaze)) _gazes[script] = gaze = new Gaze();
+        return gaze;
+    }
+
+    /// <summary>The gaze of a character, for checks.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    public Gaze? GazeOfCharacter(object? script) => script != null && _gazes.TryGetValue(script, out var gaze) ? gaze : null;
+
+    /// <summary>
+    /// The character looks as it stands, as the retail's own look of a character does: it looks as it stands and both
+    /// its eyes and its head turn at the retail's own speed.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    private void LookDefault(object? script)
+    {
+        if (script == null) return;
+        _gazes[script] = new Gaze();
+    }
+
+    /// <summary>How fast the head of a character turns, in radians a second.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="speed">The speed it turns at.</param>
+    private void LookSpeed(object? script, float speed) => GazeOf(script).LookSpeed = speed;
+
+    /// <summary>How fast the eyes of a character turn, in radians a second.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="speed">The speed they turn at.</param>
+    private void EyeSpeed(object? script, float speed) => GazeOf(script).EyeSpeed = speed;
+
+    /// <summary>
+    /// The angle of the eyes of a character. The script names it in degrees and the retail keeps it in radians.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="yaw">The angle they turn to the side, in degrees.</param>
+    /// <param name="pitch">The angle they turn up and down, in degrees.</param>
+    private void EyeSet(object? script, float yaw, float pitch)
+    {
+        var gaze = GazeOf(script);
+        gaze.Eyes = new Vector3(DegToRad(yaw), DegToRad(pitch), 0f);
+        // The retail's look controller takes the angle the script names in its own way.
+        gaze.EyeMode = 14;
+    }
+
+    /// <summary>The point a character looks at.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="x">Where it stands, along x.</param>
+    /// <param name="y">Where it stands, along y.</param>
+    /// <param name="z">Where it stands, along z.</param>
+    private void LookPoint(object? script, float x, float y, float z)
+    {
+        var gaze = GazeOf(script);
+        gaze.Point = new Vector3(x, y, z);
+        gaze.Target = GazeTarget.Point;
+        gaze.Object = null;
+    }
+
+    /// <summary>The character or the unit a character looks at.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="target">What it looks at.</param>
+    /// <param name="other">The character or the unit it looks at.</param>
+    private void LookObject(object? script, GazeTarget target, object? other)
+    {
+        var gaze = GazeOf(script);
+        gaze.Target = target;
+        gaze.Object = other;
+    }
+
+    /// <summary>The camera a character looks at.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    private void LookCamera(object? script)
+    {
+        var gaze = GazeOf(script);
+        gaze.Target = GazeTarget.Camera;
+        gaze.Object = null;
+    }
+
+    /// <summary>The effect the script makes, as the game keeps it.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    private Effect EffectOf(object? script)
+    {
+        if (script == null) return new Effect();
+        if (!_effects.TryGetValue(script, out var effect))
+        {
+            int id = SceneScript.Field(script, "id") is int value ? value : 0;
+            _effects[script] = effect = new Effect
+            {
+                Id = id,
+                GroupId = $"stage_effect_{id}_{_effectCounter++}",
+                Sim = new EffectSimulation { Definition = _catalog?.Effect(id) },
+            };
+            // The retail makes the effect's own peer with the place the script gives it: the effect stands where the
+            // script's object says, and is turned by the turn about the way up that object holds.
+            effect.Position = new Vector3(
+                SceneScript.Number(script, "px"), SceneScript.Number(script, "py"), SceneScript.Number(script, "pz"));
+            effect.Rotation = new Vector3(0, DegToRad(SceneScript.Number(script, "ry")), 0);
+        }
+        return effect;
+    }
+
+    public void StepEffects()
+    {
+        if (_portableField == null || _loadRasterImage == null) return;
+        foreach (var effect in _effects.Values)
+        {
+            effect.Sim.Step();
+            if (!_effectsDrawn || !effect.Sim.Shown)
+            {
+                _portableField.ClearEffectBillboards(effect.GroupId);
+                continue;
+            }
+            var world = Matrix4x4.CreateFromYawPitchRoll(effect.Rotation.Y, effect.Rotation.X, effect.Rotation.Z)
+                      * Matrix4x4.CreateTranslation(effect.Position.X, effect.Position.Y, effect.Position.Z);
+            effect.Sim.FillPortableBillboards(world, _billboardScratch);
+            _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadRasterImage);
+        }
+    }
+
+    private void SyncRig(string actor, RetailRigState rig)
+    {
+        var poses = new PortableBonePose[rig.Bones];
+        rig.FillPortablePoses(poses);
+        _portableField.SetActorRigPose(actor, poses);
+    }
+
+    /// <summary>Turns the drawing of the scene's effects on or off, as the script asks for. The retail writes the effects to
+    /// the screen only while the renderer is on, and the effects keep running whether they are drawn or not.
+    /// </summary>
+    /// <param name="on">Whether the effects are drawn.</param>
+    private void EffectRender(bool on)
+    {
+        _effectsDrawn = on;
+        if (!on && _portableField != null)
+            foreach (var effect in _effects.Values) _portableField.ClearEffectBillboards(effect.GroupId);
+    }
+
+    /// <summary>The effects the scene's script has made, for checks.</summary>
+    public IEnumerable<Effect> Effects => _effects.Values;
+
+    /// <summary>The effect the script makes, for checks.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    public Effect? EffectOfScript(object? script) => script != null && _effects.TryGetValue(script, out var effect) ? effect : null;
+
+    /// <summary>
+    /// Shows or hides an effect: the retail rewinds the effect when it is shown, so that it plays from its beginning.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="shown">Whether the effect is shown.</param>
+    private void Disp(object? script, bool shown)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        // The retail rewinds the effect when it is shown, so that it plays from its beginning, and does nothing at all
+        // when it is hidden.
+        if (!shown) return;
+        effect.Shown = true;
+        effect.Sim.Rewind();
+        effect.Sim.Shown = true;
+    }
+
+    /// <summary>Stops an effect and lets the retail's library clear it.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    private void ClearEffect(object? script)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        // The retail's clear kills the lines that are alive, so the effect is no longer shown until the script shows it
+        // again.
+        effect.Shown = false;
+        effect.Sim.Clear();
+        _portableField?.ClearEffectBillboards(effect.GroupId);
+    }
+
+    /// <summary>Where an effect stands, as the script writes it into its own fields.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    private void EffectTranslate(object? script)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        effect.Position = new Vector3(
+            SceneScript.Number(script, "px"), SceneScript.Number(script, "py"), SceneScript.Number(script, "pz"));
+    }
+
+    /// <summary>
+    /// Where an effect stands, moved by the number the script gives: the retail's own setter adds the number to the
+    /// place the effect already stands in.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="x">The move along x.</param>
+    /// <param name="y">The move along y.</param>
+    /// <param name="z">The move along z.</param>
+    private void EffectTransOffset(object? script, float x, float y, float z)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        effect.Position += new Vector3(x, y, z);
+    }
+
+    /// <summary>
+    /// Which way an effect faces. The script writes the turn into its own fields in degrees and the retail keeps the
+    /// turn of an effect in radians.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    private void EffectRotate(object? script)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        effect.Rotation = new Vector3(
+            DegToRad(SceneScript.Number(script, "rx")),
+            DegToRad(SceneScript.Number(script, "ry")),
+            DegToRad(SceneScript.Number(script, "rz")));
+    }
+
+    /// <summary>How big an effect is.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="x">The size of it along x.</param>
+    /// <param name="y">The size of it along y.</param>
+    /// <param name="z">The size of it along z.</param>
+    private void EffectScale(object? script, float x, float y, float z)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        effect.Size = new Vector3(x, y, z);
+        effect.Sim.Size = new Vector3(x, y, z);
+    }
+
+    /// <summary>
+    /// Whether an effect is clipped to what is behind it. The retail keeps its flags in a word of their own and gives
+    /// the word back.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="clip">Whether the effect is clipped.</param>
+    /// <returns>The flags of the effect.</returns>
+    private int EffectClip1(object? script, bool clip)
+    {
+        if (script == null) return 0;
+        var effect = EffectOf(script);
+        effect.Flags = clip ? effect.Flags | EffectClip : effect.Flags & ~EffectClip;
+        return effect.Flags;
+    }
+
+    /// <summary>Sets or clears one of the retail's own flags of an effect.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="flag">The flag it sets or clears.</param>
+    /// <param name="on">Whether the flag is set.</param>
+    private void EffectFlag(object? script, int flag, bool on)
+    {
+        if (script == null) return;
+        var effect = EffectOf(script);
+        effect.Flags = on ? effect.Flags | flag : effect.Flags & ~flag;
+    }
+
+    /// <summary>Writes the turn of a character or a unit back into the script's own fields, in degrees.</summary>
+    /// <param name="scene">The script that is running, which holds the objects it asks about.</param>
+    /// <param name="script">The object the script keeps, the character or unit it asks about.</param>
+    private void ReadRotate(SceneScript scene, object? script)
+    {
+        if (script == null) return;
+        string actor = ActorOf(script);
+        if (actor.Length == 0) return;
+        var angles = Angles(actor);
+        scene.SetFloat(script, "rx", angles.X);
+        scene.SetFloat(script, "ry", angles.Y);
+        scene.SetFloat(script, "rz", angles.Z);
+    }
+
+    /// <summary>Writes the place of a unit back into the script's own fields.</summary>
+    /// <param name="scene">The script that is running, which holds the objects it asks about.</param>
+    /// <param name="script">The object the script keeps, the unit it asks about.</param>
+    private void ReadTranslate(SceneScript scene, object? script)
+    {
+        if (script == null) return;
+        string actor = ActorOf(script);
+        if (actor.Length == 0) return;
+        var place = _portableField.ActorPosition(actor);
+        scene.SetFloat(script, "px", place.X);
+        scene.SetFloat(script, "py", place.Y);
+        scene.SetFloat(script, "pz", place.Z);
+    }
+
+    /// <summary>The skeleton of a character, as the installation holds it; none when it holds no skeleton.</summary>
+    /// <param name="name">The name the installation holds the model under ("char/pc/shion_h").</param>
+    private RetailJoint? Skeleton(string name)
+    {
+        if (_skeletons.TryGetValue(name, out var skeleton)) return skeleton;
+        if (_catalog?.Skeleton(name) is not { } data) return null;
+        skeleton = new RetailJoint(data);
+        _skeletons[name] = skeleton;
+        return skeleton;
+    }
+
+    /// <summary>The engine's model of a model of the disc, loaded into the scene the first time it is asked for.</summary>
+    /// <param name="name">The name the installation holds the model under ("char/pc/shion").</param>
+    private int Model(string name)
+    {
+        if (_models.TryGetValue(name, out int index)) return index;
+        var held = _catalog!.Actor(name);
+        string prefix = $"actor/{name}/";
+        foreach (var surface in held.Surfaces)
+            if (surface.TextureName.Length > 0 && !_textures.ContainsKey(prefix + surface.TextureName))
+                _textures[prefix + surface.TextureName] = _loadRasterImage!($"actor/{name}/{surface.TextureName}");
+        var models = new[] { RetailModel.ToPortableModel(held.Surfaces, prefix) };
+        if (!_portableField.LoadModels(models, _textures)) throw new InvalidOperationException($"The engine refused the model {name}.");
+        index = _portableField.LoadedModels - 1;
+        _models[name] = index;
+        // The groups of the retail's model, and the surfaces of the engine's model that draw them. A surface that draws
+        // several groups at once — a map's, which the retail draws as one model — names no group, and no group of it can
+        // be shown or hidden on its own.
+        var groups = new Dictionary<int, List<int>>();
+        for (int surface = 0; surface < held.Surfaces.Count; surface++)
+        {
+            int group = held.Surfaces[surface].Group;
+            if (group == RetailModel.NoGroup) continue;
+            if (!groups.TryGetValue(group, out var list)) groups[group] = list = [];
+            list.Add(surface);
+        }
+        _modelGroups[name] = groups.ToDictionary(entry => entry.Key, entry => entry.Value.ToArray());
+        return index;
+    }
+
+    /// <summary>Binds a character to the peer that holds its model.</summary>
+    /// <param name="character">The character the script made.</param>
+    /// <param name="peer">The peer that holds the model.</param>
+    private void Bind(object? character, object? peer)
+    {
+        if (character == null || peer == null) return;
+        _bound[character] = peer;
+    }
+
+    /// <summary>The actor a peer holds its model in; empty when the peer holds none.</summary>
+    /// <param name="peer">The peer the script keeps the model in.</param>
+    private string Peer(object peer) => _peers.TryGetValue(peer, out string? actor) ? actor : "";
+
+    /// <summary>
+    /// The object of the script that holds a character: the one the model is loaded into. A character of the script
+    /// is bound to that object, and the retail writes where the character stands into the object's own fields.
+    /// </summary>
+    /// <param name="script">The object the script keeps, the character it made or the one that holds the model.</param>
+    private object? Holder(object? script)
+    {
+        if (script == null) return null;
+        return _bound.TryGetValue(script, out object? owner) ? owner : script;
+    }
+
+    /// <summary>The actor a script object holds its model in; empty when it holds none.</summary>
+    /// <param name="script">The object the script keeps.</param>
+    public string ActorOf(object? script)
+    {
+        object? owner = Holder(script);
+        return owner != null && _peers.TryGetValue(owner, out string? actor) ? actor : "";
+    }
+
+    /// <summary>Moves the character a script object holds its model for to where that object says it stands.</summary>
+    /// <param name="script">The object the script keeps, which writes where its character stands.</param>
+    private void Move(object? script)
+    {
+        object? owner = Holder(script);
+        if (owner == null) return;
+        string actor = ActorOf(script);
+        if (actor.Length == 0) return;
+        var position = new Vector3(Number(owner, "px"), Number(owner, "py"), Number(owner, "pz"));
+        SetActorPose(actor, position, Angles(actor), SizeOf(actor));
+        Replace(actor, position, Angles(actor), SizeOf(actor), _portableField.ActorVisible(actor));
+    }
+
+    /// <summary>Turns the character a script object holds its model for to the way that object says it faces.</summary>
+    /// <param name="script">The object the script keeps, which writes which way its character faces.</param>
+    private void Turn(object? script)
+    {
+        object? owner = Holder(script);
+        if (owner == null) return;
+        string actor = ActorOf(script);
+        if (actor.Length == 0) return;
+        var angles = new Vector3(Number(owner, "rx"), Number(owner, "ry"), Number(owner, "rz"));
+        Facing(actor, angles);
+    }
+
+    /// <summary>
+    /// Turns an actor the way the retail turns a character of the scene. The retail's actor is built of its place, its
+    /// tilt, its heading, its roll and its size, in that order, so the tilt comes before the heading and the roll
+    /// comes last of the three. Godot's own order for that is the ZYX one. The size comes after the turn, for the
+    /// retail's actor is scaled by its size once it is turned.
+    /// </summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="angles">The tilt, the heading and the roll, in degrees.</param>
+    public void Facing(string actor, Vector3 angles)
+    {
+        var size = SizeOf(actor);
+        var pos = _portableField.ActorPosition(actor);
+        SetActorPose(actor, pos, angles, size);
+        Replace(actor, pos, angles, size, _portableField.ActorVisible(actor));
+    }
+
+    /// <summary>
+    /// Scales the character or the unit a script object holds its model for to the size the script gives it. The
+    /// retail keeps the size of a character and the size of a unit in different fields of their own, but draws them
+    /// alike: the size of each multiplies the model of it, after the turn it has.
+    /// </summary>
+    /// <param name="script">The object the script keeps.</param>
+    /// <param name="x">The size of it along x.</param>
+    /// <param name="y">The size of it along y.</param>
+    /// <param name="z">The size of it along z.</param>
+    private void Scale(object? script, float x, float y, float z)
+    {
+        string actor = ActorOf(script);
+        if (actor.Length == 0) return;
+        Resize(actor, new Vector3(x, y, z));
+    }
+
+    /// <summary>Scales a character or a unit of the scene to the size the script gives it.</summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="size">The size of the character on each axis.</param>
+    public void Resize(string actor, Vector3 size)
+    {
+        if (!_portableField.HasActor(actor)) return;
+        var angles = Angles(actor);
+        Replace(actor, _portableField.ActorPosition(actor), angles, size, _portableField.ActorVisible(actor));
+        Facing(actor, angles);
+    }
+
+    /// <summary>The tilt, the heading and the roll an actor is turned by, as the script gave them.</summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    private Vector3 Angles(string actor)
+    {
+        foreach (var character in _characters)
+            if (character.Actor == actor) return character.Rotation;
+        return Vector3.Zero;
+    }
+
+    /// <summary>The size an actor is drawn at, as the script gave it.</summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    private Vector3 SizeOf(string actor)
+    {
+        foreach (var character in _characters)
+            if (character.Actor == actor) return character.Scale;
+        return Vector3.One;
+    }
+
+    /// <summary>Shows or hides a character of the scene by the actor it is drawn in.</summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="visible">Whether the character is shown.</param>
+    public void Show(string actor, bool visible)
+    {
+        if (!_portableField.HasActor(actor)) return;
+        _portableField.SetActorVisible(actor, visible);
+        Replace(actor, _portableField.ActorPosition(actor), Angles(actor), SizeOf(actor), visible);
+    }
+
+    /// <summary>Shows or hides the character the script keeps.</summary>
+    /// <param name="character">The character the script keeps.</param>
+    /// <param name="visible">Whether the character is shown.</param>
+    private void Show(object? character, bool visible)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        _portableField.SetActorVisible(actor, visible);
+        Replace(actor, _portableField.ActorPosition(actor), Angles(actor), SizeOf(actor), visible);
+    }
+
+    /// <summary>
+    /// Shows a group of a character's model, or hides it. The retail draws a model in groups, and the script names the
+    /// group it wants shown or hidden: the front hair of a character, or the ornament that stands in its place.
+    /// </summary>
+    /// <param name="character">The character the script keeps.</param>
+    /// <param name="group">The group of the retail's model, counted from the model's own first group.</param>
+    /// <param name="visible">Whether the group is shown.</param>
+    private void Part(object? character, int group, bool visible)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        int index = _characters.FindIndex(entry => entry.Actor == actor);
+        if (index < 0) return;
+        if (!_modelGroups.TryGetValue(_characters[index].Model, out var groups)) return;
+        if (!groups.TryGetValue(group, out int[]? surfaces)) return;
+        var hidden = _characters[index].Hidden.ToHashSet();
+        if (visible) hidden.Remove(group); else hidden.Add(group);
+        _characters[index] = _characters[index] with { Hidden = hidden.Order().ToArray() };
+        foreach (int surface in surfaces) _portableField.SetActorSurfaceVisible(actor, surface, visible);
+    }
+
+    /// <summary>Writes what a character of the scene is drawn with back into the stage's own list of them.</summary>
+    private void Replace(string actor, Vector3 position, Vector3 rotation, Vector3 scale, bool visible)
+    {
+        for (int index = 0; index < _characters.Count; index++)
+        {
+            if (_characters[index].Actor != actor) continue;
+            _characters[index] = _characters[index] with { Position = position, Rotation = rotation, Scale = scale, Visible = visible };
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Sets the render level a character of the scene is drawn with, as the retail keeps it in the actor it draws.
+    /// </summary>
+    /// <param name="character">The character the script keeps.</param>
+    /// <param name="level">The retail's own word of shading flags.</param>
+    private void Level(object? character, int level)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        for (int index = 0; index < _characters.Count; index++)
+        {
+            if (_characters[index].Actor != actor) continue;
+            _characters[index] = _characters[index] with { RenderLevel = level };
+            break;
+        }
+    }
+
+    /// <summary>Sets the motion a character of the scene plays.</summary>
+    /// <param name="character">The character the script keeps.</param>
+    /// <param name="motion">The motion it plays.</param>
+    private void Play(object? character, Motion motion)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        for (int index = 0; index < _characters.Count; index++)
+        {
+            if (_characters[index].Actor != actor) continue;
+            _characters[index] = _characters[index] with { Playing = motion };
+            break;
+        }
+        // The character's rig plays the motion: the motion the script names, the frames of it that play and how fast.
+        if (!_rigs.TryGetValue(actor, out var rig) || _motions == null) return;
+        // A motion names a pack by its high bits and a motion in it by its low ones, counted from one.
+        int entry = (motion.Id - 1) & 0xff;
+        if (entry < 0 || entry >= _motions.Count) return;
+        var curve = _motions.Motions[entry];
+        if (curve == null) return;
+        // A motion moves one skeleton: a motion of another character leaves this one as it stands.
+        if (curve.Name != rig.Skeleton) return;
+        rig.Play(curve, motion.Start, motion.End, motion.Speed, motion.Loop);
+        SyncRig(actor, rig);
+    }
+
+    /// <summary>The number a field of an object the script holds holds; zero when it has no such field.</summary>
+    private static float Number(object? target, string name) => SceneScript.Number(target, name);
+
+    /// <summary>Creates or retrieves one of the studio's cameras (<c>Camera.create(id)</c>, 0x2fb790).</summary>
+    private void CreateCamera(SceneScript scene, NativeCall call)
+    {
+        int id = call.Ints[0];
+        if (!_cameras.TryGetValue(id, out var studio))
+        {
+            studio = new StudioCamera(id);
+            _cameras[id] = studio;
+        }
+        var scriptObject = new ScriptObject(scene.Named("xeno/Camera"));
+        _cameraScripts[scriptObject] = studio;
+        call.Reference = scriptObject;
+    }
+
+    private StudioCamera ResolveCamera(object? script) =>
+        script != null && _cameraScripts.TryGetValue(script, out var studio) ? studio : _activeCamera;
+
+    /// <summary>Makes a studio camera the active camera the scene is drawn with (<c>Camera.change</c>, 0x2fb598).</summary>
+    private void ChangeCamera(object? script)
+    {
+        _activeCamera = ResolveCamera(script);
+        ApplyCamera();
+    }
+
+    /// <summary>Sets a camera's mode and optional follow target (<c>Camera.start</c>, 0x2fbea0).</summary>
+    private void StartCamera(object? script, int mode, object? target)
+    {
+        var studio = ResolveCamera(script);
+        studio.Mode = mode;
+        if (mode == 3) studio.Target = target;
+    }
+
+    /// <summary>Places the camera where the script puts it; a move along a spline ends here.</summary>
+    private void Camera(object? script, float x, float y, float z)
+    {
+        var studio = ResolveCamera(script);
+        studio.TransMove = null;
+        studio.Position = new(x, y, z);
+        if (ReferenceEquals(studio, _activeCamera)) ApplyCamera();
+    }
+
+    /// <summary>Turns the camera the way the script turns it; a move along a spline ends here.</summary>
+    private void Turn(object? script, float x, float y, float z)
+    {
+        var studio = ResolveCamera(script);
+        studio.RotateMove = null;
+        studio.ViewMove = null;
+        studio.HasView = false;
+        studio.Rotation = new(x, y, z);
+        if (ReferenceEquals(studio, _activeCamera)) ApplyCamera();
+    }
+
+    /// <summary>
+    /// The tick a move along a spline ends at, as the script's call gives it; -1 when the move never ends.
+    /// </summary>
+    /// <param name="call">The script's call: the flag that says whether the move ends, and the tick it ends at.</param>
+    private static int End(NativeCall call) => call.Ints[1] < 0 ? -1 : call.Ints[2];
+
+    /// <summary>
+    /// A move of the camera along the points a script gives it: each point is the time the camera is there and the
+    /// three values it holds there.
+    /// </summary>
+    /// <param name="points">The points of the move: the time and the three values of each.</param>
+    /// <param name="start">The tick of the script's clock the move begins at.</param>
+    /// <param name="end">The tick the move ends at; -1 when it never ends.</param>
+    private static CameraMove? Spline(float[]? points, long start, int end)
+    {
+        if (points == null || points.Length < 4) return null;
+        return new CameraMove(points, start, end);
+    }
+
+    /// <summary>
+    /// Carries the camera along the moves the script gave it, as the script's clock passes the points of them.
+    /// </summary>
+    /// <param name="tick">The script's clock, in ticks.</param>
+    public void Advance(long tick)
+    {
+        foreach (var studio in _cameras.Values)
+        {
+            if (studio.TransMove != null) studio.Position = studio.TransMove.At(tick);
+            if (studio.RotateMove != null) studio.Rotation = studio.RotateMove.At(tick);
+            if (studio.ViewMove != null) studio.View = studio.ViewMove.At(tick);
+            if (studio.FovMove != null) studio.Field = studio.FovMove.At(tick).X;
+        }
+        ApplyCamera();
+        AdvanceSplines();
+        AttachEffects();
+        // The characters' motions run on the script's own clock: one tick is one frame of the retail's motion time.
+        foreach (var (actor, rig) in _rigs)
+            if (!IsMotionPaused(actor)) { rig.Advance(); SyncRig(actor, rig); }
+        // The characters look at what their scripts tell them to look at.
+        Look();
+        // The screen's effects are carried on with the script that asks for them.
+        if (Defocus != null && _overlay != null) Defocus.Present(_overlay);
+        AdvanceFade();
+    }
+
+    private void SetArgument(object? script, int offset, int value, int width)
+    {
+        if (script == null) return;
+        if (!_args.TryGetValue(script, out var block)) _args[script] = block = new byte[128];
+        for (int i = 0; i < width; i++)
+        {
+            int at = offset + i;
+            if (at >= 0 && at < block.Length) block[at] = (byte)(value >> (i * 8));
+        }
+    }
+
+    private int GetArgument(object? script, int offset, int width)
+    {
+        if (script == null || !_args.TryGetValue(script, out var block)) return 0;
+        int value = 0;
+        for (int i = 0; i < width; i++)
+        {
+            int at = offset + i;
+            if (at >= 0 && at < block.Length) value |= block[at] << (i * 8);
+        }
+        return width == 2 ? (short)value : value;
+    }
+
+    private void SetArguments(object? script, int[] words)
+    {
+        for (int word = 0; word < words.Length; word++) SetArgument(script, 56 + word * 4, words[word], 4);
+    }
+
+    private static void SetVertex(NativeCall call)
+    {
+        if (call.This is not StageSpline spline) return;
+        int at = call.Ints[0];
+        if (at < 0 || at >= spline.Points.Length) return;
+        if (call.References[0] is float[] coords && coords.Length >= 3)
+            spline.Points[at] = new Vector3(coords[0], coords[1], coords[2]);
+        else
+            spline.Points[at] = new Vector3(call.Ints[1], call.Ints[2], call.Ints[3]);
+        if (at + 1 > spline.Count) spline.Count = at + 1;
+    }
+
+    private void StepActor(object? script, int steps, float speed, float turn, bool relative)
+    {
+        string actor = ActorOf(script);
+        if (actor.Length == 0 || steps == 0 || !_portableField.HasActor(actor)) return;
+        var angles = Angles(actor);
+        float angle = DegToRad(angles.Y + (relative ? turn : 0f));
+        var nextPos = _portableField.ActorPosition(actor) + new Vector3(MathF.Sin(angle), 0f, MathF.Cos(angle)) * (steps * speed);
+        SetActorPose(actor, nextPos, angles, SizeOf(actor));
+        Facing(actor, new Vector3(angles.X, angles.Y + (relative ? 0f : turn), angles.Z));
+    }
+
+    private void RotateAxis(object? script, int axis, float degrees, bool relative)
+    {
+        string actor = ActorOf(script);
+        if (actor.Length == 0 || !_portableField.HasActor(actor)) return;
+        var angles = Angles(actor);
+        angles[axis] = relative ? angles[axis] + degrees : degrees;
+        Facing(actor, angles);
+    }
+
+    private void ScaleAxis(object? script, int axis, float value, bool relative)
+    {
+        string actor = ActorOf(script);
+        if (actor.Length == 0 || !_portableField.HasActor(actor)) return;
+        var size = SizeOf(actor);
+        size[axis] = relative ? size[axis] + value : value;
+        Resize(actor, size);
+    }
+
+    private void StartSpline(object? script, SplineTarget target, object? splineObj, int frames, bool loop)
+    {
+        if (script == null || splineObj is not StageSpline spline || spline.Count == 0) return;
+        _splines.RemoveAll(track => ReferenceEquals(track.Script, script) && track.Target == target);
+        _splines.Add(new ActorSpline(script, target, spline, frames, loop));
+    }
+
+    private void AdvanceSplines()
+    {
+        for (int i = _splines.Count - 1; i >= 0; i--)
+        {
+            var track = _splines[i];
+            track.Elapsed++;
+            float t = Math.Clamp((float)track.Elapsed / track.Duration, 0f, 1f);
+            Vector3 value = SampleSpline(track.Spline, t);
+            string actor = ActorOf(track.Script);
+            if (actor.Length > 0 && _portableField.HasActor(actor))
+            {
+                switch (track.Target)
+                {
+                    case SplineTarget.Position:
+                        SetActorPose(actor, value, Angles(actor), SizeOf(actor));
+                        Replace(actor, value, Angles(actor), SizeOf(actor), _portableField.ActorVisible(actor));
+                        break;
+                    case SplineTarget.Rotation:
+                        Facing(actor, value);
+                        break;
+                    case SplineTarget.Scale:
+                        Resize(actor, value);
+                        break;
+                }
+            }
+            if (track.Elapsed >= track.Duration)
+            {
+                if (track.Loop) track.Elapsed = 0;
+                else _splines.RemoveAt(i);
+            }
+        }
+    }
+
+    private static Vector3 SampleSpline(StageSpline spline, float t)
+    {
+        if (spline.Count <= 1) return spline.Points[0];
+        float scaled = t * (spline.Count - 1);
+        int index = Math.Min((int)scaled, spline.Count - 2);
+        return Vector3.Lerp(spline.Points[index], spline.Points[index + 1], scaled - index);
+    }
+
+    private void FacePoint(object? script, Vector3 point)
+    {
+        string actor = ActorOf(script);
+        if (actor.Length == 0 || !_portableField.HasActor(actor)) return;
+        var dir = point - _portableField.ActorPosition(actor);
+        if (dir.X * dir.X + dir.Z * dir.Z < 1e-6f) return;
+        var angles = Angles(actor);
+        Facing(actor, new Vector3(angles.X, RadToDeg(MathF.Atan2(dir.X, dir.Z)), angles.Z));
+    }
+
+    private void FaceTarget(object? script, object? target, Vector3 offset)
+    {
+        string targetActor = ActorOf(target);
+        if (targetActor.Length == 0 || !_portableField.HasActor(targetActor)) return;
+        FacePoint(script, _portableField.ActorPosition(targetActor) + offset);
+    }
+
+    private void FollowTarget(object? script, object? target, Vector3 offset)
+    {
+        string actor = ActorOf(script), targetActor = ActorOf(target);
+        if (actor.Length == 0 || targetActor.Length == 0) return;
+        if (!_portableField.HasActor(actor) || !_portableField.HasActor(targetActor)) return;
+        var pos = _portableField.ActorPosition(targetActor) + offset;
+        SetActorPose(actor, pos, Angles(actor), SizeOf(actor));
+        Replace(actor, pos, Angles(actor), SizeOf(actor), _portableField.ActorVisible(actor));
+    }
+
+    private bool IsMotionPaused(string actor)
+    {
+        foreach (var (script, paused) in _motNoUpdate)
+            if (paused && ActorOf(script) == actor) return true;
+        return false;
+    }
+
+    private void AttachEffects()
+    {
+        foreach (var effect in _effects.Values)
+        {
+            if (effect.Caster == null || (effect.Flags & EffectNoAttach) != 0) continue;
+            string actor = ActorOf(effect.Caster);
+            if (actor.Length == 0 || !_portableField.HasActor(actor)) continue;
+            effect.Position = _portableField.ActorPosition(actor);
+        }
+    }
+
+    private void SetFog(NativeCall call)
+    {
+        float near = call.Floats[0], far = call.Floats[1];
+        var colour = new Rgba32((byte)Math.Clamp(call.Ints[2], 0, 255), (byte)Math.Clamp(call.Ints[3], 0, 255), (byte)Math.Clamp(call.Ints[4], 0, 255), (byte)Math.Clamp(call.Ints[5], 0, 255));
+        if (far > near) _portableField.SetDepthFog(colour, near, far);
+    }
+
+    private void SetStageVisible(int group, bool visible)
+    {
+        if (group < 0) _portableField.SetActorVisible("0", visible);
+        else if (_mapGroups.TryGetValue(group, out var surfaces))
+            foreach (int surface in surfaces) _portableField.SetActorSurfaceVisible("0", surface, visible);
+    }
+
+    private void SetGlobalPointLightColour(int index, Vector3 colour)
+    {
+        var current = _pointLights.TryGetValue(index, out var entry) ? entry : (Vector3.One, Vector3.Zero);
+        _pointLights[index] = (colour, current.Item2);
+        ApplyPointLights();
+    }
+
+    private void SetGlobalPointLightPosition(int index, Vector3 position)
+    {
+        var current = _pointLights.TryGetValue(index, out var entry) ? entry : (Vector3.One, Vector3.Zero);
+        _pointLights[index] = (current.Item1, position);
+        ApplyPointLights();
+    }
+
+    private void ResetGlobalPointLights()
+    {
+        _pointLights.Clear();
+        _onClearPointLights?.Invoke();
+    }
+
+    private void ApplyPointLights()
+    {
+        if (_onPointLight == null) return;
+        foreach (var (index, entry) in _pointLights)
+        {
+            var tinted = new Vector3(entry.Colour.X * _stageColour.X, entry.Colour.Y * _stageColour.Y, entry.Colour.Z * _stageColour.Z);
+            _onPointLight(index, entry.Position, tinted);
+        }
+    }
+
+    private void StartFade(bool fadeOut, int frames, float r, float g, float b)
+    {
+        _fadeColour = new Vector3(Math.Clamp(r, 0f, 1f), Math.Clamp(g, 0f, 1f), Math.Clamp(b, 0f, 1f));
+        _fadeFrom = _fadeAlpha;
+        _fadeTo = fadeOut ? 1f : 0f;
+        _fadeElapsed = 0;
+        _fadeDuration = Math.Max(1, frames);
+        if (frames <= 0) _fadeAlpha = _fadeTo;
+        ApplyFade();
+    }
+
+    private void AdvanceFade()
+    {
+        if (_fadeDuration <= 0 || _fadeElapsed >= _fadeDuration) return;
+        _fadeElapsed++;
+        _fadeAlpha = _fadeFrom + (_fadeTo - _fadeFrom) * ((float)_fadeElapsed / _fadeDuration);
+        ApplyFade();
+    }
+
+    private void ApplyFade()
+    {
+        if (_overlay == null) return;
+        if (_fadeAlpha > 0.001f)
+            _overlay.SetFade(new Rgba32((byte)Math.Clamp(_fadeColour.X * 255f, 0f, 255f), (byte)Math.Clamp(_fadeColour.Y * 255f, 0f, 255f), (byte)Math.Clamp(_fadeColour.Z * 255f, 0f, 255f), 255), _fadeAlpha);
+        else
+            _overlay.ClearFade();
+    }
+
+    /// <summary>The head of a character may turn this far to the side, as the retail's own look allows.</summary>
+    private const float HeadSide = 85f * MathF.PI / 180f;
+
+    /// <summary>The head of a character may turn this far up and down, as the retail's own look allows.</summary>
+    private const float HeadUp = 60f * MathF.PI / 180f;
+
+    /// <summary>The head turns this far to the side for every unit of the speed the script gives it.</summary>
+    private const float HeadSideSpeed = 10f * MathF.PI / 180f;
+
+    /// <summary>The head turns this far up and down for every unit of the speed the script gives it.</summary>
+    private const float HeadUpSpeed = 5f * MathF.PI / 180f;
+
+    /// <summary>The eyes turn this far for every unit of the speed the script gives them.</summary>
+    private const float EyeTurnSpeed = 8f * MathF.PI / 180f;
+
+    /// <summary>The eyes turn this far when the script names the angle of them itself.</summary>
+    private const float EyeNamedSpeed = 0.3f * MathF.PI / 180f;
+
+    /// <summary>The two eyes of a face cross a little, so that they meet on what the character looks at.</summary>
+    private const float EyeCross = 0.04f;
+
+    /// <summary>The head turns seven tenths of the way to what the character looks at; the eyes make up the rest.</summary>
+    private const float HeadReach = 0.7f;
+
+    /// <summary>
+    /// Carries the look of every character of the scene: where it looks, and how its head and its eyes turn to it.
+    /// The retail's own look controller turns the head seven tenths of the way to what the character looks at and lets
+    /// the eyes make up the rest, and both turn at the speed the script gives them.
+    /// </summary>
+    private void Look()
+    {
+        // The characters that look at something turn their heads to it.
+        foreach (var (script, gaze) in _gazes)
+        {
+            string actor = ActorOf(script);
+            if (actor.Length == 0 || !_rigs.TryGetValue(actor, out var rig)) continue;
+            if (rig.Head < 0) continue;
+            // The head of the character, in its own space.
+            var head = rig.WorldPose(rig.Head).Origin;
+            // Where the character looks at, in the character's own space.
+            var wanted = Vector2.Zero;
+            if (Target(gaze) is { } point)
+            {
+                var world = _portableField.ActorWorldMatrix(actor);
+                var to = Matrix4x4.Invert(world, out var inv) ? Vector3.Transform(point, inv) : point;
+                var direction = to - head;
+                wanted = new Vector2(
+                    MathF.Atan2(direction.X, direction.Z),
+                    MathF.Atan2(direction.Y, MathF.Sqrt(direction.X * direction.X + direction.Z * direction.Z)));
+            }
+            // The head turns no further than the retail's own look allows, and seven tenths of the way to its target.
+            var reach = new Vector2(
+                Math.Clamp(wanted.X, -HeadSide, HeadSide) * HeadReach,
+                Math.Clamp(wanted.Y, -HeadUp, HeadUp) * HeadReach);
+            gaze.Head = new Vector2(
+                Move(gaze.Head.X, reach.X, gaze.LookSpeed * HeadSideSpeed),
+                Move(gaze.Head.Y, reach.Y, gaze.LookSpeed * HeadUpSpeed));
+            // The eyes look at the whole of the target, or at the angle the script names for them.
+            var eyes = gaze.EyeMode == 14 ? new Vector2(gaze.Eyes.X, gaze.Eyes.Y) : wanted;
+            float step = gaze.EyeSpeed * (gaze.EyeMode == 14 ? EyeNamedSpeed : EyeTurnSpeed);
+            gaze.EyeTurn = new Vector2(
+                Move(gaze.EyeTurn.X, eyes.X, step),
+                Move(gaze.EyeTurn.Y, eyes.Y, step));
+            rig.Turn(rig.Head, Turn(new Vector2(gaze.Head.X, gaze.Head.Y)), head);
+            SyncRig(actor, rig);
+        }
+        // The face of a character hangs on the head of the character and turns with it.
+        foreach (var (actor, face) in _faces)
+        {
+            if (!_portableField.HasActor(actor) || !_portableField.HasActor(face.Actor)) continue;
+            var world = _portableField.ActorWorldMatrix(actor);
+            _portableField.SetActorBasisTransform(face.Actor, _portableField.ActorPosition(actor), world);
+            _portableField.SetActorVisible(face.Actor, _portableField.ActorVisible(actor));
+            var faceRig = face.Rig;
+            if (faceRig.Face < 0 || !_rigs.TryGetValue(actor, out var rig) || rig.Head < 0) continue;
+            // The face takes the head's own change, and keeps the face of its own.
+            var change = rig.WorldPose(rig.Head) * rig.Rest(rig.Head).Inverse();
+            faceRig.Put(faceRig.Face, change * faceRig.Rest(faceRig.Face));
+            if (faceRig.Eyes.Count >= 2 && GazeOfActor(actor) is { } gaze)
+            {
+                // The eyes turn in the frame of the face, which the head has already turned.
+                var frame = change.Basis;
+                faceRig.Turn(faceRig.Eyes[0], Turn(new Vector2(gaze.EyeTurn.X, gaze.EyeTurn.Y), -EyeCross, frame), faceRig.WorldPose(faceRig.Eyes[0]).Origin);
+                faceRig.Turn(faceRig.Eyes[1], Turn(new Vector2(gaze.EyeTurn.X, gaze.EyeTurn.Y), EyeCross, frame), faceRig.WorldPose(faceRig.Eyes[1]).Origin);
+            }
+            SyncRig(face.Actor, faceRig);
+        }
+    }
+
+    /// <summary>The gaze of the character drawn in an actor, when it has one.</summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    private Gaze? GazeOfActor(string actor)
+    {
+        foreach (var (script, gaze) in _gazes) if (ActorOf(script) == actor) return gaze;
+        return null;
+    }
+
+    /// <summary>
+    /// The place a character looks at, in the world's own space; nothing when it looks as it stands.
+    /// </summary>
+    /// <param name="gaze">The gaze of the character, as the script has it.</param>
+    private Vector3? Target(Gaze gaze)
+    {
+        switch (gaze.Target)
+        {
+            case GazeTarget.Camera:
+                return _portableField.CameraGlobalPosition;
+            case GazeTarget.Point:
+                return gaze.Point;
+            case GazeTarget.Character:
+            case GazeTarget.Unit:
+            {
+                string actor = ActorOf(gaze.Object);
+                if (actor.Length == 0 || !_portableField.HasActor(actor)) return null;
+                var world = _portableField.ActorWorldMatrix(actor);
+                if (_rigs.TryGetValue(actor, out var rig) && rig.Head >= 0)
+                    return Vector3.Transform(rig.WorldPose(rig.Head).Origin, world);
+                return new Vector3(world.M41, world.M42, world.M43);
+            }
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>The turn of a head: the turn to the side and the turn up and down, in the character's own space.</summary>
+    /// <param name="angles">The turn to the side and the turn up and down, in radians.</param>
+    /// <param name="side">The turn the eyes cross by.</param>
+    /// <param name="frame">The frame the turn is given in, when it is not the character's own space.</param>
+    private static RetailJoint.JointBasis Turn(Vector2 angles, float side = 0f, RetailJoint.JointBasis? frame = null)
+    {
+        var turn = RetailJoint.JointBasis.RotationY(angles.X + side) * RetailJoint.JointBasis.RotationX(-angles.Y);
+        // A turn given in another frame is carried into the character's own space.
+        return frame is { } own ? own.Inverse() * turn * own : turn;
+    }
+
+    /// <summary>
+    /// Moves an angle towards another one by no more than a step, as the retail's own look controller does: an angle
+    /// that is already near its target takes it at once.
+    /// </summary>
+    /// <param name="angle">The angle the character holds.</param>
+    /// <param name="wanted">The angle the character looks for.</param>
+    /// <param name="step">The most the angle moves in one tick.</param>
+    private static float Move(float angle, float wanted, float step)
+    {
+        float difference = angle - wanted;
+        if (MathF.Abs(difference) < step) return wanted;
+        return difference > 0 ? angle - step : angle + step;
+    }
+
+    /// <summary>The field of view the camera sees the scene with.</summary>
+    private void View(object? script, float degrees)
+    {
+        var studio = ResolveCamera(script);
+        studio.Field = degrees;
+        if (ReferenceEquals(studio, _activeCamera)) ApplyCamera();
+    }
+
+    /// <summary>The camera as the script has it: where it stands, which way it looks and how much it sees.</summary>
+    private void ApplyCamera()
+    {
+        if (_portableField == null) return;
+        var eye = _activeCamera.Position;
+        if (_activeCamera.HasView && Vector3.DistanceSquared(_activeCamera.View, eye) > 1e-8f)
+        {
+            var up = Vector3.UnitY;
+            if (MathF.Abs(_activeCamera.Roll) > 1e-4f)
+            {
+                var fwd = Vector3.Normalize(_activeCamera.View - eye);
+                up = Vector3.Transform(up, Quaternion.CreateFromAxisAngle(fwd, DegToRad(_activeCamera.Roll)));
+            }
+            _portableField.SetCameraTransform(eye, _activeCamera.View, up);
+        }
+        else
+        {
+            var b = BuildEulerYxzBasis(
+                DegToRad(-_activeCamera.Rotation.X),
+                DegToRad(_activeCamera.Rotation.Y),
+                DegToRad(-(_activeCamera.Rotation.Z + _activeCamera.Roll)));
+            _portableField.SetCameraTransform(eye, eye - b.Z, b.Y);
+        }
+        _portableField.SetCameraPerspective(_activeCamera.Field, _cameraNear, _cameraFar);
+    }
+
+    /// <summary>The colour of one light of the scene.</summary>
+    private void LightColour(SceneScript scene, object? light, float r, float g, float b)
+    {
+        int id = Light(scene, light);
+        if (id is < 0 or > 3) return;
+        _lightColours[id] = new Vector4(r, g, b, 1f);
+        ApplyLighting();
+    }
+
+    /// <summary>The direction of one light of the scene.</summary>
+    private void LightDirection(SceneScript scene, object? light, float x, float y, float z)
+    {
+        int id = Light(scene, light);
+        if (id is < 1 or > 3) return;
+        _lightDirections[id] = new(x, y, z);
+        ApplyLighting();
+    }
+
+    /// <summary>The light a light object holds: the ambient light, or one of the three that shine on the scene.</summary>
+    private static int Light(SceneScript scene, object? light) => SceneScript.Field(light, "id") switch
+    {
+        int value => value,
+        _ => 0,
+    };
+
+    /// <summary>The stage's colour tints the light the scene is lit by.</summary>
+    private void StageColour(float r, float g, float b)
+    {
+        _stageColour = new Vector4(r, g, b, 1f);
+        ApplyLighting();
+    }
+
+    /// <summary>Lights the scene as the script lights it.</summary>
+    private void ApplyLighting()
+    {
+        if (_portableField == null) return;
+        if (!_lightColours.TryGetValue(0, out var ambient))
+        {
+            _portableField.SetAmbientLight(new Rgba32(77, 77, 89, 255));
+            return;
+        }
+        _portableField.SetAmbientLight(ToRgba32(Tint(ambient)));
+        for (int light = 1; light < 4; light++)
+        {
+            if (!_lightColours.TryGetValue(light, out var colour)) continue;
+            string id = $"light{light}";
+            _portableField.PrepareDirectionalLight(id);
+            var direction = _lightDirections.GetValueOrDefault(light, Vector3.UnitY);
+            _portableField.SetDirectionalLight(id, ToRgba32(Tint(colour)), direction);
+        }
+    }
+
+    /// <summary>A light's colour as the stage's colour tints it.</summary>
+    private Vector4 Tint(Vector4 colour) => new(colour.X * _stageColour.X, colour.Y * _stageColour.Y, colour.Z * _stageColour.Z, colour.W);
+
+    private static Rgba32 ToRgba32(Vector4 c) => new(
+        (byte)Math.Clamp(c.X * 255f, 0f, 255f),
+        (byte)Math.Clamp(c.Y * 255f, 0f, 255f),
+        (byte)Math.Clamp(c.Z * 255f, 0f, 255f),
+        (byte)Math.Clamp(c.W * 255f, 0f, 255f));
+
+    private void SetActorPose(string actor, Vector3 position, Vector3 anglesDeg, Vector3 size)
+    {
+        var b = BuildScaleEulerZyxBasis(size, anglesDeg);
+        var m = new Matrix4x4(
+            b.X.X, b.X.Y, b.X.Z, 0f,
+            b.Y.X, b.Y.Y, b.Y.Z, 0f,
+            b.Z.X, b.Z.Y, b.Z.Z, 0f,
+            0f, 0f, 0f, 1f);
+        _portableField.SetActorBasisTransform(actor, position, m);
+    }
+
+    private static RetailJoint.JointBasis RotationZ(float radians)
+    {
+        float c = MathF.Cos(radians), s = MathF.Sin(radians);
+        return new(new Vector3(c, s, 0f), new Vector3(-s, c, 0f), Vector3.UnitZ);
+    }
+
+    private static RetailJoint.JointBasis BuildScaleEulerZyxBasis(Vector3 size, Vector3 anglesDeg)
+    {
+        var rot = RotationZ(DegToRad(anglesDeg.Z))
+                * RetailJoint.JointBasis.RotationY(DegToRad(anglesDeg.Y))
+                * RetailJoint.JointBasis.RotationX(DegToRad(anglesDeg.X));
+        return new RetailJoint.JointBasis(
+            new Vector3(rot.X.X * size.X, rot.X.Y * size.Y, rot.X.Z * size.Z),
+            new Vector3(rot.Y.X * size.X, rot.Y.Y * size.Y, rot.Y.Z * size.Z),
+            new Vector3(rot.Z.X * size.X, rot.Z.Y * size.Y, rot.Z.Z * size.Z));
+    }
+
+    private static RetailJoint.JointBasis BuildEulerYxzBasis(float rx, float ry, float rz) =>
+        RetailJoint.JointBasis.RotationY(ry) * RetailJoint.JointBasis.RotationX(rx) * RotationZ(rz);
+
+    private static Vector3 AxisAngleToEulerYxz(Vector3 axis, float radians)
+    {
+        var q = Quaternion.CreateFromAxisAngle(axis, radians);
+        var m = Matrix4x4.CreateFromQuaternion(q);
+        float rx = MathF.Asin(Math.Clamp(-m.M32, -1f, 1f));
+        float ry = MathF.Atan2(m.M31, m.M33);
+        float rz = MathF.Atan2(m.M12, m.M22);
+        return new Vector3(rx, ry, rz);
+    }
+
+    private static float DegToRad(float deg) => deg * (MathF.PI / 180f);
+    private static float RadToDeg(float rad) => rad * (180f / MathF.PI);
+
+    /// <summary>
+    /// A move of the camera along the points a script gives it. The retail's own spline is a cardinal one: a cubic
+    /// curve through the points whose tangents are set by their neighbours, measured against the times the points are
+    /// passed at.
+    /// </summary>
+    public sealed class CameraMove
+    {
+        /// <summary>The points of the move: the time and the three values of each.</summary>
+        private readonly float[] _points;
+        /// <summary>The tangents of the move: three for each point.</summary>
+        private readonly float[] _tangents;
+        /// <summary>The tick of the script's clock the move begins at.</summary>
+        private readonly long _start;
+        /// <summary>The tick the move ends at; -1 when it never ends.</summary>
+        private readonly int _end;
+
+        public CameraMove(float[] points, long start, int end)
+        {
+            _points = points;
+            _start = start;
+            _end = end;
+            int count = points.Length / 4;
+            _tangents = new float[count * 3];
+            for (int point = 0; point < count; point++)
+            {
+                Vector3 tangent;
+                if (count < 2) tangent = Vector3.Zero;
+                else if (point == 0) tangent = Value(1) - Value(0);
+                else if (point == count - 1) tangent = Value(count - 1) - Value(count - 2);
+                else
+                {
+                    float before = points[(point - 1) * 4];
+                    float here = points[point * 4];
+                    float after = points[(point + 1) * 4];
+                    float span = after - before;
+                    // The tangent of a point is the line through its neighbours, measured against the times.
+                    tangent = span <= 0f ? Vector3.Zero : (Value(point + 1) - Value(point - 1)) * ((after - here) / span);
+                }
+                _tangents[point * 3] = tangent.X;
+                _tangents[point * 3 + 1] = tangent.Y;
+                _tangents[point * 3 + 2] = tangent.Z;
+            }
+        }
+
+        /// <summary>The three values of a point of the move.</summary>
+        private Vector3 Value(int point) => new(_points[point * 4 + 1], _points[point * 4 + 2], _points[point * 4 + 3]);
+
+        /// <summary>The tangent of a point of the move.</summary>
+        private Vector3 Tangent(int point) => new(_tangents[point * 3], _tangents[point * 3 + 1], _tangents[point * 3 + 2]);
+
+        /// <summary>The three values the camera holds at a tick of the script's clock.</summary>
+        public Vector3 At(long tick)
+        {
+            int count = _points.Length / 4;
+            if (count == 0) return Vector3.Zero;
+            float time = tick - _start;
+            // A move that ends holds its last point from the tick it ends at.
+            if (_end >= 0 && time > _end) time = _end;
+            if (time <= _points[0]) return Value(0);
+            if (time >= _points[(count - 1) * 4]) return Value(count - 1);
+            int point = 0;
+            while (point + 1 < count && _points[(point + 1) * 4] <= time) point++;
+            float from = _points[point * 4];
+            float to = _points[(point + 1) * 4];
+            float span = to - from;
+            float t = span <= 0f ? 0f : (time - from) / span;
+            float t2 = t * t;
+            float t3 = t2 * t;
+            return (2f * t3 - 3f * t2 + 1f) * Value(point)
+                 + (t3 - 2f * t2 + t) * Tangent(point)
+                 + (-2f * t3 + 3f * t2) * Value(point + 1)
+                 + (t3 - t2) * Tangent(point + 1);
+        }
+    }
+}

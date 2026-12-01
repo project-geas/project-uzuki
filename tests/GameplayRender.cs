@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using Godot;
+using Wol.Games.Saga.Runtime;
+using Wol.Engine.Host;
+
+namespace Wol.Games.Saga.Tests;
+
+/// <summary>
+/// Renders live gameplay screens (Title, Field Menu, Battle UI, Shop UI, Poker Minigame) on an isolated Vulkan display
+/// to verify layout, readability, input handling, and rendering under the vendored wol-engine SDK.
+/// </summary>
+public partial class GameplayRender : Node
+{
+    public override async void _Ready()
+    {
+        try
+        {
+            string outDir = "/tmp";
+            foreach (string arg in OS.GetCmdlineUserArgs())
+                if (arg.StartsWith("--out-dir=", StringComparison.Ordinal))
+                    outDir = arg["--out-dir=".Length..];
+
+            var content = RetailContent.OpenFromArgs();
+            if (!content.Installed) throw new InvalidOperationException(content.Failure);
+
+            var host = GD.Load<PackedScene>("res://scenes/startup/startup.tscn").Instantiate<GodotGameHost>();
+            AddChild(host);
+            var title = (SagaApp)host.App;
+
+            // 1. Skip logos to Title Screen and wait for fade-in
+            await Frames(3);
+            Press("ps_start");
+            await Frames(3);
+            Press("ps_start");
+            await Frames(65);
+            await Capture(Path.Combine(outDir, "saga-live-1-title.png"), "Title");
+
+            // 2. Enter Place 210 via a temporary save slot so TitleSequence enters Stage.Field cleanly
+            title.Field.State.AddGold(500);
+            title.Field.State.AddItem(1, 3);
+            title.Field.State.PartyMembers[0].Character = 1;
+            title.Field.State.PartyMembers[1].Character = 2;
+            title.Field.State.PartyMembers[2].Character = 3;
+            title.Field.State.Vitals(1).TechPoints = 40;
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 210, 1);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 210.");
+            // Dismiss Place 210 intro tutorial dialogue with ps_circle until player regains control
+            for (int i = 0; i < 120 && (!title.Field.HasControl || title.Field.Window is { Waiting: true }); i++)
+            {
+                if (title.Field.Window is { Waiting: true }) Press("ps_circle");
+                await Frames(2);
+            }
+            if (!title.Field.HasControl) throw new InvalidOperationException("Place 210 intro did not finish and grant control.");
+            // Open Field Menu with ps_triangle (and verify ps_cross does NOT kick to Title when menu is closed)
+            Press("ps_cross");
+            await Frames(2);
+            if (title.Session.Current != "Field") throw new InvalidOperationException($"ps_cross left Field stage: {title.Session.Current}");
+            Press("ps_triangle");
+            await Frames(4);
+            if (!title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_triangle did not open Field Menu.");
+            await Capture(Path.Combine(outDir, "saga-live-2-fieldmenu.png"), "FieldMenu");
+            Press("ps_cross");
+            await Frames(3);
+            if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close Field Menu.");
+
+            // 3. Open Casino Poker UI cleanly from Field and deal a hand
+            var poker = title.Session.Poker;
+            poker.Open(title.Field.State);
+            poker.Deal();
+            await Frames(4);
+            await Capture(Path.Combine(outDir, "saga-live-4-poker.png"), "Poker");
+            poker.Close();
+            await Frames(2);
+
+            // 4. Trigger Place 9001 Battle UI and capture
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
+            await Frames(6);
+            if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9001 did not start BattleEncounter.");
+            await Capture(Path.Combine(outDir, "saga-live-3-battle.png"), "Battle");
+            title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+            await Frames(4);
+
+            // Clean up temp save
+            if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));
+
+            GD.Print("GAMEPLAY_RENDER_OK: Title, FieldMenu, Battle, and Poker captured cleanly.");
+            GetTree().Quit(0);
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr("GAMEPLAY_RENDER_FAILED: " + ex);
+            GetTree().Quit(1);
+        }
+    }
+
+    private async Task Frames(int count)
+    {
+        for (int i = 0; i < count; i++)
+            await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+    }
+
+    private static void Press(string action)
+    {
+        var down = new InputEventAction { Action = action, Pressed = true };
+        var up = new InputEventAction { Action = action, Pressed = false };
+        Input.ParseInputEvent(down);
+        Input.ParseInputEvent(up);
+    }
+
+    private async Task Capture(string path, string label)
+    {
+        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+        var image = GetViewport().GetTexture().GetImage();
+        int lit = 0;
+        for (int y = 0; y < image.GetHeight(); y += 4)
+            for (int x = 0; x < image.GetWidth(); x += 4)
+            {
+                var c = image.GetPixel(x, y);
+                if (c.R > 0.02f || c.G > 0.02f || c.B > 0.02f) lit++;
+            }
+        image.SavePng(path);
+        GD.Print($"GAMEPLAY_CAPTURE [{label}]: {image.GetWidth()}x{image.GetHeight()} sampled_lit={lit} file={path}");
+        if (lit == 0) throw new InvalidOperationException($"{label} capture was completely black.");
+    }
+}

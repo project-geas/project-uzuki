@@ -1,0 +1,17 @@
+[configuration]
+entry_symbol = "spatial_library_init"
+compatibility_minimum = "4.3"
+
+[libraries]
+linux.debug.x86_64 = "bin/libspatial.linux.template_release.x86_64.so"
+linux.release.x86_64 = "bin/libspatial.linux.template_release.x86_64.so"
+windows.debug.x86_64 = "bin/libspatial.windows.template_release.x86_64.dll"
+windows.release.x86_64 = "bin/libspatial.windows.template_release.x86_64.dll"
+macos.debug = "bin/libspatial.macos.template_release.universal.dylib"
+macos.release = "bin/libspatial.macos.template_release.universal.dylib"
+web.debug.wasm32 = "bin/libspatial.web.template_release.wasm32.nothreads.wasm"
+web.release.wasm32 = "bin/libspatial.web.template_release.wasm32.nothreads.wasm"
+android.debug.arm64 = "bin/libspatial.android.template_release.arm64.so"
+android.release.arm64 = "bin/libspatial.android.template_release.arm64.so"
+ios.debug.arm64 = "bin/libspatial.ios.template_release.arm64.dylib"
+ios.release.arm64 = "bin/libspatial.ios.template_release.arm64.dylib"

@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using Wol.Engine.World;
+using Wol.Games.Saga.Installation;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// Pure retail character skeleton and motion pose solver in <see cref="System.Numerics"/> coordinates,
+/// with zero rendering-backend dependencies.
+/// </summary>
+public sealed class RetailRigState
+{
+    private readonly RetailJoint _skeleton;
+    private readonly int[] _joints;
+    private readonly int[] _parents;
+    private RetailJoint.JointTransform[] _global;
+    private readonly RetailJoint.JointTransform[] _localPoses;
+    private readonly RetailJoint.JointTransform[] _worldPoses;
+    private readonly RetailJoint.JointBasis[] _turns;
+    private readonly Vector3[] _pivots;
+    private readonly RetailJoint.JointTransform?[] _put;
+    private readonly int _head;
+    private readonly int _face;
+    private readonly int[] _eyes;
+    private RetailMotion.CurveSet? _motion;
+    private int _first, _last;
+    private float _speed = 1f;
+    private bool _loop;
+    private float _frame;
+
+    public RetailRigState(RetailJoint skeleton)
+    {
+        _skeleton = skeleton;
+        var links = new List<int>();
+        for (int index = 0; index < skeleton.Channels.Count; index++)
+            if (skeleton.Channels[index].Kind == RetailJoint.Kind.Link) links.Add(index);
+        _joints = links.ToArray();
+        _parents = new int[_joints.Length];
+        var bone = new Dictionary<int, int>();
+        for (int index = 0; index < _joints.Length; index++) bone[_joints[index]] = index;
+        for (int index = 0; index < _joints.Length; index++)
+        {
+            int parent = -1;
+            int joint = _joints[index];
+            int above = skeleton.Channels[joint].Parent;
+            while (above >= 0 && above < joint)
+            {
+                if (bone.TryGetValue(above, out int found)) { parent = found; break; }
+                int next = skeleton.Channels[above].Parent;
+                if (next >= above) break;
+                above = next;
+            }
+            _parents[index] = parent;
+        }
+        _global = new RetailJoint.JointTransform[skeleton.Channels.Count];
+        Array.Copy(skeleton.Rest, _global, skeleton.Rest.Length);
+        _localPoses = new RetailJoint.JointTransform[_joints.Length];
+        _worldPoses = new RetailJoint.JointTransform[_joints.Length];
+        _turns = new RetailJoint.JointBasis[_joints.Length];
+        _pivots = new Vector3[_joints.Length];
+        _put = new RetailJoint.JointTransform?[_joints.Length];
+        for (int i = 0; i < _turns.Length; i++) _turns[i] = RetailJoint.JointBasis.Identity;
+
+        _head = BoneOf(skeleton.Head);
+        _face = BoneOf(skeleton.Face);
+        var eyes = new List<int>();
+        if (_face >= 0)
+        {
+            foreach (int joint in new[] { skeleton.EyeLeft, skeleton.EyeRight })
+                if (joint >= 0) eyes.Add(BoneOf(joint));
+        }
+        _eyes = eyes.ToArray();
+        Apply();
+    }
+
+    public string Skeleton => _skeleton.Name;
+    public int Bones => _joints.Length;
+    public int Head => _head;
+    public int Face => _face;
+    public IReadOnlyList<int> Eyes => _eyes;
+    public int Joint(int bone) => _joints[bone];
+    public int Parent(int bone) => _parents[bone];
+    public RetailJoint.JointTransform Rest(int bone) => _skeleton.Rest[_joints[bone]];
+    public RetailJoint.JointTransform LocalRest(int bone) =>
+        _parents[bone] >= 0 ? _skeleton.Rest[_joints[_parents[bone]]].Inverse() * _skeleton.Rest[_joints[bone]] : _skeleton.Rest[_joints[bone]];
+    public RetailJoint.JointTransform LocalPose(int bone) => _localPoses[bone];
+    public RetailJoint.JointTransform WorldPose(int bone) => _worldPoses[bone];
+
+    /// <summary>Builds the portable rest-pose and inverse-bind table for <see cref="IPortableFieldPresentation.BindActorRig"/>.</summary>
+    public PortableBoneRest[] BuildPortableRest()
+    {
+        var result = new PortableBoneRest[_joints.Length];
+        for (int i = 0; i < _joints.Length; i++)
+            result[i] = new PortableBoneRest("j" + _joints[i], _parents[i], LocalRest(i).ToColumnBasisMatrix4x4(), Rest(i).Inverse().ToColumnBasisMatrix4x4());
+        return result;
+    }
+
+    /// <summary>Writes the current frame's portable local bone poses for <see cref="IPortableFieldPresentation.SetActorRigPose"/>.</summary>
+    public void FillPortablePoses(Span<PortableBonePose> output)
+    {
+        int count = Math.Min(_joints.Length, output.Length);
+        for (int i = 0; i < count; i++)
+        {
+            var local = _localPoses[i];
+            output[i] = new PortableBonePose(local.Origin, local.Basis.ToQuaternion(), local.Basis.Scale);
+        }
+    }
+
+    private int BoneOf(int joint)
+    {
+        if (joint < 0) return -1;
+        for (int index = 0; index < _joints.Length; index++) if (_joints[index] == joint) return index;
+        return -1;
+    }
+
+    public void Turn(int bone, RetailJoint.JointBasis turn, Vector3 pivot)
+    {
+        if (bone < 0 || bone >= _turns.Length) return;
+        _turns[bone] = turn;
+        _pivots[bone] = pivot;
+        Apply();
+    }
+
+    public void Put(int bone, RetailJoint.JointTransform place)
+    {
+        if (bone < 0 || bone >= _put.Length) return;
+        _put[bone] = place;
+        Apply();
+    }
+
+    public void Play(RetailMotion.CurveSet motion, int start, int end, float speed, bool loop)
+    {
+        _motion = motion;
+        _first = start < 0 ? motion.First : start;
+        _last = end <= 0 ? motion.Last : end;
+        if (_last < _first) _last = _first;
+        _speed = speed;
+        _loop = loop;
+        _frame = _first;
+        Sample();
+    }
+
+    public void Stop()
+    {
+        _motion = null;
+        if (_global.Length != _skeleton.Rest.Length) _global = new RetailJoint.JointTransform[_skeleton.Rest.Length];
+        Array.Copy(_skeleton.Rest, _global, _skeleton.Rest.Length);
+        Apply();
+    }
+
+    public void Advance()
+    {
+        if (_motion == null) return;
+        _frame += _speed;
+        if (_frame > _last)
+        {
+            if (!_loop) { _frame = _last; Sample(); return; }
+            float span = _last - _first + 1;
+            _frame = _first + (_frame - _first) % span;
+        }
+        Sample();
+    }
+
+    private void Sample()
+    {
+        if (_motion == null) return;
+        var pose = _motion.Sample(_skeleton, _frame / 30.0);
+        _global = _skeleton.Compose(pose);
+        Apply();
+    }
+
+    private void Apply()
+    {
+        for (int index = 0; index < _joints.Length; index++)
+        {
+            var transform = _global[_joints[index]];
+            if (_parents[index] >= 0) transform = _global[_joints[_parents[index]]].Inverse() * transform;
+            var parent = _parents[index] >= 0 ? _worldPoses[_parents[index]] : RetailJoint.JointTransform.Identity;
+            var place = parent * transform;
+            if (!_turns[index].IsEqualApprox(RetailJoint.JointBasis.Identity))
+            {
+                var around = new RetailJoint.JointTransform(RetailJoint.JointBasis.Identity, _pivots[index])
+                           * new RetailJoint.JointTransform(_turns[index], Vector3.Zero)
+                           * new RetailJoint.JointTransform(RetailJoint.JointBasis.Identity, -_pivots[index]);
+                place = around * place;
+                transform = parent.Inverse() * place;
+            }
+            if (_put[index] is { } own)
+            {
+                place = own;
+                transform = parent.Inverse() * place;
+            }
+            _worldPoses[index] = place;
+            _localPoses[index] = transform;
+        }
+    }
+}

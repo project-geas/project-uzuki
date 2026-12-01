@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using Godot;
+using Wol.Games.Saga.Runtime;
+using Wol.Engine.World;
+
+namespace Wol.Games.Saga.Tests;
+
+/// <summary>
+/// Checks the field of the game: that a place's stage script runs, that it names the model of every actor it places
+/// and where that actor stands, and that every model the scripts of the field name is one the installation holds.
+/// Argument: <c>--install-root=DIR</c>.
+/// </summary>
+public partial class FieldContracts : Node
+{
+    public override async void _Ready()
+    {
+        try
+        {
+            var content = RetailContent.OpenFromArgs();
+            if (!content.Installed) throw new InvalidOperationException(content.Failure);
+            var field = new FieldMap { Presentations = static name => new FieldScene { Name = name }, Name = "Field" };
+            AddChild(field);
+
+            // The place the opening jumps to: its stage script names Kosmos and the enemy he meets and puts them
+            // where the retail puts them.
+            field.Show(content, 210);
+            if (field.Actors.Count != 2)
+                throw new InvalidOperationException($"The place 210 should hold {field.Actors.Count} actors, not 2.");
+            if (field.Missing.Count != 0)
+                throw new InvalidOperationException($"The place 210 names {field.Missing.Count} models the installation does not hold: {string.Join(", ", field.Missing)}.");
+            var kosmos = field.Actors[0];
+            if (kosmos.Model != "char/pc/kosmos1") throw new InvalidOperationException($"The first actor should be Kosmos, not {kosmos.Model}.");
+            if (Mathf.Abs(kosmos.Position.X - 1.77f) > 0.001f || Mathf.Abs(kosmos.Position.Y) > 0.001f || Mathf.Abs(kosmos.Position.Z - 1.629f) > 0.001f)
+                throw new InvalidOperationException($"Kosmos should stand at 1.77, 0, 1.629, not {kosmos.Position}.");
+            if (Mathf.Abs(Mathf.RadToDeg(kosmos.Rotation) + 90f) > 0.01f)
+                throw new InvalidOperationException($"Kosmos should face -90 degrees, not {Mathf.RadToDeg(kosmos.Rotation)}.");
+            var enemy = field.Actors[1];
+            if (enemy.Model != "enemy/feso/feso_001") throw new InvalidOperationException($"The second actor should be Feso, not {enemy.Model}.");
+            if (Mathf.Abs(enemy.Position.X - 0.98f) > 0.001f || Mathf.Abs(enemy.Position.Y) > 0.001f || Mathf.Abs(enemy.Position.Z + 2.4f) > 0.001f)
+                throw new InvalidOperationException($"Feso should stand at 0.98, 0, -2.4, not {enemy.Position}.");
+
+            // The place's lights: the ambient light and the light that shines on the map.
+            if (field.Lights.Count != 1) throw new InvalidOperationException($"The place 210 should hold {field.Lights.Count} light sets, not 1.");
+            var lights = field.Lights[1];
+            if (!lights.Lit[0] || Mathf.Abs(lights.Colours[0].X - 0.5f) > 0.001f)
+                throw new InvalidOperationException($"The place 210 should be lit by an ambient light of 0.5, not {lights.Colours[0]}.");
+            if (!lights.Lit[1] || Mathf.Abs(lights.Colours[1].X - 0.6f) > 0.001f)
+                throw new InvalidOperationException($"The place 210 should be lit by a light of 0.6, not {lights.Colours[1]}.");
+            var directions = new[] { new Vector3(0, 1, 0), new Vector3(0, 0.834f, 0.551f), new Vector3(0, -0.872f, -0.49f) };
+            for (int light = 1; light < 4; light++)
+            {
+                if (!lights.Lit[light]) throw new InvalidOperationException($"The place 210 should hold {light} lights, not {light - 1}.");
+                if (System.Numerics.Vector3.Distance(lights.Directions[light], new System.Numerics.Vector3(directions[light - 1].X, directions[light - 1].Y, directions[light - 1].Z)) > 0.001f)
+                    throw new InvalidOperationException($"The place 210's light {light} should shine along {directions[light - 1]}, not {lights.Directions[light]}.");
+            }
+            if (field.Fogs.Count != 1) throw new InvalidOperationException($"The place 210 should hold {field.Fogs.Count} fogs, not 1.");
+            var fog = field.Fogs[1];
+            if (Mathf.Abs(fog.Near - 12f) > 0.001f || Mathf.Abs(fog.Far - 18f) > 0.001f)
+                throw new InvalidOperationException($"The place 210's fog should run from 12 to 18, not from {fog.Near} to {fog.Far}.");
+
+            // The place's camera: where it stands in relation to the player and how much it sees.
+            if (field.Cameras.Count != 1) throw new InvalidOperationException($"The place 210 should hold {field.Cameras.Count} cameras, not 1.");
+            var camera = field.Cameras[1];
+            if (Mathf.Abs(camera.Azimuth + 28f) > 0.001f || Mathf.Abs(camera.Distance - 10f) > 0.001f || Mathf.Abs(camera.Field - 25f) > 0.001f)
+                throw new InvalidOperationException($"The place 210's camera should stand at -28 degrees, 10 units away and see 25 degrees, not {camera}.");
+
+            // The map's camera zones: the zone under the player names the camera that watches it.
+            if (field.Camera != 1)
+                throw new InvalidOperationException($"The place 210 should be watched by the camera 1, not {field.Camera}.");
+
+            // The walk floor the player walks on: the map's own collision data.
+            if (field.Field.WalkmeshLayers.Length != 1)
+                throw new InvalidOperationException($"The place 210 should hold {field.Field.WalkmeshLayers.Length} walk floors, not 1.");
+            var floor = field.Field.WalkmeshLayers[0];
+            if (floor.Triangles.Length == 0) throw new InvalidOperationException("The place 210's walk floor holds no triangle.");
+            if (floor.Vertices.Length == 0) throw new InvalidOperationException("The place 210's walk floor holds no vertex.");
+
+            // The player: the actor the game puts under the player's control, drawn with the retail's player model
+            // and standing on the map's walk floor.
+            var player = field.Player ?? throw new InvalidOperationException("The place 210 holds no player.");
+            if (player.Model != "char/pc/shion")
+                throw new InvalidOperationException($"The player should be drawn with Shion, not {player.Model}.");
+            if (field.Field.PlayerId != "1")
+                throw new InvalidOperationException($"The engine should know the player as 1, not {field.Field.PlayerId}.");
+            if (field.Field.PlayerTriangle < 0)
+                throw new InvalidOperationException("The player does not stand on the map's walk floor.");
+            if (Mathf.Abs(player.Position.X + 1f) > 0.001f || Mathf.Abs(player.Position.Y) > 0.001f || Mathf.Abs(player.Position.Z - 2f) > 0.001f)
+                throw new InvalidOperationException($"The player should stand at -1, 0, 2, not {player.Position}.");
+
+            // The game's flags and the party: the place's stage script sets them as the game goes on.
+            if (field.State.Flag(1012, 1) != 1)
+                throw new InvalidOperationException($"The place 210 should have set the flag 1012, not {field.State.Flag(1012, 1)}.");
+            if (field.State.Flag(1010, 1) != 0 || field.State.Flag(1011, 1) != 0)
+                throw new InvalidOperationException("The place 210 should have left the flags 1010 and 1011 alone.");
+            // The party the script sets: the members it names.
+            if (field.State.PartyMembers[0].Character != 3 || field.State.PartyMembers[1].Character != 2 || field.State.PartyMembers[2].Character != 0)
+                throw new InvalidOperationException($"The place 210 should have set the party's members to 3, 2 and 0, not {field.State.PartyMembers[0].Character}, {field.State.PartyMembers[1].Character} and {field.State.PartyMembers[2].Character}.");
+            // The party the script names by its own numbers reads back what it wrote.
+            if (field.State.PartyData(0x01010000) != 3 || field.State.PartyData(0x01010004) != 2 || field.State.PartyData(0x01010008) != 0)
+                throw new InvalidOperationException("The place 210 should have set the party's members by the retail's own numbers.");
+            if (field.State.PartyData(0x010002) != 1 || field.State.PartyData(0x010006) != 2 || field.State.PartyData(0x01000a) != 0)
+                throw new InvalidOperationException("The place 210 should have set the party's own fields by the retail's own numbers.");
+            // The characters the script makes friends: the first two are friends, the rest are not.
+            if (field.State.Friend != 3)
+                throw new InvalidOperationException($"The place 210 should have made the characters 1 and 2 friends, not {field.State.Friend}.");
+
+            // The player's control: the map unit of the place 210 talks to the player when the place opens, and it
+            // takes the control away while it talks. The player has it back once they have answered.
+            if (field.HasControl)
+                throw new InvalidOperationException("The place 210's map unit should take the control of the player away while it talks.");
+            if (field.Message.Length == 0)
+                throw new InvalidOperationException("The place 210's map unit should put a message in the window.");
+            if (!field.Waiting)
+                throw new InvalidOperationException("The place 210's window should wait for the player.");
+            if (!field.Message.Contains("Virtual Tutorial", StringComparison.Ordinal))
+                throw new InvalidOperationException($"The place 210's window should show the retail's tutorial, but shows '{field.Message}'.");
+            // The player presses the button: the window gives the script its signal, which is the key the page waited
+            // for, and the script gives the map unit's second message.
+            field.Press(FieldWindow.ConfirmKey);
+            if (field.Signal != FieldWindow.ConfirmKey)
+                throw new InvalidOperationException($"The player's answer should be the signal {FieldWindow.ConfirmKey}, not {field.Signal}.");
+            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!field.Message.Contains("trigger a battle", StringComparison.Ordinal))
+                throw new InvalidOperationException($"The place 210's window should show the map unit's second message, but shows '{field.Message}'.");
+            // The player answers the map unit again, and the control is theirs again.
+            field.Press(FieldWindow.ConfirmKey);
+            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!field.HasControl)
+                throw new InvalidOperationException("The player should have the control of their actor once the map unit has answered them.");
+            if (!field.Field.ControlEnabled)
+                throw new InvalidOperationException("The engine should let the player walk.");
+            var before = field.Field.Actors["1"].Position;
+            Input.ActionPress("ui_up");
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            Input.ActionRelease("ui_up");
+            var after = field.Field.Actors["1"].Position;
+            if (after.DistanceTo(before) < 0.5f)
+                throw new InvalidOperationException($"The player should walk away from {before}, but stands at {after}.");
+            if (field.Field.PlayerTriangle < 0)
+                throw new InvalidOperationException("The player walked off the map's walk floor.");
+
+            // The field's menu: the retail's menu takes a piece of text and makes a choice of every line of it, so
+            // the tutorial's menu offers two choices, and the menu ends when the player makes one. The field's own
+            // scripts open the menu when the player enters one of the place's objects, and the installer does not
+            // translate that call, so the menu is checked here on its own.
+            var menu = new FieldMenu();
+            menu.Add("Yes, understood\nPlease explain destroyable objects");
+            if (menu.Items.Count != 2)
+                throw new InvalidOperationException($"The menu should offer 2 choices, not {menu.Items.Count}.");
+            if (menu.GetSelected() != 0)
+                throw new InvalidOperationException($"The menu should have its cursor on the first choice, not {menu.GetSelected()}.");
+            menu.Move(1);
+            if (menu.GetSelected() != 1)
+                throw new InvalidOperationException($"The cursor of the menu should be on the second choice, not {menu.GetSelected()}.");
+            menu.Choose();
+            if (!menu.Ended || menu.Selected != 1)
+                throw new InvalidOperationException($"The player should have made the second choice of the menu, not {menu.Selected}.");
+            if (menu.GetSelected() != 1)
+                throw new InvalidOperationException($"The menu should keep the choice the player made, not {menu.GetSelected()}.");
+
+            // The place's faces: the face of a character is a model of its own, and the place says which face each of
+            // its characters wears. The place 322 puts Shion and Virgil in the room, and both wear a face.
+            var dressed = content.Place(322);
+            if (dressed is null) throw new InvalidOperationException("The place 322 is not installed.");
+            if (dressed.Faces.Count != 2)
+                throw new InvalidOperationException($"The place 322 should load {dressed.Faces.Count} faces, not 2.");
+            if (dressed.Faces["char/pc/shion"] != "char/pc/shion_face")
+                throw new InvalidOperationException($"Shion should wear the face {dressed.Faces["char/pc/shion"]}.");
+            if (dressed.Faces["char/npc/virgil1"] != "char/npc/virgil1_face")
+                throw new InvalidOperationException($"Virgil should wear the face {dressed.Faces["char/npc/virgil1"]}.");
+            if (!content.HasAsset("actor/char/pc/shion_face"))
+                throw new InvalidOperationException("The installation does not hold the face of Shion.");
+            field.Show(content, 322);
+            if (field.Actors.Count == 0) throw new InvalidOperationException("The place 322 holds no actor.");
+
+            // The engine asks the place's script that the player has entered one of the map's groups: the number the
+            // script is given is the group of the map less one, and the script of the place 210 keeps it in the
+            // game's first register.
+            field.Show(content, 210);
+            if (field.Script is not { } entered || !entered.Flows.Contains("ST0210.entered"))
+                throw new InvalidOperationException("The place 210's script should have a method the engine calls.");
+            // The player walks into the group the map holds: the engine tells the script that the player has entered
+            // it, and the script keeps the number of the group.
+            field.State.SetRegister(0, -7);
+            field.Field.Actors["1"].Position = new Vector3(0.129f, 0f, -3.31f);
+            field.EnterGroup();
+            if (field.State.Register(0) != 0)
+                throw new InvalidOperationException($"The script should have been given the group 0, not {field.State.Register(0)}.");
+            // The player walks out of the group: the engine tells the script nothing.
+            field.State.SetRegister(0, -7);
+            field.Field.Actors["1"].Position = new Vector3(0f, 0f, 0f);
+            field.EnterGroup();
+            if (field.State.Register(0) != -7)
+                throw new InvalidOperationException("The script should not have been told that the player entered a group.");
+
+            // The place whose script makes another character the leader of the party: the player is drawn with the
+            // model of the character that leads the party, as the retail's field draws it.
+            field.RunPlace(content, 701);
+            if (field.State.Leader != 6)
+                throw new InvalidOperationException($"The place 701 should have made the character 6 the leader, not {field.State.Leader}.");
+            if (field.Player?.Model != "char/pc/ziggy")
+                throw new InvalidOperationException($"The player should be drawn with Ziggy, not {field.Player?.Model}.");
+            // The place 210 again, so that the checks below count its actors and not those of the place 701.
+            field.Show(content, 210);
+
+            // Every place of the field: its stage script runs, and every model it names is one the installation holds.
+            int placed = field.Actors.Count;
+            int places = 0, actors = 0, fields = 0, players = 0, mapped = 0, controlled = 0;
+            var windows = new List<int>();
+            var menus = new List<int>();
+            var unpresented = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            var missing = new List<int>();
+            var unfinished = new List<string>();
+            var withoutPlayer = new List<int>();
+            var controlledPlaces = new List<int>();
+            foreach (var place in content.Places.Values)
+            {
+                if (place.Id >= 0x10000000) continue;
+                fields++;
+                if (place.Stage.Length == 0) continue;
+                try { field.RunPlace(content, place.Id); }
+                catch (Exception error) { unfinished.Add($"{place.Stage}: {error.Message}"); }
+                if (field.Unfinished.Length > 0) unfinished.Add($"{place.Stage}: {field.Unfinished}");
+                places++;
+                actors += field.Actors.Count;
+                // A place whose map holds the points of its actors puts the player on one of them.
+                if (content.HasAsset($"map/{place.Map}.locators")) mapped++;
+                if (field.PlayerPosition is { } point && float.IsFinite(point.Position.X)) players++;
+                else withoutPlayer.Add(place.Id);
+                if (field.HasControl) controlled++; else controlledPlaces.Add(place.Id);
+                if (field.Window is { Open: true }) windows.Add(place.Id);
+                if (field.Menu is { Items.Count: > 0 }) menus.Add(place.Id);
+                if (field.Script != null) foreach (var (signature, count) in field.Script.Unpresented) unpresented[signature] = unpresented.GetValueOrDefault(signature) + count;
+                foreach (int id in field.Missing) if (!missing.Contains(id)) missing.Add(id);
+            }
+            foreach (string script in unfinished) GD.Print("FIELD_CONTRACT_UNFINISHED: " + script);
+            if (unfinished.Count != 1 || !unfinished[0].StartsWith("ST0380", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Only ST0380 should fail to finish, but {unfinished.Count} scripts did: {string.Join(", ", unfinished)}.");
+            if (placed != 2) throw new InvalidOperationException($"The place 210 should hold {placed} actors, not 2.");
+            if (fields != 387) throw new InvalidOperationException($"The installation should hold {fields} places of the field, not 387.");
+            if (places != 387) throw new InvalidOperationException($"The installation should hold {places} places of the field that run a stage script, not 387.");
+            if (actors == 0) throw new InvalidOperationException("The stage scripts of the field place no actor at all.");
+            if (players != mapped)
+                throw new InvalidOperationException($"The stage scripts should put the player on a point in the {mapped} places whose map holds points, not {players}: {string.Join(", ", withoutPlayer)}.");
+            // Every model the stage scripts name is one the installation holds.
+            if (missing.Count != 0) throw new InvalidOperationException($"The stage scripts should name {missing.Count} models the disc does not hold: {string.Join(", ", missing)}.");
+
+            // A place whose map watches more than one part of the map with different cameras: the camera follows the
+            // player into the zone it walks into.
+            field.Show(content, 540);
+            if (field.Cameras.Count != 14)
+                throw new InvalidOperationException($"The place 540 should hold {field.Cameras.Count} cameras, not 14.");
+            var walker = field.Field.Actors["1"];
+            int watching = field.CameraAt(walker.Position);
+            if (watching == 0)
+                throw new InvalidOperationException("The place 540's player should stand in a camera zone.");
+            if (field.Camera != watching)
+                throw new InvalidOperationException($"The place 540 should be watched by the camera {watching}, not {field.Camera}.");
+            // The player walks into the zone of another camera, and the camera watches it from there.
+            var (step, followed) = ZonePoint(content, "MC_ELS04", watching);
+            walker.Position = step;
+            for (int frame = 0; frame < 3; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (field.Camera != followed)
+                throw new InvalidOperationException($"The camera should follow the player into the camera {followed}, not {field.Camera}.");
+
+            GD.Print($"FIELD_CONTRACTS_OK: the place 210 holds {placed} actors, placed where the script puts them");
+            GD.Print($"FIELD_CONTRACTS_OK: the {places} places of the field run their stage scripts and place {actors} actors");
+            GD.Print($"FIELD_CONTRACTS_OK: {players} places put the player on one of the map's points");
+            GD.Print($"FIELD_CONTRACTS_OK: {controlled} places give the player the control, and {string.Join(", ", controlledPlaces)} take it away");
+            GD.Print($"FIELD_CONTRACTS_OK: {windows.Count} places open the retail's window: {string.Join(", ", windows)}");
+            GD.Print($"FIELD_CONTRACTS_OK: {menus.Count} places open the retail's menu: {string.Join(", ", menus)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places load the faces of their characters: {dressed.Faces.Count} in the place 322");
+            int calls = 0;
+            foreach (var count in unpresented.Values) calls += count;
+            GD.Print($"FIELD_CONTRACTS_OK: the field's scripts call {unpresented.Count} natives that are not carried out, {calls} times: {string.Join(", ", unpresented.Keys)}");
+            // FieldWindow parses /[label(name)] into Speaker, strips unknown formatting tags, and keeps /[waitkey(n)] keys.
+            var testWindow = new FieldWindow();
+            testWindow.Print(new[] { "/[label(Shion)]/[color(1)]Hello there./[wait(30)]/[waitkey(64)]" });
+            if (testWindow.Speaker != "Shion" || testWindow.Text != "Hello there." || !testWindow.Waiting)
+                throw new InvalidOperationException($"FieldWindow parsed speaker='{testWindow.Speaker}' text='{testWindow.Text}' waiting={testWindow.Waiting}.");
+            testWindow.Press(FieldWindow.ConfirmKey);
+            if (testWindow.TakeSignal() != FieldWindow.ConfirmKey)
+                throw new InvalidOperationException("FieldWindow did not signal confirm key after Press.");
+            GD.Print("FIELD_CONTRACTS_OK: FieldWindow preserves speaker labels and waitkey signals");
+
+            // Place 210 (ST0210) registers Chr.talkto("Talk_npc1") on its NPC; talking to it runs the translated
+            // ST0210.Talk_npc1 flow and opens the field window. Show(210) also attaches RetailRig skeletons to characters.
+            field.Show(content, 210);
+            if (field.RigCount == 0)
+                throw new InvalidOperationException("Place 210 should attach RetailRig skeletons to its field characters.");
+            if (field.TalkActors.Count == 0 || field.TalkActors[0].TalkHandler != "Talk_npc1")
+                throw new InvalidOperationException($"Place 210 should register a TalkHandler 'Talk_npc1', found {field.TalkActors.Count}.");
+            if (!field.Talk(field.TalkActors[0].Position))
+                throw new InvalidOperationException("Talking to Place 210's NPC did not invoke its handler.");
+            if (field.Window == null || !field.Window.Open)
+                throw new InvalidOperationException("Place 210's talkto handler should open the field window.");
+            GD.Print($"FIELD_CONTRACTS_OK: Chr.talkto opens the field window in place 210 and {field.RigCount} rigs are attached");
+
+            GetTree().Quit(0);
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr("FIELD_CONTRACTS_FAILED: " + error.ToString());
+            GetTree().Quit(1);
+        }
+    }
+
+    /// <summary>
+    /// A point of the map that one of the map's camera zones watches with a camera other than the one given, and the
+    /// camera that watches it.
+    /// </summary>
+    /// <param name="content">The installed content the map comes from.</param>
+    /// <param name="map">The map's name, as the retail names it ("MC_ELS04").</param>
+    /// <param name="except">The camera to look for another one than.</param>
+    private static (Vector3 Point, int Camera) ZonePoint(RetailContent content, string map, int except)
+    {
+        using var document = JsonDocument.Parse(content.Cameras(map));
+        var zones = document.RootElement.GetProperty("zones");
+        var vertices = zones.GetProperty("vertices");
+        foreach (var triangle in zones.GetProperty("triangles").EnumerateArray())
+        {
+            int camera = triangle.GetProperty("camera").GetInt32();
+            if (camera == 0 || camera == except) continue;
+            var corners = triangle.GetProperty("vertices");
+            var a = vertices[corners[0].GetInt32()];
+            var b = vertices[corners[1].GetInt32()];
+            var c = vertices[corners[2].GetInt32()];
+            return (new Vector3((a[0].GetSingle() + b[0].GetSingle() + c[0].GetSingle()) / 3f,
+                (a[1].GetSingle() + b[1].GetSingle() + c[1].GetSingle()) / 3f,
+                (a[2].GetSingle() + b[2].GetSingle() + c[2].GetSingle()) / 3f), camera);
+        }
+        throw new InvalidOperationException($"The map {map} names no camera zone other than {except}.");
+    }
+}

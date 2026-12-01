@@ -1,0 +1,690 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Wol.Engine.Audio;
+using Wol.Engine.Display;
+using Wol.Engine.Imaging;
+using Wol.Engine.Media;
+using Wol.Engine.UI;
+using Wol.Games.Saga.Installation;
+
+namespace Wol.Games.Saga.Runtime;
+
+public enum GameStage { Publisher, Developer, Title, Prologue, Opening, Scene, NewGame, Continue, Field }
+
+public enum GameAction { None, Start, Circle, Cross, Triangle, Square, Up, Down, L1, R1 }
+
+/// <summary>
+/// Minimal visual/platform boundary for <see cref="GameSession"/>.
+/// Implemented by the thin Godot <c>TitleSequence</c> shell (or an in-memory host in headless tests).
+/// </summary>
+public interface IGameSessionHost
+{
+    string SaveRoot { get; }
+    bool SettingsOpen { get; }
+    void OpenSettings();
+    void ApplyStageView(GameStage stage);
+    void SetNoticeText(string text);
+    void SetPauseVisible(bool visible);
+    void PlayLogo(int index);
+    void StopLogo();
+    void ShowMovieFrame(MoviePicture frame);
+    void ClearMoviePicture();
+    void RedrawTitle();
+    void ShowSceneStage(FieldPlace? place);
+    void ShowFieldPlace(int place, int entrance);
+    void SetFieldControl(bool enabled);
+}
+
+/// <summary>
+/// Godot-free application session orchestrating the full Xenosaga Episode I loop:
+/// boot logos, title attract screen, opening movies, 181 realtime cutscenes, 387 field places,
+/// field/shop menus, turn-based battles, minigames, subtitles, and save/load slots.
+/// </summary>
+public sealed class GameSession : IDisposable
+{
+    private const int PauseHold = 32;
+
+    private readonly IGameSessionHost _host;
+    private readonly RetailCatalog _catalog;
+    private readonly RasterImage? _systemFontAtlas;
+    private readonly IAudioHost _audio;
+    private readonly IScreenOverlay _subtitleOverlay;
+    private readonly SceneStageState _stage;
+    private readonly FieldMapState _field;
+
+    private IMovie? _movie;
+    private double _movieClock;
+    private double _movieLength;
+    private int _movieShown;
+    private bool _movieOver;
+
+    private SceneScript? _script;
+    private int _scriptIndex;
+    private int _streamStarts;
+    private int _currentEventId;
+    private bool _scriptFrame;
+
+    private string _subtitleText = "";
+    private string _lastRawSubtitle = "";
+    private float _lastSubtitleX;
+    private float _lastSubtitleY;
+    private int _lastSubtitleLines;
+
+    private bool _paused;
+    private int _pauseHold;
+    private int _pauseTick;
+
+    public GameSession(
+        IGameSessionHost host,
+        RetailCatalog catalog,
+        RasterImage? systemFontAtlas,
+        IAudioHost audio,
+        IScreenOverlay subtitleOverlay,
+        SceneStageState stage,
+        FieldMapState field,
+        IUIOverlay? fieldMenuOverlay = null,
+        IUIOverlay? battleOverlay = null,
+        IUIOverlay? pokerOverlay = null,
+        IUIOverlay? xenocardOverlay = null,
+        IUIOverlay? arenaOverlay = null,
+        IUIOverlay? slotsOverlay = null)
+    {
+        _host = host;
+        _catalog = catalog;
+        _systemFontAtlas = systemFontAtlas;
+        _audio = audio;
+        _subtitleOverlay = subtitleOverlay;
+        _stage = stage;
+        _field = field;
+
+        Battle = new BattleSession(battleOverlay);
+        Battle.Finished += OnBattleFinished;
+
+        Poker = new PokerSession(pokerOverlay);
+        Poker.Closed += () => SetFieldOverlay(false);
+
+        Xenocard = new XenocardSession(xenocardOverlay);
+        Xenocard.Closed += () => SetFieldOverlay(false);
+
+        Arena = new AgwsArenaSession(arenaOverlay);
+        Arena.Closed += () => SetFieldOverlay(false);
+
+        Slots = new SlotsSession(slotsOverlay);
+        Slots.Closed += () => SetFieldOverlay(false);
+
+        FieldMenu = new FieldMenuSession(fieldMenuOverlay);
+        FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
+        FieldMenu.Closed += () => SetFieldOverlay(false);
+        FieldMenu.SaveRequested += SaveGame;
+        FieldMenu.LoadRequested += LoadGame;
+        FieldMenu.SettingsRequested += _host.OpenSettings;
+        FieldMenu.ReturnToTitleRequested += () => Play(GameStage.Title);
+        FieldMenu.EvsReturnRequested += placeId => ShowField(placeId, 1);
+        FieldMenu.MinigameRequested += kind =>
+        {
+            SetFieldOverlay(true);
+            switch (kind)
+            {
+                case "poker": Poker.Open(_field.State); break;
+                case "xenocard": Xenocard.Open(_field.State); break;
+                case "arena": Arena.Open(_field.State); break;
+                case "slots": Slots.Open(_field.State); break;
+            }
+        };
+    }
+
+    public GameStage Stage { get; private set; }
+    public TitleAttractState Attract { get; } = new();
+    public FieldMenuSession FieldMenu { get; }
+    public BattleSession Battle { get; }
+    public PokerSession Poker { get; }
+    public XenocardSession Xenocard { get; }
+    public AgwsArenaSession Arena { get; }
+    public SlotsSession Slots { get; }
+
+    public bool Paused => _paused;
+    public bool FieldMenuOpen => FieldMenu.MenuOpen;
+    public string Current => Stage.ToString();
+    public int Selected => Attract.Selected;
+    public int Fade => Attract.Fade;
+    public string LastSound { get; private set; } = "";
+    public SceneScript? Script => _script;
+    public string Subtitle => _subtitleText;
+    public bool HasMovie => _movie != null;
+    public double MovieClock => _movieClock;
+    public bool Voicing => _audio.IsPlaying("voice");
+    public string SavePath => SaveSlotPath(1);
+
+    public string SaveSlotPath(int slot) => Path.Combine(_host.SaveRoot, slot <= 1 ? "save.json" : $"save_{slot}.json");
+
+    public bool SaveGame(int slot = 1)
+    {
+        if (_field.Place is not { } place) return false;
+        _field.State.SaveTo(SaveSlotPath(slot), place.Id, 1);
+        return true;
+    }
+
+    public bool LoadGame(int slot = 1)
+    {
+        string path = SaveSlotPath(slot);
+        if (!File.Exists(path)) return false;
+        if (_field.State.LoadFrom(path) is not { } saved || _catalog.Place(saved.Place) == null) return false;
+        ShowField(saved.Place, saved.Entrance);
+        return true;
+    }
+
+    public void ReturnToTitle() => Play(GameStage.Title);
+
+    public void Start() => Play(GameStage.Publisher);
+
+    public void OnLogoFinished()
+    {
+        if (Stage is GameStage.Publisher or GameStage.Developer)
+            Play(Next(Stage));
+    }
+
+    public void Process(double delta)
+    {
+        if (_movie is not { } movie || _paused) return;
+        _movieClock += delta;
+        int wanted = (int)(_movieClock * movie.FrameRate);
+        while (_movieShown <= wanted)
+        {
+            if (movie.TryReadPicture(out var picture) && picture is { } frame)
+            {
+                _movieShown++;
+                _host.ShowMovieFrame(frame);
+                continue;
+            }
+            _movieOver = true;
+            break;
+        }
+        if (_movieOver && (!_audio.IsPlaying("movie") || _movieClock >= _movieLength))
+        {
+            if (Stage == GameStage.Scene) MovieDone();
+            else Play(Next(Stage));
+        }
+    }
+
+    public void StepPhysics()
+    {
+        if (_paused && _pauseHold > 0 && ++_pauseTick % 2 == 0) _pauseHold--;
+        if (Stage == GameStage.Scene && _script != null && _movie == null)
+        {
+            if (_paused) return;
+            _scriptFrame = !_scriptFrame;
+            if (_scriptFrame) return;
+            _script.Advance();
+            _stage.Advance(_script.Tick);
+            Follow();
+            return;
+        }
+        if (Stage == GameStage.Field && !Battle.Active && _field.PendingBattle is { } encounter)
+        {
+            _field.ClearPendingBattle();
+            SetFieldOverlay(true);
+            Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
+            return;
+        }
+        if (Stage == GameStage.Field && !Battle.Active && !FieldMenu.ShopOpen && _field.PendingShop >= 0)
+        {
+            int shopId = _field.PendingShop;
+            _field.ClearPendingShop();
+            OpenShop(shopId);
+            return;
+        }
+        if (Stage == GameStage.Field && _field.Jump is { } jump)
+        {
+            if (jump.Event)
+            {
+                if (!RunEvent(jump.Place)) Play(GameStage.NewGame);
+            }
+            else if (_catalog.Place(jump.Place) != null)
+            {
+                _host.ShowFieldPlace(jump.Place, jump.Entrance);
+            }
+            else if (jump.Place > 0xffff && _catalog.Place(jump.Place & 0xffff) != null)
+            {
+                _host.ShowFieldPlace(jump.Place & 0xffff, jump.Entrance);
+            }
+            return;
+        }
+        if (Stage != GameStage.Title || _host.SettingsOpen) return;
+        switch (Attract.StepFrame())
+        {
+            case TitleAttractState.StepResult.AttractTimeout:
+                Play(GameStage.Publisher);
+                return;
+            case TitleAttractState.StepResult.ConfirmSettings:
+                Sound(_catalog.SoundConfirmWav, "confirm");
+                _host.OpenSettings();
+                return;
+            case TitleAttractState.StepResult.ConfirmNewGame:
+                Sound(_catalog.SoundConfirmWav, "confirm");
+                Play(GameStage.Prologue);
+                return;
+            case TitleAttractState.StepResult.ConfirmContinue:
+                Sound(_catalog.SoundConfirmWav, "confirm");
+                Play(GameStage.Continue);
+                return;
+            case TitleAttractState.StepResult.Moved:
+                Sound(_catalog.SoundMoveWav, "move");
+                break;
+        }
+        _host.RedrawTitle();
+    }
+
+    public bool HandleAction(GameAction action)
+    {
+        if (action == GameAction.None) return false;
+        switch (Stage)
+        {
+            case GameStage.Publisher:
+            case GameStage.Developer:
+                if (action == GameAction.Start)
+                {
+                    Sound(_catalog.SoundConfirmWav, "confirm");
+                    Play(GameStage.Title);
+                    return true;
+                }
+                return false;
+
+            case GameStage.Title:
+                if (_host.SettingsOpen) return false;
+                if (action is GameAction.Start or GameAction.Circle) { Attract.QueueConfirm(); return true; }
+                if (action == GameAction.Up) { Attract.QueueMove(-1); return true; }
+                if (action == GameAction.Down) { Attract.QueueMove(1); return true; }
+                return false;
+
+            case GameStage.Scene when _movie == null:
+                if (action == GameAction.Start)
+                {
+                    if (_paused && _pauseHold > 0) return true;
+                    Sound(_catalog.SoundPauseWav, "pause");
+                    _paused = !_paused;
+                    _pauseHold = _paused ? PauseHold : 0;
+                    _audio.SetPaused("voice", _paused);
+                    _host.SetPauseVisible(_paused);
+                    return true;
+                }
+                if (_paused && _pauseHold == 0 && action == GameAction.Triangle)
+                {
+                    SkipCutscene();
+                    return true;
+                }
+                return false;
+
+            case GameStage.Prologue:
+            case GameStage.Opening:
+            case GameStage.Scene:
+                if (action == GameAction.Start)
+                {
+                    if (_paused && _pauseHold > 0) return true;
+                    Sound(_catalog.SoundPauseWav, "pause");
+                    _paused = !_paused;
+                    _pauseHold = _paused ? PauseHold : 0;
+                    _audio.SetPaused("movie", _paused);
+                    _host.SetPauseVisible(_paused);
+                    return true;
+                }
+                if (_paused && _pauseHold == 0 && action == GameAction.Triangle)
+                {
+                    if (Stage == GameStage.Scene) MovieDone();
+                    else Play(Next(Stage));
+                    return true;
+                }
+                return false;
+
+            case GameStage.Field:
+                if (_host.SettingsOpen) return false;
+                if (Battle.Active)
+                {
+                    if (action == GameAction.Circle) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
+                    if (action == GameAction.Triangle) { Battle.ExecuteAction(BattleActionKind.Tech); return true; }
+                    if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Ether); return true; }
+                    if (action == GameAction.Cross) { Battle.ExecuteAction(BattleActionKind.Guard); return true; }
+                    if (action is GameAction.R1 or GameAction.L1) { Battle.CycleTarget(); return true; }
+                    return false;
+                }
+                if (Poker.Active) { if (action == GameAction.Cross) { Poker.Close(); return true; } return false; }
+                if (Xenocard.Active) { if (action == GameAction.Cross) { Xenocard.Close(); return true; } return false; }
+                if (Arena.Active) { if (action == GameAction.Cross) { Arena.Close(); return true; } return false; }
+                if (Slots.Active) { if (action == GameAction.Cross) { Slots.Close(); return true; } return false; }
+                if (FieldMenu.ShopOpen)
+                {
+                    if (action is GameAction.Cross or GameAction.Start) { FieldMenu.CloseShop(); return true; }
+                    return false;
+                }
+                if (action is GameAction.Start or GameAction.Triangle)
+                {
+                    if (!FieldMenu.MenuOpen && (_field.Window is { Waiting: true } || _field.Menu is { Items.Count: > 0, Ended: false }))
+                        return false;
+                    Sound(_catalog.SoundPauseWav, "pause");
+                    SetFieldMenuOpen(!FieldMenu.MenuOpen);
+                    return true;
+                }
+                if (action == GameAction.Cross && FieldMenu.MenuOpen)
+                {
+                    SetFieldMenuOpen(false);
+                    return true;
+                }
+                return false;
+
+            case GameStage.NewGame:
+            case GameStage.Continue:
+                if (action is GameAction.Start or GameAction.Circle or GameAction.Cross)
+                {
+                    Play(GameStage.Title);
+                    return true;
+                }
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    public void Play(GameStage stage)
+    {
+        Stage = stage;
+        StopMovie();
+        _host.StopLogo();
+        if (stage != GameStage.Scene)
+        {
+            _script = null;
+            _audio.Stop("voice");
+            ShowSubtitle("", 0, 0, MessageLayout.DefaultLines);
+        }
+        _paused = false;
+        _pauseHold = 0;
+        _host.SetPauseVisible(false);
+        FieldMenu.CloseAll();
+        Battle.Cancel();
+        _host.ApplyStageView(stage);
+        switch (stage)
+        {
+            case GameStage.Publisher:
+            case GameStage.Developer:
+                _host.PlayLogo((int)stage);
+                break;
+            case GameStage.Title:
+                Attract.Start();
+                _host.RedrawTitle();
+                break;
+            case GameStage.Prologue:
+            case GameStage.Opening:
+                if (stage == GameStage.Prologue) _field.State.Reset();
+                StartMovie(_catalog.OpenOpeningMovie(stage - GameStage.Prologue));
+                break;
+            case GameStage.Scene:
+                Run(0);
+                break;
+            case GameStage.NewGame:
+                _host.SetNoticeText("The story continues in a later version.");
+                break;
+            case GameStage.Continue:
+                if (LoadMostRecentSave()) break;
+                _host.SetNoticeText("No saved game found.");
+                break;
+        }
+    }
+
+    public void Dispose()
+    {
+        StopMovie();
+        _audio.Stop("voice");
+        _host.StopLogo();
+    }
+
+    private void StartMovie(IMovie movie)
+    {
+        StopMovie();
+        _movie = movie;
+        _movieClock = 0;
+        _movieLength = movie.Sound.Seconds;
+        _movieShown = 0;
+        _movieOver = false;
+        _audio.PlayPcm("movie", movie.Sound.Pcm, movie.Sound.SampleRate, movie.Sound.Channels == 2);
+        _audio.SetPaused("movie", false);
+    }
+
+    private void StopMovie()
+    {
+        _audio.Stop("movie");
+        _audio.SetPaused("movie", false);
+        _movie?.Dispose();
+        _movie = null;
+        _host.ClearMoviePicture();
+        _movieClock = 0;
+        _movieLength = 0;
+        _movieShown = 0;
+        _movieOver = false;
+    }
+
+    private void ShowSubtitle(string message, float windowX, float windowY, int maxLines)
+    {
+        message ??= "";
+        if (message == _lastRawSubtitle && windowX == _lastSubtitleX && windowY == _lastSubtitleY && maxLines == _lastSubtitleLines)
+            return;
+        _lastRawSubtitle = message;
+        _lastSubtitleX = windowX;
+        _lastSubtitleY = windowY;
+        _lastSubtitleLines = maxLines;
+        if (message.Length == 0)
+        {
+            _subtitleText = "";
+            _subtitleOverlay.ClearBitmapGlyphs();
+            return;
+        }
+        var lines = MessageLayout.Layout(message, _catalog.SystemFont, MessageLayout.DefaultWidth, maxLines > 0 ? maxLines : MessageLayout.DefaultLines);
+        _subtitleText = string.Join("\n", lines.Select(l => l.Text));
+        MessageLayout.Present(_subtitleOverlay, "system_font", _systemFontAtlas, _catalog.SystemFont, lines, windowX, windowY);
+    }
+
+    private bool LoadMostRecentSave()
+    {
+        int bestSlot = 0;
+        DateTime bestTime = DateTime.MinValue;
+        for (int slot = 1; slot <= 3; slot++)
+        {
+            string path = SaveSlotPath(slot);
+            if (!File.Exists(path)) continue;
+            var written = File.GetLastWriteTimeUtc(path);
+            if (written >= bestTime) { bestTime = written; bestSlot = slot; }
+        }
+        return bestSlot > 0 && LoadGame(bestSlot);
+    }
+
+    private static GameStage Next(GameStage stage) => stage switch
+    {
+        GameStage.Publisher => GameStage.Developer,
+        GameStage.Developer => GameStage.Title,
+        GameStage.Prologue => GameStage.Opening,
+        GameStage.Opening => GameStage.Scene,
+        _ => GameStage.NewGame,
+    };
+
+    private void Run(int index)
+    {
+        _scriptIndex = index;
+        var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
+        _field.State.Bind(natives);
+        natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) =>
+        {
+            if (_catalog.Place(call.Ints[0]) is null) return;
+            if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
+        };
+        _host.ShowSceneStage(_catalog.PlaceOfStage(_catalog.OpeningSceneNames[index]));
+        _stage.Bind(natives);
+        using (var document = JsonDocument.Parse(_catalog.OpeningScenes[index]))
+            _script = new SceneScript(document.RootElement, natives);
+        _streamStarts = 0;
+        _scriptFrame = false;
+        _script.Start();
+        _stage.Advance(_script.Tick);
+        Follow();
+    }
+
+    private void Follow()
+    {
+        var script = _script!;
+        if (script.StreamStarts != _streamStarts && script.Stream is { } stream)
+        {
+            _streamStarts = script.StreamStarts;
+            float linear = Math.Clamp(stream.Volume / 127f, 0.0001f, 1f);
+            float volumeDb = 20f * MathF.Log10(linear);
+            if (!_catalog.PlayVoice(_audio, "voice", stream.Id, stream.Rate, volumeDb) && _scriptIndex >= 0)
+                throw new InvalidOperationException($"Voice stream {stream.Id} is not installed.");
+        }
+        ShowSubtitle(script.Message, script.WindowX, script.WindowY, script.WindowLines);
+        if (script.Movie is { } movie && _movie == null)
+        {
+            if (_catalog.OpenSceneMovie(movie.Name) is { } opened) StartMovie(opened);
+            else if (_scriptIndex >= 0) throw new InvalidOperationException($"Movie {movie.Name} is not installed.");
+            else { _script!.Finished(); Follow(); return; }
+        }
+        if (!script.Ended) return;
+        if (script.Exit == new SceneExit(true, 1010, 0) && _scriptIndex == 0) Run(1);
+        else if (script.Exit is { Event: true } nextEvent && RunEvent(nextEvent.Scene)) return;
+        else if (script.Exit is { Event: false } place && _catalog.Place(place.Scene) != null) ShowField(place.Scene, place.Entrance);
+        else if (script.Exit is { Event: false } masked && masked.Scene > 0xffff && _catalog.Place(masked.Scene & 0xffff) != null) ShowField(masked.Scene & 0xffff, masked.Entrance);
+        else if (_currentEventId >= 3580)
+        {
+            SaveGame(3);
+            Play(GameStage.NewGame);
+            _host.SetNoticeText("Xenosaga Episode I: Der Wille zur Macht — FIN\nClear Data saved to Slot 3. Press Start or Circle to return to Title.");
+        }
+        else Play(GameStage.NewGame);
+    }
+
+    private bool RunEvent(int eventId)
+    {
+        var place = _catalog.Place(eventId | 0x10000000);
+        if (place == null || place.Stage.Length == 0 || !_catalog.HasAsset($"script/{place.Stage}")) return false;
+        _currentEventId = eventId;
+        Stage = GameStage.Scene;
+        _scriptIndex = -1;
+        _host.ApplyStageView(GameStage.Scene);
+        var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
+        _field.State.Bind(natives);
+        natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) =>
+        {
+            if (_catalog.Place(call.Ints[0]) is null) return;
+            if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
+        };
+        _host.ShowSceneStage(place);
+        _stage.Bind(natives);
+        using (var document = JsonDocument.Parse(_catalog.StageScript(place.Stage)))
+            _script = new SceneScript(document.RootElement, natives);
+        _streamStarts = 0;
+        _scriptFrame = false;
+        _script.Start();
+        _stage.Advance(_script.Tick);
+        Follow();
+        return true;
+    }
+
+    private void ShowField(int place, int entrance)
+    {
+        _script = null;
+        _audio.Stop("voice");
+        ShowSubtitle("", 0, 0, MessageLayout.DefaultLines);
+        _paused = false;
+        _pauseHold = 0;
+        _host.SetPauseVisible(false);
+        Stage = GameStage.Field;
+        _field.OverlayOpen = false;
+        _host.ShowFieldPlace(place, entrance);
+        _host.ApplyStageView(GameStage.Field);
+    }
+
+    private void SkipCutscene()
+    {
+        if (_script == null) return;
+        _paused = false;
+        _pauseHold = 0;
+        _host.SetPauseVisible(false);
+        _audio.SetPaused("voice", false);
+        _audio.Stop("voice");
+        for (int ticks = 0; ticks < 15000 && !_script.Ended; ticks++)
+        {
+            if (_script.Movie != null) _script.Finished();
+            _script.Advance();
+        }
+        if (_script.Ended) Follow();
+    }
+
+    private void MovieDone()
+    {
+        StopMovie();
+        _paused = false;
+        _pauseHold = 0;
+        _host.SetPauseVisible(false);
+        FieldMenu.CloseAll();
+        Battle.Cancel();
+        _script!.Finished();
+        Follow();
+    }
+
+    private void SetFieldOverlay(bool open)
+    {
+        _field.OverlayOpen = open;
+        _host.SetFieldControl(!open && _field.HasControl);
+    }
+
+    private void SetFieldMenuOpen(bool open)
+    {
+        if (open)
+        {
+            SetFieldOverlay(true);
+            FieldMenu.OpenMenu(_field.State, _field.Place?.Id ?? 0, _field.Place?.Map ?? "", id => _catalog.Place(id) != null);
+        }
+        else
+        {
+            FieldMenu.CloseMenu();
+        }
+    }
+
+    private void OpenShop(int shopId)
+    {
+        SetFieldOverlay(true);
+        FieldMenu.OpenShop(_field.State, shopId);
+    }
+
+    private void OnBattleFinished(BattleOutcome outcome, BattleTrigger encounter, int placeId)
+    {
+        SetFieldOverlay(false);
+        if (outcome == BattleOutcome.Defeat)
+        {
+            Play(GameStage.Title);
+            return;
+        }
+        if (outcome == BattleOutcome.Victory)
+        {
+            if ((encounter.Mode & 8) != 0)
+            {
+                int nextEvent = BattleRules.PostBattleEvent(placeId);
+                if (nextEvent > 0 && RunEvent(nextEvent)) return;
+                if (_field.State.EvsReturn is { } ret && _catalog.Place(ret.Place) != null)
+                {
+                    ShowField(ret.Place, 1);
+                    return;
+                }
+            }
+            else
+            {
+                encounter.Source.Gone = true;
+            }
+        }
+    }
+
+    private void Sound(byte[] wav, string name)
+    {
+        if (wav.Length > 0) _audio.PlayWav("sfx", wav);
+        LastSound = name;
+    }
+}

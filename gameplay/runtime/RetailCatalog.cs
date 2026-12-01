@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using Wol.Engine.Audio;
+using Wol.Engine.Install.PS2;
+using Wol.Engine.Media;
+using Wol.Games.Saga.Installation;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// Godot-free verified installation catalog: loads and SHA-256 verifies installed retail assets, places, models,
+/// effects, opening scenes, movies, voice streams, and on-demand verified disc reads.
+/// </summary>
+public sealed class RetailCatalog : IDisposable
+{
+    public string Failure { get; private set; } = "Xenosaga Episode I has not been installed from your disc yet.";
+    public bool Installed => Failure.Length == 0;
+
+    public RetailFontMetrics SystemFont { get; private set; } = null!;
+    public byte[] SoundConfirmWav { get; private set; } = Array.Empty<byte>();
+    public byte[] SoundMoveWav { get; private set; } = Array.Empty<byte>();
+    public byte[] SoundPauseWav { get; private set; } = Array.Empty<byte>();
+    public string[] OpeningScenes { get; private set; } = Array.Empty<string>();
+    public string[] OpeningSceneNames { get; private set; } = Array.Empty<string>();
+    public Dictionary<int, FieldPlace> Places { get; private set; } = new();
+    public Dictionary<int, string> Models { get; private set; } = new();
+    public Dictionary<int, string> EffectNames { get; private set; } = new();
+
+    private string _content = "";
+    private string _discPath = "";
+    private bool _discFailed;
+    private IPS2Disc? _disc;
+    private RetailArchive[]? _discArchives;
+    private string[] _openingMoviePaths = Array.Empty<string>();
+    private string[] _sceneMoviePaths = Array.Empty<string>();
+    private JsonObject _assets = new();
+    private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, EffectDefinition> _effects = new(StringComparer.Ordinal);
+
+    public bool Load(string root, string cliDiscPath = "")
+    {
+        _verified.Clear();
+        _effects.Clear();
+        DisposeDisc();
+        try
+        {
+            string manifestPath = Path.Combine(root, RetailInstallation.ManifestName);
+            if (!File.Exists(manifestPath)) throw new FileNotFoundException("Xenosaga Episode I has not been installed from your disc yet.");
+            var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+            if ((int?)manifest["schema"] != RetailInstallation.Schema)
+                throw new InvalidDataException("The installed content is from another version of this game. Install from your disc again.");
+            _content = Path.Combine(root, (string)manifest["content_dir"]!);
+            _assets = manifest["assets"]!.AsObject();
+            _discPath = cliDiscPath.Length > 0 ? cliDiscPath : (string?)manifest["disc_path"] ?? Path.Combine(root, "disc.iso");
+
+            SystemFont = RetailFontMetrics.Read(JsonNode.Parse(File.ReadAllText(Asset("system_font_metrics")))!.AsObject());
+            SoundConfirmWav = File.ReadAllBytes(Asset("sound_confirm"));
+            SoundMoveWav = File.ReadAllBytes(Asset("sound_move"));
+            SoundPauseWav = File.ReadAllBytes(Asset("sound_pause"));
+            _openingMoviePaths = new[] { Asset("movie_prologue"), Asset("movie_opening") };
+
+            var scenes = new string[RetailInstallation.OpeningScenes.Length];
+            var names = new string[RetailInstallation.OpeningScenes.Length];
+            for (int i = 0; i < scenes.Length; i++)
+            {
+                scenes[i] = File.ReadAllText(Asset(RetailInstallation.OpeningScenes[i].Asset));
+                names[i] = Path.GetFileNameWithoutExtension(RetailInstallation.OpeningScenes[i].Member);
+            }
+            OpeningScenes = scenes;
+            OpeningSceneNames = names;
+
+            var sceneMovies = new string[RetailInstallation.SceneMovies.Length];
+            for (int i = 0; i < sceneMovies.Length; i++) sceneMovies[i] = Asset(RetailInstallation.SceneMovies[i].Asset);
+            _sceneMoviePaths = sceneMovies;
+
+            var places = JsonNode.Parse(File.ReadAllText(Asset("places")))!.AsObject();
+            var loaded = new Dictionary<int, FieldPlace>();
+            foreach (var (id, place) in places["places"]!.AsObject())
+            {
+                var entry = place!.AsObject();
+                int number = int.Parse(id, CultureInfo.InvariantCulture);
+                var actors = new List<string>();
+                if (entry["actors"] is JsonNode listed)
+                    foreach (var actor in listed.AsArray()) actors.Add(actor!.GetValue<string>());
+                var faces = new Dictionary<string, string>();
+                if (entry["faces"] is JsonNode held)
+                    foreach (var (character, face) in held.AsObject()) faces[character] = face!.GetValue<string>();
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces);
+            }
+            Places = loaded;
+
+            var models = JsonNode.Parse(File.ReadAllText(Asset("models")))!.AsObject();
+            var registry = new Dictionary<int, string>();
+            foreach (var (id, model) in models["models"]!.AsObject())
+                registry[int.Parse(id, CultureInfo.InvariantCulture)] = model!.GetValue<string>();
+            Models = registry;
+
+            var effects = JsonNode.Parse(File.ReadAllText(Asset("effect_names")))!.AsObject();
+            var named = new Dictionary<int, string>();
+            foreach (var (id, name) in effects["effects"]!.AsObject())
+                named[int.Parse(id, CultureInfo.InvariantCulture)] = name!.GetValue<string>();
+            EffectNames = named;
+
+            Failure = "";
+            return true;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or NullReferenceException or InvalidOperationException or FormatException or System.Text.Json.JsonException)
+        {
+            Failure = error.Message;
+            return false;
+        }
+    }
+
+    /// <summary>Resolves an installed asset, rejecting it unless its SHA-256 digest matches the manifest.</summary>
+    public string Asset(string name)
+    {
+        var entry = _assets[name] ?? throw new InvalidDataException($"The installation is missing {name}. Install from your disc again.");
+        string path = Path.Combine(_content, (string)entry["file"]!);
+        if (_verified.Contains(name)) return path;
+        if (!File.Exists(path) || Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))) != (string)entry["sha256"]!)
+            throw new InvalidDataException($"The installed {name} is missing or damaged. Install from your disc again.");
+        _verified.Add(name);
+        return path;
+    }
+
+    public string? InstalledPath(string name) => _assets.ContainsKey(name) ? Asset(name) : null;
+    public bool HasAsset(string name) => _assets.ContainsKey(name);
+
+    public EffectDefinition? Effect(int number)
+    {
+        if (!EffectNames.TryGetValue(number, out var name)) return null;
+        if (_effects.TryGetValue(name, out var effect)) return effect;
+        if (!HasAsset($"effect/{name}")) return null;
+        var document = JsonNode.Parse(File.ReadAllText(Asset($"effect/{name}")))!.AsObject();
+        effect = EffectDefinition.Read(document);
+        _effects[name] = effect;
+        return effect;
+    }
+
+    public string? Model(int id) => Models.TryGetValue(id, out var model) ? model : null;
+    public FieldPlace? Place(int id) => Places.TryGetValue(id, out var place) ? place : null;
+
+    public FieldPlace? PlaceOfStage(string stage)
+    {
+        foreach (var place in Places.Values) if (place.Stage == stage) return place;
+        return null;
+    }
+
+    public IMovie OpenOpeningMovie(int index) => PS2Movie.Open(_openingMoviePaths[index]);
+
+    public IMovie? OpenSceneMovie(string name)
+    {
+        for (int i = 0; i < _sceneMoviePaths.Length; i++)
+            if (RetailInstallation.SceneMovies[i].Name == name) return PS2Movie.Open(_sceneMoviePaths[i]);
+        string member = $"movie/mpeg2/{name}.pss";
+        if (ReadFromDisc(member) is { } bytes)
+            return new PS2Movie(new MemoryStream(bytes, writable: false));
+        return null;
+    }
+
+    /// <summary>Plays an installed or disc-decoded voice stream through <see cref="IAudioHost"/>.</summary>
+    public bool PlayVoice(IAudioHost audio, string channelId, int id, int rate = 48000, float volumeDb = 0f)
+    {
+        for (int i = 0; i < RetailInstallation.VoiceStreams.Length; i++)
+        {
+            if (RetailInstallation.VoiceStreams[i].Id == id)
+            {
+                audio.PlayOgg(channelId, Asset(RetailInstallation.VoiceStreams[i].Asset), volumeDb);
+                return true;
+            }
+        }
+        var decoded = DecodeDiscVoice(id, rate);
+        if (decoded == null) return false;
+        audio.PlayPcm(channelId, decoded.Pcm, decoded.SampleRate, decoded.Channels == 2, volumeDb);
+        return true;
+    }
+
+    public IPS2MovieAudio? DecodeDiscVoice(int id, int rate = 48000)
+    {
+        if (id < 1000000) return null;
+        string member = $"sound/vda/s{id - 1000000:D6}.vds";
+        if (ReadFromDisc(member) is not { } bytes) return null;
+        int sampleRate = rate > 0 ? rate : 48000;
+        return PS2MovieAudio.Interleaved(bytes, sampleRate, 2, RetailInstallation.VoiceInterleave);
+    }
+
+    public RetailAsset Map(string name)
+    {
+        using var file = File.OpenRead(Asset($"map/{name}"));
+        return RetailAsset.Read(file);
+    }
+
+    public RetailAsset Actor(string name)
+    {
+        using var file = File.OpenRead(Asset($"actor/{name}"));
+        return RetailAsset.Read(file);
+    }
+
+    public byte[]? Skeleton(string name) => InstalledPath($"actor/{name}/skeleton") is { } path ? File.ReadAllBytes(path) : null;
+    public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;
+    public string StageScript(string name) => File.ReadAllText(Asset($"script/{name}"));
+    public string Walkmesh(string name) => File.ReadAllText(Asset($"map/{name}.walk"));
+    public string Locators(string name) => File.ReadAllText(Asset($"map/{name}.locators"));
+    public string Cameras(string name) => File.ReadAllText(Asset($"map/{name}.cameras"));
+    public string Groups(string name) => File.ReadAllText(Asset($"map/{name}.groups"));
+
+    public void Dispose()
+    {
+        DisposeDisc();
+        _openingMoviePaths = Array.Empty<string>();
+        _sceneMoviePaths = Array.Empty<string>();
+    }
+
+    private byte[]? ReadFromDisc(string member)
+    {
+        var archives = EnsureDiscArchives();
+        if (archives == null) return null;
+        foreach (var archive in archives)
+            if (archive.Contains(member)) return archive.Read(member);
+        return null;
+    }
+
+    private RetailArchive[]? EnsureDiscArchives()
+    {
+        if (_discArchives != null) return _discArchives;
+        if (_discFailed || string.IsNullOrEmpty(_discPath) || !File.Exists(_discPath)) return null;
+        try
+        {
+            _disc = RetailDisc.Open(_discPath);
+            _discArchives = new[] { new RetailArchive(_disc, 1), new RetailArchive(_disc, 2), new RetailArchive(_disc, 0) };
+            return _discArchives;
+        }
+        catch
+        {
+            _discFailed = true;
+            DisposeDisc();
+            return null;
+        }
+    }
+
+    private void DisposeDisc()
+    {
+        _discArchives = null;
+        _disc?.Dispose();
+        _disc = null;
+        _discFailed = false;
+    }
+}

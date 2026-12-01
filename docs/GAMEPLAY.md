@@ -1,0 +1,59 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# Gameplay Systems Reference
+
+This document summarizes the live gameplay systems implemented in `gameplay/runtime/` and presented through `runtime/FieldMap.cs`, `runtime/SceneStage.cs`, and `scenes/title/TitleSequence.cs`.
+
+---
+
+## 1. Cutscene Staging (`SceneStage`)
+
+- **Coverage**: All 181 retail cutscenes (`SCE*`), verified with 0 unbound natives.
+- **Models & Skeletal Rigs**: Converted to `PortableModel` via `RetailModel.ToPortableModel` (preserving PS2 GS overbright `0..255/128` float vertex colours in `PortableSurface.FloatColours`) and loaded through `IPortableFieldPresentation.LoadField` / `LoadModels`. Character and face skeletons run in Godot-free `RetailRigState` and push per-frame `PortableBonePose` spans via `BindActorRig` / `SetActorRigPose`.
+- **Gaze & Face Tracking**: `Gaze` drives head yaw/pitch clamping (`±85°` side, `70%` reach) and eye convergence toward camera, world point, character, or unit targets in `System.Numerics` coordinates.
+- **Particle Effects**: `EffectDefinition` and `EffectSimulation` step retail scheduler slots, keyframed tracks, gravity, and worn picture sequences, submitting world-space `PortableBillboard` lists to `IPortableFieldPresentation.SetEffectBillboards`.
+- **Screen Effects & Subtitles**: `DefocusState` drives the retail 16-slot look-canvas defocus/wash; screen fades use `IScreenOverlay.SetFade`; proportional bitmap subtitles use `MessageLayout.Present(IScreenOverlay, ...)`.
+- **Pause & Skip**: `Start` pauses realtime cutscenes and voice streams (`IAudioHost.SetPaused`); `Triangle` while paused fast-forwards the script so all story flags and party updates apply cleanly before transitioning.
+
+---
+
+## 2. Field Exploration (`FieldMap`)
+
+- **Coverage**: All 387 field places (`FieldContracts` verifies all 387 stage scripts placing 2,805 actors with 0 unpresented natives).
+- **Walkmesh & Movement**: Multi-layer `PortableWalkLayer` walkmeshes loaded through `IPortableFieldPresentation.LoadField` and `AttachPlayer`.
+- **Cameras & Splines**: Map camera presets, camera limit bounds, and 64-point scripted camera/actor splines.
+- **Interactions**:
+  - `Chr.talkto` / `Chr.touchto` NPC and trigger handlers.
+  - `FieldWindow` (multi-page dialogue with speaker labels and wait-key markers) and `FieldMenu` (cursor choice boxes) rendered through `IPortableFieldPresentation.SetDialogueBox`.
+  - Breakable crates (`parts == 2`) and traps (`parts == 3`) broken by vaporizer shots or cranes, firing retail object-broken events.
+  - Elevators, floor-group transitions, and door jumps (`FieldJump`) to other field places or event cutscenes.
+- **Field Enemies & Radar**: Field enemies chase the player when in range and trigger `PendingBattle` encounters on contact. The live minimap radar renders enemy, NPC, breakable, and player blips through `IScreenOverlay.SetCircles`.
+
+---
+
+## 3. Combat & RPG Progression (`BattleRules`, `BattleSession`, `GameState`)
+
+- **Encounters**: Covers both field enemy encounters and all 16 forced story boss battles (`9001..9026`), driven by Godot-free `BattleSession` over `IUIOverlay`.
+- **Turn-Based Mechanics**:
+  - **Event Slot**: Cycles retail bonuses (`Critical`, `Boost`, `Skill`, `PointsX2`).
+  - **Boost**: Spend boost gauge to insert extra immediate turns.
+  - **Tech Attacks, Ether Spells & Items**: Physical attacks, Techs, Ether spells (`Medica`, `Spell Ray`, etc.), battle items, and multi-enemy targeting.
+  - **AGWS Boarding**: Board/exit AGWS frames during combat with distinct HP/damage scaling.
+  - **Status Effects**: Applied and ticked per turn.
+- **Party & Persistence (`GameState`)**:
+  - Persistent party HP/EP, EXP & Level-Up growth, spendable `T.Pts` / `E.Pts` / `S.Pts`, equipment upgrades, and gold.
+  - Interactive shops (`PendingShop`) and U.M.N. EVS return.
+  - **Save / Load**: 3 save slots (Slots 1–3) persisted under `user://xenosaga/saves/`, automatically resumed by **Continue** on the title screen, plus ending Clear Data save.
+
+---
+
+## 4. Minigames
+
+All 4 UI-driven minigames run in Godot-free `Saga.Gameplay` sessions over `IUIOverlay`, plus the live field Driller crane:
+
+| Minigame | Portable Modules | Highlights |
+| --- | --- | --- |
+| **Durandal Casino Poker** | `PokerRules.cs`, `PokerSession.cs` | 52-card deck + Wild Joker, all 10 hand ranks, Hold/Draw, High/Low Double-Up, gold wager/payout. |
+| **Xenocard** | `XenocardRules.cs`, `XenocardSession.cs` | 3-lane Battle/Event/Situation card duel against CPU opponent with victory rewards. |
+| **AGWS Battling Arena** | `AgwsArenaRules.cs`, `AgwsArenaSession.cs` | 3-tier mech combat ladder with progressive rewards. |
+| **Casino Slots** | `SlotsRules.cs`, `SlotsSession.cs` | 3-reel payout table and spin state machine. |
+| **Woglinde Driller Game** | `FieldMap.cs` (`Place 140` / `160`) | Live crane controller (`DrillActor`) smashing breakable crates with move counter. |

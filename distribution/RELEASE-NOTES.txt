@@ -1,0 +1,34 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+Preview of Project Uzuki, an independent, unofficial Xenosaga Episode I runtime.
+The launch splash and window/application icons use the shared WoL engine artwork.
+Not affiliated with or endorsed by Bandai Namco Entertainment or Monolith Soft.
+Original game content and branding belong to their respective rights holders.
+
+Downloads: Linux x86_64, Windows x86_64, universal macOS (Intel/Apple Silicon),
+an Android arm64 package and an iOS arm64 archive.
+Each ZIP includes the compiled game, vendored engine, self-contained Godot/.NET
+runtime and third-party notices. Extract the whole ZIP and keep its files together.
+The adjacent .zip.sha256 files provide download checksums.
+
+The iOS archive carries the Xcode project that builds the application; with an
+Apple team and a signing identity the build signs the application package
+instead. An Android package signed with the build's own throwaway key is a build
+check rather than the distributable package: the owner's keystore signs the
+release build.
+
+You must supply your own US Xenosaga Episode I dual-layer DVD image (SLUS-20469)
+as an ISO. Installation verifies its files locally. No retail game assets, disc
+images, BIOS, original-game fonts, music, movies, dialogue, manual or
+installed-disc cache are supplied in these packages.
+
+This preview vendors the audited Linux, Windows, macOS, Android, and iOS engine
+SDKs from the public wol-engine-release repository (`runtime-2e79872`).
+Loose engine shader implementation files and owned debug symbols are excluded.
+macOS previews are ad-hoc signed and are not notarized. This is preview software;
+visual fidelity and retail parity remain subject to the limitations in the README.
+
+Project Uzuki code remains AGPL-3.0-only. Third-party software retains its own
+licences. That licence does not grant rights to the original game's content.
+Requiring an owned disc is not a legal clearance or a guarantee against
+third-party complaints.

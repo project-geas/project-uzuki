@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<Project>
+  <PropertyGroup>
+    <WolEngineTarget Condition="'$(WolEngineTarget)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">windows-x64</WolEngineTarget>
+    <WolEngineTarget Condition="'$(WolEngineTarget)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">macos-universal</WolEngineTarget>
+    <WolEngineTarget Condition="'$(WolEngineTarget)' == ''">linux-x64</WolEngineTarget>
+    <WolEngineSdkRoot Condition="'$(WolEngineSdkRoot)' == ''">$(MSBuildThisFileDirectory)addons/wol_engine/platforms/$(WolEngineTarget)</WolEngineSdkRoot>
+    <WolEngineCoreRoot Condition="'$(WolEngineCoreRoot)' == ''">$(WolEngineSdkRoot)/portable</WolEngineCoreRoot>
+  </PropertyGroup>
+</Project>

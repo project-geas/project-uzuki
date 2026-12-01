@@ -1,0 +1,752 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// The game's state: the flags the scripts set and read, and the party they keep. The retail keeps the flags as a
+/// bit field in its save data and the party beside them, so a game that is saved and loaded keeps both.
+/// </summary>
+/// <remarks>
+/// A flag is named by its number: the number is the bit the flag has, and the scripts ask for one bit at a time.
+/// <para>
+/// The party holds the leader, the three members that fight with the player, each member a character and the place
+/// the member stands in the formation, and the four words that say which characters the party has locked, made its
+/// friend, let go of and taken the weapon of.
+/// </para>
+/// <para>
+/// The scripts name the party's fields by a number: the width of the field, the part of the party it is in and its
+/// place in that part. The party keeps its fields in the order the retail keeps them, so a number names the same
+/// field the retail names.
+/// </para>
+/// </remarks>
+public sealed class GameState
+{
+    /// <summary>How many bytes the flag field holds; the highest number the scripts name is 8117.</summary>
+    private const int FlagBytes = 1024;
+
+    /// <summary>How many registers the game keeps; the retail numbers them from zero and keeps thirty-two of them.</summary>
+    private const int RegisterCount = 32;
+
+    /// <summary>How many bytes the retail's party holds.</summary>
+    private const int PartySize = 0x188;
+
+    /// <summary>The party's own data: the leader, the four words and the table of the characters it knows.</summary>
+    private const int Own = 0x00;
+    /// <summary>The members that fight with the player.</summary>
+    private const int MembersAt = 0x30;
+    /// <summary>The table the game keeps for the party.</summary>
+    private const int Table = 0x3c;
+    /// <summary>The second table the game keeps for the party.</summary>
+    private const int Second = 0x140;
+
+    /// <summary>The word of the characters the party has locked.</summary>
+    private const int LockedAt = 0x24;
+    /// <summary>The word of the characters that have left the party.</summary>
+    private const int OutFriendAt = 0x26;
+    /// <summary>The word of the characters that are the player's friends.</summary>
+    private const int FriendAt = 0x28;
+    /// <summary>The word of the characters whose weapon the party has taken.</summary>
+    private const int TakeAgwsAt = 0x2a;
+    /// <summary>The character that leads the party.</summary>
+    private const int LeaderAt = 0x2c;
+
+    /// <summary>How many characters the locked word holds.</summary>
+    private const int LockedCount = 12;
+    /// <summary>How many characters the friend word holds.</summary>
+    private const int FriendCount = 7;
+    /// <summary>How many characters the weapon word holds.</summary>
+    private const int TakeAgwsCount = 16;
+
+    /// <summary>The flags: one bit for each number a script names.</summary>
+    private readonly byte[] _flags = new byte[FlagBytes];
+
+    /// <summary>The party, as the retail keeps it: the fields in the order it holds them.</summary>
+    private readonly byte[] _party = new byte[PartySize];
+
+    /// <summary>The game's registers: the values the scripts keep between the scenes.</summary>
+    private readonly int[] _registers = new int[RegisterCount];
+
+    /// <summary>
+    /// The runtime's own word of flags: the bits the scripts enable and disable as the game goes on. The retail keeps
+    /// it beside the map it is on.
+    /// </summary>
+    private int _mask;
+
+    /// <summary>The map the game is on, by the number the retail names it with.</summary>
+    private int _location;
+
+    /// <summary>The party's currency (gold), as <c>Runtime.checkGold</c> and <c>Runtime.removeGold</c> read and spend it.</summary>
+    public int Gold { get; private set; }
+
+    /// <summary>Whether the field menu is locked (<c>Runtime.setMenuLock</c>).</summary>
+    public bool MenuLocked { get; set; }
+
+    /// <summary>Whether the player's field shot is enabled and its range (<c>Runtime.setShootFlag</c>/<c>setShootRange</c>).</summary>
+    public bool ShootEnabled { get; set; } = true;
+    public float ShootRange { get; set; } = 5f;
+
+    /// <summary>Return point recorded by <c>Runtime.evsSetRetPoint</c> (0x2f86e8): place id and player transform.</summary>
+    public sealed record ReturnPoint(int Place, float X, float Y, float Z, float Yaw);
+    public ReturnPoint? EvsReturn { get; set; }
+
+    /// <summary>Live HP/EP/level/points/equipment for a playable character, persisted across battles, field recovery, and saves.</summary>
+    public sealed class CharacterVitals
+    {
+        public int CharacterId { get; }
+        public string Name { get; }
+        public int Level { get; set; } = 1;
+        public int Exp { get; set; }
+        public int TechPoints { get; set; }
+        public int EtherPoints { get; set; }
+        public int SkillPoints { get; set; }
+        public int TechRank { get; set; } = 1;
+        public int MaxHp { get; set; }
+        public int Hp { get; set; }
+        public int MaxEp { get; set; }
+        public int Ep { get; set; }
+        public int Attack { get; set; }
+        public int Defense { get; set; }
+        public string Weapon { get; set; } = "Standard";
+        public int WeaponBonus { get; set; }
+        public string Armor { get; set; } = "Uniform";
+        public int ArmorBonus { get; set; }
+        public int EffectiveAttack => Attack + WeaponBonus;
+        public int EffectiveDefense => Defense + ArmorBonus;
+
+        public CharacterVitals(int characterId, string name, int maxHp, int maxEp, int attack, int defense)
+        {
+            CharacterId = characterId; Name = name; MaxHp = maxHp; Hp = maxHp; MaxEp = maxEp; Ep = maxEp; Attack = attack; Defense = defense;
+        }
+
+        public void RecoverFull() { Hp = MaxHp; Ep = MaxEp; }
+
+        /// <summary>Awards EXP, T.Pts, E.Pts, and S.Pts; returns how many levels were gained.</summary>
+        public int AwardProgress(int exp, int tPts, int ePts, int sPts)
+        {
+            Exp += Math.Max(0, exp);
+            TechPoints += Math.Max(0, tPts);
+            EtherPoints += Math.Max(0, ePts);
+            SkillPoints += Math.Max(0, sPts);
+            int gained = 0;
+            while (Exp >= Level * 100)
+            {
+                Exp -= Level * 100;
+                Level++;
+                MaxHp += 18;
+                MaxEp += 5;
+                Attack += 3;
+                Defense += 2;
+                RecoverFull();
+                gained++;
+            }
+            return gained;
+        }
+
+        public bool SpendTechUpgrade(int cost = 20)
+        {
+            if (TechPoints < cost) return false;
+            TechPoints -= cost;
+            TechRank++;
+            Attack += 2;
+            return true;
+        }
+
+        public bool SpendEtherUpgrade(int cost = 20)
+        {
+            if (EtherPoints < cost) return false;
+            EtherPoints -= cost;
+            MaxEp += 10;
+            Ep = MaxEp;
+            return true;
+        }
+
+        public bool SpendSkillUpgrade(int cost = 20)
+        {
+            if (SkillPoints < cost) return false;
+            SkillPoints -= cost;
+            MaxHp += 20;
+            Hp = Math.Min(MaxHp, Hp + 20);
+            Defense += 2;
+            return true;
+        }
+    }
+
+    private readonly Dictionary<int, CharacterVitals> _vitals = new();
+
+    /// <summary>Returns the authoritative vitals for <paramref name="characterId"/>, creating defaults if needed.</summary>
+    public CharacterVitals Vitals(int characterId)
+    {
+        if (_vitals.TryGetValue(characterId, out var existing)) return existing;
+        var created = characterId switch
+        {
+            1 => new CharacterVitals(1, "Shion", 190, 50, 22, 10),
+            2 => new CharacterVitals(2, "KOS-MOS", 260, 40, 28, 12),
+            3 => new CharacterVitals(3, "chaos", 185, 55, 21, 10),
+            4 => new CharacterVitals(4, "MOMO", 160, 65, 18, 9),
+            5 => new CharacterVitals(5, "Jr.", 210, 45, 24, 11),
+            6 => new CharacterVitals(6, "Ziggy", 280, 30, 26, 14),
+            _ => new CharacterVitals(characterId, $"Ally {characterId}", 190, 50, 22, 10),
+        };
+        _vitals[characterId] = created;
+        return created;
+    }
+
+    /// <summary>How many times <c>Runtime.charAllRecovery</c> was called, and the last <c>Runtime.battleChangeParty</c> id.</summary>
+    public int RecoveryCount { get; private set; }
+    public int BattleParty { get; private set; }
+
+    public void RecoverAll()
+    {
+        RecoveryCount++;
+        foreach (var vitals in _vitals.Values) vitals.RecoverFull();
+    }
+
+    public void SetBattleParty(int id) => BattleParty = id;
+
+    /// <summary>Mail messages executed (<c>Runtime.mailExec</c>/<c>mailFlag</c>).</summary>
+    private readonly HashSet<int> _mailFlags = new();
+
+    /// <summary>Ether / tech skills unlocked (<c>Runtime.etherTecSet</c>).</summary>
+    private readonly HashSet<int> _etherTecs = new();
+
+    public void ExecMail(int id) => _mailFlags.Add(id);
+    public bool HasMail(int id) => _mailFlags.Contains(id);
+    public IReadOnlyCollection<int> MailIds => _mailFlags;
+    public void UnlockEtherTec(int id) => _etherTecs.Add(id);
+    public bool HasEtherTec(int id) => _etherTecs.Contains(id);
+    public IReadOnlyCollection<int> EtherTecIds => _etherTecs;
+
+    public void AddGold(int amount) { if (amount > 0) Gold += amount; }
+
+    public bool RemoveGold(int amount)
+    {
+        if (amount < 0 || Gold < amount) return false;
+        Gold -= amount;
+        return true;
+    }
+
+    /// <summary>One of the party's members: the character the member is drawn with and the place it stands in.</summary>
+    public sealed class Member(GameState state, int index)
+    {
+        /// <summary>The place the member's own fields are kept at.</summary>
+        private int At => MembersAt + index * 4;
+
+        /// <summary>The character the member is drawn with, by the retail's character id.</summary>
+        public int Character
+        {
+            get => state.Halfword(At);
+            set => state.SetHalfword(At, value);
+        }
+
+        /// <summary>The place the member stands in the formation.</summary>
+        public int Position
+        {
+            get => state.Byte(At + 2);
+            set => state.SetByte(At + 2, value);
+        }
+    }
+
+    /// <summary>The members that fight with the player.</summary>
+    public Member[] PartyMembers { get; }
+
+    /// <summary>The character that leads the party, by the retail's character id.</summary>
+    public int Leader
+    {
+        get => Halfword(LeaderAt);
+        set => SetHalfword(LeaderAt, value);
+    }
+
+    /// <summary>The characters the party has locked, one bit each.</summary>
+    public int Locked
+    {
+        get => Halfword(LockedAt);
+        set => SetHalfword(LockedAt, value);
+    }
+
+    /// <summary>The characters that have left the party, one bit each.</summary>
+    public int OutFriend
+    {
+        get => Halfword(OutFriendAt);
+        set => SetHalfword(OutFriendAt, value);
+    }
+
+    /// <summary>The characters that are the player's friends, one bit each.</summary>
+    public int Friend
+    {
+        get => Halfword(FriendAt);
+        set => SetHalfword(FriendAt, value);
+    }
+
+    /// <summary>The characters whose weapon the party has taken, one bit each.</summary>
+    public int TakeAgws
+    {
+        get => Halfword(TakeAgwsAt);
+        set => SetHalfword(TakeAgwsAt, value);
+    }
+
+    public GameState()
+    {
+        PartyMembers = new[] { new Member(this, 0), new Member(this, 1), new Member(this, 2) };
+    }
+
+    /// <summary>Clears the flags and the party, as a new game starts.</summary>
+    public void Reset()
+    {
+        Array.Clear(_flags);
+        Array.Clear(_party);
+        Array.Clear(_registers);
+        _items.Clear();
+        _mailFlags.Clear();
+        _etherTecs.Clear();
+        _vitals.Clear();
+        _location = 0;
+        _mask = 0;
+        Gold = 0;
+        MenuLocked = false;
+        ShootEnabled = true;
+        ShootRange = 5f;
+        EvsReturn = null;
+        RecoveryCount = 0;
+        BattleParty = 0;
+    }
+
+    /// <summary>The place and entrance recorded in a saved game.</summary>
+    public sealed record SavePoint(int Place, int Entrance);
+
+    /// <summary>Writes the authoritative game state and current place atomically to <paramref name="path"/>.</summary>
+    public void SaveTo(string path, int place, int entrance)
+    {
+        var items = new JsonArray();
+        foreach (var (id, count) in _items)
+            items.Add(new JsonObject { ["id"] = id, ["count"] = count });
+        var registers = new JsonArray();
+        foreach (int value in _registers) registers.Add(value);
+        var mails = new JsonArray();
+        foreach (int id in _mailFlags) mails.Add(id);
+        var ethers = new JsonArray();
+        foreach (int id in _etherTecs) ethers.Add(id);
+        var vitals = new JsonArray();
+        foreach (var v in _vitals.Values)
+            vitals.Add(new JsonObject
+            {
+                ["id"] = v.CharacterId,
+                ["level"] = v.Level,
+                ["exp"] = v.Exp,
+                ["tpts"] = v.TechPoints,
+                ["epts"] = v.EtherPoints,
+                ["spts"] = v.SkillPoints,
+                ["tech_rank"] = v.TechRank,
+                ["max_hp"] = v.MaxHp,
+                ["hp"] = v.Hp,
+                ["max_ep"] = v.MaxEp,
+                ["ep"] = v.Ep,
+                ["atk"] = v.Attack,
+                ["def"] = v.Defense,
+                ["weapon"] = v.Weapon,
+                ["weapon_bonus"] = v.WeaponBonus,
+                ["armor"] = v.Armor,
+                ["armor_bonus"] = v.ArmorBonus,
+            });
+        var document = new JsonObject
+        {
+            ["schema"] = 1,
+            ["place"] = place,
+            ["entrance"] = entrance,
+            ["location"] = _location,
+            ["mask"] = _mask,
+            ["gold"] = Gold,
+            ["flags"] = Convert.ToBase64String(_flags),
+            ["party"] = Convert.ToBase64String(_party),
+            ["registers"] = registers,
+            ["items"] = items,
+            ["mail_flags"] = mails,
+            ["ether_tecs"] = ethers,
+            ["vitals"] = vitals,
+            ["evs_return"] = EvsReturn is { } evs ? new JsonObject
+            {
+                ["place"] = evs.Place,
+                ["x"] = evs.X,
+                ["y"] = evs.Y,
+                ["z"] = evs.Z,
+                ["yaw"] = evs.Yaw,
+            } : null,
+        };
+        string? directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+        string pending = path + ".tmp";
+        File.WriteAllText(pending, document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        File.Move(pending, path, true);
+    }
+
+    /// <summary>
+    /// Restores the game state from <paramref name="path"/> and returns its saved place and entrance, or null when no
+    /// save file exists.
+    /// </summary>
+    public SavePoint? LoadFrom(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var document = JsonNode.Parse(File.ReadAllText(path))?.AsObject()
+            ?? throw new InvalidDataException("Saved game is not a JSON object.");
+        if ((int?)document["schema"] != 1)
+            throw new InvalidDataException("Saved game schema is not supported.");
+        byte[] flags = Convert.FromBase64String((string)document["flags"]!);
+        byte[] party = Convert.FromBase64String((string)document["party"]!);
+        if (flags.Length != _flags.Length || party.Length != _party.Length)
+            throw new InvalidDataException("Saved game state size does not match.");
+        var registers = document["registers"]!.AsArray();
+        if (registers.Count != _registers.Length)
+            throw new InvalidDataException("Saved game register count does not match.");
+
+        Reset();
+        Buffer.BlockCopy(flags, 0, _flags, 0, _flags.Length);
+        Buffer.BlockCopy(party, 0, _party, 0, _party.Length);
+        for (int i = 0; i < _registers.Length; i++) _registers[i] = (int)registers[i]!;
+        _location = (int)document["location"]!;
+        _mask = (int)document["mask"]!;
+        Gold = (int)document["gold"]!;
+        if (document["items"] is JsonArray savedItems)
+            foreach (var entry in savedItems)
+                AddItem((int)entry!["id"]!, (int)entry["count"]!);
+        if (document["mail_flags"] is JsonArray savedMails)
+            foreach (var id in savedMails) _mailFlags.Add((int)id!);
+        if (document["ether_tecs"] is JsonArray savedEthers)
+            foreach (var id in savedEthers) _etherTecs.Add((int)id!);
+        if (document["vitals"] is JsonArray savedVitals)
+            foreach (var entry in savedVitals)
+            {
+                var v = Vitals((int)entry!["id"]!);
+                if (entry["level"] != null) v.Level = Math.Max(1, (int)entry["level"]!);
+                if (entry["exp"] != null) v.Exp = Math.Max(0, (int)entry["exp"]!);
+                if (entry["tpts"] != null) v.TechPoints = Math.Max(0, (int)entry["tpts"]!);
+                if (entry["epts"] != null) v.EtherPoints = Math.Max(0, (int)entry["epts"]!);
+                if (entry["spts"] != null) v.SkillPoints = Math.Max(0, (int)entry["spts"]!);
+                if (entry["tech_rank"] != null) v.TechRank = Math.Max(1, (int)entry["tech_rank"]!);
+                if (entry["max_hp"] != null) v.MaxHp = Math.Max(1, (int)entry["max_hp"]!);
+                if (entry["max_ep"] != null) v.MaxEp = Math.Max(0, (int)entry["max_ep"]!);
+                if (entry["atk"] != null) v.Attack = Math.Max(1, (int)entry["atk"]!);
+                if (entry["def"] != null) v.Defense = Math.Max(0, (int)entry["def"]!);
+                if (entry["weapon"] != null) v.Weapon = (string)entry["weapon"]!;
+                if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;
+                if (entry["armor"] != null) v.Armor = (string)entry["armor"]!;
+                if (entry["armor_bonus"] != null) v.ArmorBonus = (int)entry["armor_bonus"]!;
+                v.Hp = Math.Clamp((int)entry["hp"]!, 0, v.MaxHp);
+                v.Ep = Math.Clamp((int)entry["ep"]!, 0, v.MaxEp);
+            }
+        if (document["evs_return"] is JsonObject evsObj)
+            EvsReturn = new ReturnPoint((int)evsObj["place"]!, (float)evsObj["x"]!, (float)evsObj["y"]!, (float)evsObj["z"]!, (float)evsObj["yaw"]!);
+        return new SavePoint((int)document["place"]!, (int)document["entrance"]!);
+    }
+
+    /// <summary>
+    /// The runtime's own word of flags: the bits the scripts enable and disable as the game goes on.
+    /// </summary>
+    public int Mask => _mask;
+
+    /// <summary>Enables the bits a script names, as the retail's own setter does.</summary>
+    /// <param name="bits">The bits the script enables.</param>
+    public void Enable(int bits) => _mask |= bits;
+
+    /// <summary>Disables the bits a script names, as the retail's own setter does.</summary>
+    /// <param name="bits">The bits the script disables.</param>
+    public void Disable(int bits) => _mask &= ~bits;
+
+    /// <summary>
+    /// The value of the register a script names: the game keeps thirty-two of them and numbers them from zero.
+    /// </summary>
+    /// <param name="number">The number the script names the register with.</param>
+    public int Register(int number) => _registers[number & (RegisterCount - 1)];
+
+    /// <summary>Sets the register a script names.</summary>
+    /// <param name="number">The number the script names the register with.</param>
+    /// <param name="value">The value the register is given.</param>
+    public void SetRegister(int number, int value) => _registers[number & (RegisterCount - 1)] = value;
+
+    /// <summary>
+    /// The map the game is on, by the number the retail names it with. The retail changes the map when a script sets
+    /// the location; the map itself is the one the place shows.
+    /// </summary>
+    public int Location => _location;
+
+    /// <summary>Sets the map the game is on, by the number the retail names it with.</summary>
+    /// <param name="number">The number the retail names the map with.</param>
+    public void SetLocation(int number) => _location = number;
+
+    /// <summary>
+    /// The value of the flag a script names: the bits at that number, as many as it asks for.
+    /// </summary>
+    /// <param name="number">The number the script names the flag with: the bit the flag has.</param>
+    /// <param name="width">How many bits the flag holds; the scripts ask for one.</param>
+    public int Flag(int number, int width)
+    {
+        if (number < 0 || width < 1) return 0;
+        int value = 0;
+        for (int bit = 0; bit < width && bit < 32; bit++)
+        {
+            int at = number + bit;
+            if (at < 0 || at >> 3 >= _flags.Length) break;
+            if ((_flags[at >> 3] & (1 << (at & 7))) == 0) continue;
+            value |= 1 << bit;
+        }
+        return value;
+    }
+
+    /// <summary>
+    /// Sets the flag a script names: the bits at that number, as many as it asks for.
+    /// </summary>
+    /// <param name="number">The number the script names the flag with: the bit the flag has.</param>
+    /// <param name="width">How many bits the flag holds; the scripts ask for one.</param>
+    /// <param name="value">The value the flag is given.</param>
+    public void SetFlag(int number, int width, int value)
+    {
+        if (number < 0 || width < 1) return;
+        for (int bit = 0; bit < width && bit < 32; bit++)
+        {
+            int at = number + bit;
+            if (at < 0 || at >> 3 >= _flags.Length) break;
+            byte mask = (byte)(1 << (at & 7));
+            if ((value & (1 << bit)) == 0) _flags[at >> 3] &= (byte)~mask;
+            else _flags[at >> 3] |= mask;
+        }
+    }
+
+    /// <summary>
+    /// The party's field a script names.
+    /// </summary>
+    /// <param name="number">The number the script names the field with: its width, the part of the party and its place.</param>
+    public int PartyData(int number)
+    {
+        int at = Address(number);
+        return Read(at, ReadSize(Width(number)));
+    }
+
+    /// <summary>
+    /// Sets the party's field a script names.
+    /// </summary>
+    /// <param name="number">The number the script names the field with: its width, the part of the party and its place.</param>
+    /// <param name="value">The value the field is given.</param>
+    public void SetPartyData(int number, int value)
+    {
+        int at = Address(number);
+        int size = WriteSize(Width(number));
+        // The retail writes a doubleword at its widest field; the value it is given is a sign-extended one.
+        long wide = value;
+        for (int index = 0; index < size; index++)
+        {
+            if (at + index >= _party.Length) break;
+            _party[at + index] = (byte)(wide >> (index * 8));
+        }
+    }
+
+    /// <summary>
+    /// The items the party holds, and how many of each it holds.
+    /// </summary>
+    private readonly List<(int Item, int Count)> _items = new();
+
+    /// <summary>
+    /// Gives the party an item, as the retail's own setter does: the party keeps as many of it as it is given.
+    /// </summary>
+    /// <param name="item">The number the script names the item with.</param>
+    /// <param name="count">How many of it the party is given.</param>
+    public bool AddItem(int item, int count)
+    {
+        if (count <= 0) return false;
+        for (int index = 0; index < _items.Count; index++)
+            if (_items[index].Item == item) { _items[index] = (item, _items[index].Count + count); return true; }
+        _items.Add((item, count));
+        return true;
+    }
+
+    /// <summary>
+    /// Takes an item away from the party, as the retail's own setter does.
+    /// </summary>
+    /// <param name="item">The number the script names the item with.</param>
+    /// <param name="count">How many of it the party is to lose.</param>
+    public bool RemoveItem(int item, int count)
+    {
+        for (int index = 0; index < _items.Count; index++)
+            if (_items[index].Item == item)
+            {
+                if (_items[index].Count < count) return false;
+                _items[index] = (item, _items[index].Count - count);
+                if (_items[index].Count == 0) _items.RemoveAt(index);
+                return true;
+            }
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the party holds as many of an item as the script asks for.
+    /// </summary>
+    /// <param name="item">The number the script names the item with.</param>
+    /// <param name="count">How many of it the party is to hold.</param>
+    /// <summary>Returns the quantity currently carried for <paramref name="item"/>.</summary>
+    public int ItemCount(int item)
+    {
+        for (int index = 0; index < _items.Count; index++)
+            if (_items[index].Item == item) return _items[index].Count;
+        return 0;
+    }
+
+    public bool HasItem(int item, int count)
+    {
+        foreach (var (held, number) in _items) if (held == item && number >= count) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Binds the natives the scripts call to read and write the flags and the party. A native the caller has already
+    /// bound is left as it is.
+    /// </summary>
+    /// <param name="natives">The natives of the script that is running, by their signature.</param>
+    public void Bind(IDictionary<string, Action<SceneScript, NativeCall>?> natives)
+    {
+        void Bind(string signature, Action<SceneScript, NativeCall> native)
+        {
+            if (!natives.ContainsKey(signature)) natives[signature] = native;
+        }
+
+        // The flags the scripts set and read.
+        Bind("xeno/util/Runtime.getFlags(II)I", (_, call) => call.Int = Flag(call.Ints[0], call.Ints[1]));
+        Bind("xeno/util/Runtime.setFlags(III)V", (_, call) => SetFlag(call.Ints[0], call.Ints[1], call.Ints[2]));
+        // The registers the game keeps: the scripts write them and read them back. The retail keeps thirty-two of them
+        // in a word of its own; no script on the disc reads one back, and no code of the engine reads them, so what the
+        // scripts write has no effect on the game.
+        Bind("xeno/util/Runtime.setRegister(II)V", (_, call) => SetRegister(call.Ints[0], call.Ints[1]));
+        Bind("xeno/util/Runtime.getRegister(I)I", (_, call) => call.Int = Register(call.Ints[0]));
+        // The map the game is on. The retail changes the map when a script sets the location; the game keeps the
+        // number of the map it is on, and the place that runs shows the map it names.
+        Bind("xeno/util/Runtime.setLocation(III)V", (_, call) => SetLocation(call.Ints[0]));
+        Bind("xeno/util/Runtime.getLocation()I", (_, call) => call.Int = Location);
+        // The runtime's own word of flags: the bits the scripts enable and disable as the game goes on.
+        Bind("xeno/util/Runtime.enable(I)V", (_, call) => Enable(call.Ints[0]));
+        Bind("xeno/util/Runtime.disable(I)V", (_, call) => Disable(call.Ints[0]));
+        // The retail's capture of the scene's picture ends with a native of its own; the game keeps no capture yet, so
+        // the call ends nothing.
+        Bind("xeno/util/Runtime.CaptureEnd()V", static (_, _) => { });
+        // The party's fields the scripts name.
+        Bind("xeno/util/Runtime.getPartyData(I)I", (_, call) => call.Int = PartyData(call.Ints[0]));
+        Bind("xeno/util/Runtime.setPartyData(II)V", (_, call) => SetPartyData(call.Ints[0], call.Ints[1]));
+        Bind("xeno/util/Runtime.getLeader()I", (_, call) => call.Int = Leader);
+        // The characters the party has made its friend, let go of, locked and taken the weapon of.
+        Bind("xeno/util/Runtime.setFriend(I)V", (_, call) => SetFriend(call.Ints[0], true));
+        Bind("xeno/util/Runtime.resetFriend(I)V", (_, call) => SetFriend(call.Ints[0], false));
+        Bind("xeno/util/Runtime.checkFriend(I)I", (_, call) => call.Int = IsFriend(call.Ints[0]) ? 1 : 0);
+        Bind("xeno/util/Runtime.setOutFriend(I)V", (_, call) => SetOutFriend(call.Ints[0], true));
+        Bind("xeno/util/Runtime.resetOutFriend(I)V", (_, call) => SetOutFriend(call.Ints[0], false));
+        Bind("xeno/util/Runtime.checkOutFriend(I)I", (_, call) => call.Int = IsOutFriend(call.Ints[0]) ? 1 : 0);
+        Bind("xeno/util/Runtime.setLockParty(I)V", (_, call) => SetLocked(call.Ints[0], true));
+        Bind("xeno/util/Runtime.resetLockParty(I)V", (_, call) => SetLocked(call.Ints[0], false));
+        Bind("xeno/util/Runtime.checkLockParty(I)I", (_, call) => call.Int = IsLocked(call.Ints[0]) ? 1 : 0);
+        Bind("xeno/util/Runtime.setTakeAgws(I)V", (_, call) => SetTakeAgws(call.Ints[0], true));
+        Bind("xeno/util/Runtime.resetTakeAgws(I)V", (_, call) => SetTakeAgws(call.Ints[0], false));
+        Bind("xeno/util/Runtime.checkTakeAgws(I)I", (_, call) => call.Int = HasTakeAgws(call.Ints[0]) ? 1 : 0);
+    }
+
+    /// <summary>Whether the party has the character as a friend.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    public bool IsFriend(int character) => Bit(Friend, character, FriendCount);
+
+    /// <summary>Makes the character the party's friend, or lets it go.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    /// <param name="friend">Whether the character is the player's friend.</param>
+    public void SetFriend(int character, bool friend) => SetBit(FriendAt, character, friend, FriendCount);
+
+    /// <summary>Whether the character has left the party.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    public bool IsOutFriend(int character) => Bit(OutFriend, character, LockedCount);
+
+    /// <summary>Sends the character out of the party, or takes it back.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    /// <param name="outFriend">Whether the character has left the party.</param>
+    public void SetOutFriend(int character, bool outFriend) => SetBit(OutFriendAt, character, outFriend, LockedCount);
+
+    /// <summary>Whether the party has locked the character.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    public bool IsLocked(int character) => Bit(Locked, character, LockedCount);
+
+    /// <summary>Locks the character in the party, or lets it go.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    /// <param name="locked">Whether the party has locked the character.</param>
+    public void SetLocked(int character, bool locked) => SetBit(LockedAt, character, locked, LockedCount);
+
+    /// <summary>Whether the party has taken the character's weapon.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    public bool HasTakeAgws(int character) => Bit(TakeAgws, character, TakeAgwsCount);
+
+    /// <summary>Takes the character's weapon, or gives it back.</summary>
+    /// <param name="character">The character the scripts name.</param>
+    /// <param name="taken">Whether the party has taken the weapon.</param>
+    public void SetTakeAgws(int character, bool taken) => SetBit(TakeAgwsAt, character, taken, TakeAgwsCount);
+
+    /// <summary>Whether one of the party's words has the character in it.</summary>
+    private static bool Bit(int word, int character, int count) =>
+        character < 1 || character > count || (word >> (character - 1) & 1) == 0;
+
+    /// <summary>Sets or clears the character's bit in one of the party's words.</summary>
+    private void SetBit(int at, int character, bool on, int count)
+    {
+        if (character < 1 || character > count) return;
+        int bit = 1 << (character - 1);
+        SetHalfword(at, on ? Halfword(at) | bit : Halfword(at) & ~bit);
+    }
+
+    /// <summary>The place a party data number names: the part of the party it is in, and its place in that part.</summary>
+    private static int Address(int number)
+    {
+        int section = (number >> 16) & 0xff;
+        int offset = number & 0xffff;
+        int start = section switch
+        {
+            0 => Own,
+            1 => MembersAt,
+            2 => Table,
+            3 => Second,
+            _ => MembersAt,
+        };
+        return start + offset;
+    }
+
+    /// <summary>The width of the field a script names: the retail reads a byte for the first width, a halfword for
+    /// the second and a word for the rest.</summary>
+    private static int Width(int number) => (number >> 24) & 0xff;
+
+    /// <summary>How many bytes the retail reads a field of that width with.</summary>
+    private static int ReadSize(int width) => width switch { 0 => 1, 1 => 2, 2 => 4, 3 => 4, _ => 1 };
+
+    /// <summary>How many bytes the retail writes a field of that width with.</summary>
+    private static int WriteSize(int width) => width switch { 0 => 1, 1 => 2, 2 => 4, 3 => 8, _ => 1 };
+
+    /// <summary>The value of a field of the party, of the given size.</summary>
+    private int Read(int at, int size)
+    {
+        int value = 0;
+        for (int index = 0; index < size && at + index < _party.Length; index++)
+            value |= _party[at + index] << (index * 8);
+        return value;
+    }
+
+    /// <summary>The byte at a place in the party.</summary>
+    private int Byte(int at) => at < 0 || at >= _party.Length ? 0 : _party[at];
+
+    /// <summary>Sets the byte at a place in the party.</summary>
+    private void SetByte(int at, int value)
+    {
+        if (at < 0 || at >= _party.Length) return;
+        _party[at] = (byte)value;
+    }
+
+    /// <summary>The halfword at a place in the party.</summary>
+    private int Halfword(int at) => Read(at, 2);
+
+    /// <summary>Sets the halfword at a place in the party.</summary>
+    private void SetHalfword(int at, int value)
+    {
+        SetByte(at, value);
+        SetByte(at + 1, value >> 8);
+    }
+}

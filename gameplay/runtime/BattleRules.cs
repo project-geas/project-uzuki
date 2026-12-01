@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+
+namespace Wol.Games.Saga.Runtime;
+
+public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Escape }
+public enum BattleEventSlotKind { None, Critical, Boost, Skill, PointsX2 }
+public enum BattleOutcome { Victory, Escaped, Defeat }
+
+/// <summary>An initiated encounter or forced <c>JumpBattle</c> trigger.</summary>
+public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source);
+
+/// <summary>
+/// Authoritative combatant state for field encounters (<c>xeno/Enepc</c>) and forced <c>JumpBattle</c> story fights.
+/// </summary>
+public sealed class BattleCombatant
+{
+    public int CharacterId { get; }
+    public string Name { get; }
+    public int MaxHp { get; }
+    public int Hp { get; set; }
+    public int MaxEp { get; }
+    public int Ep { get; set; }
+    public int Ap { get; set; }
+    public int BoostGauge { get; set; }
+    public bool InAgws { get; set; }
+    public int Attack { get; }
+    public int Defense { get; }
+    public int EffectiveAttack => InAgws ? Attack + 20 : Attack;
+    public int EffectiveDefense => InAgws ? Defense + 10 : Defense;
+    public bool Guarding { get; set; }
+    public bool Poisoned { get; set; }
+    public bool Alive => Hp > 0;
+
+    public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
+    {
+        CharacterId = characterId;
+        Name = name;
+        MaxHp = hp;
+        Hp = Math.Clamp(currentHp ?? hp, 0, hp);
+        MaxEp = ep;
+        Ep = Math.Clamp(currentEp ?? ep, 0, ep);
+        Ap = 4;
+        BoostGauge = 1;
+        Attack = attack;
+        Defense = defense;
+    }
+}
+
+/// <summary>
+/// Pure retail battle rules and forced <c>JumpBattle</c> post-battle story progression (<c>ST9001..ST9026</c>).
+/// </summary>
+public static class BattleRules
+{
+    /// <summary>Post-battle story event id for forced <c>JumpBattle</c> places (<c>ST9001..ST9026</c>), or 0 when none.</summary>
+    public static int PostBattleEvent(int placeId) => placeId switch
+    {
+        9001 => 1020, // SCE01002
+        9002 => 1030, // SCE01003
+        9003 => 1032, // SCE01003B2
+        9004 => 1390, // SCE01039
+        9005 => 1391, // SCE01039B
+        9011 => 2041, // SCE02004B
+        9012 => 2071, // SCE02007B
+        9013 => 2331, // SCE02033B
+        9014 => 2560, // SCE02056A
+        9015 => 2070, // SCE02007
+        9021 => 3270, // SCE03027
+        9022 => 3480, // SCE03048
+        9023 => 3504, // SCE03050C2
+        9024 => 3561, // SCE03056B
+        9025 => 3562, // SCE03056C
+        9026 => 3160, // SCE03016
+        _ => 0,
+    };
+
+    public static BattleCombatant MakePartyMember(GameState state, int id)
+    {
+        var v = state.Vitals(id);
+        int hp = v.Hp > 0 ? v.Hp : 1;
+        return new BattleCombatant(v.Name, v.MaxHp, v.MaxEp, v.EffectiveAttack, v.EffectiveDefense, id, hp, v.Ep);
+    }
+
+    public static string FormatEnemyName(string model, int group)
+    {
+        if (string.IsNullOrEmpty(model)) return $"Hostile #{group}";
+        int slash = model.LastIndexOf('/');
+        string leaf = slash >= 0 ? model[(slash + 1)..] : model;
+        return leaf.Replace('_', ' ').ToUpperInvariant();
+    }
+}

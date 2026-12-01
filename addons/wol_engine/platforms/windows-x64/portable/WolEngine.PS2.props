@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <WolEnginePS2Configuration Condition="'$(Configuration)' == 'Debug'">Debug</WolEnginePS2Configuration>
+    <WolEnginePS2Configuration Condition="'$(Configuration)' != 'Debug'">Release</WolEnginePS2Configuration>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="WolEngine.PS2">
+      <HintPath>$(MSBuildThisFileDirectory)$(WolEnginePS2Configuration)/WolEngine.PS2.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

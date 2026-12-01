@@ -1,0 +1,29 @@
+# The user's own disc image and anything extracted or converted from it.
+# Nothing from the retail disc is ever committed or shipped.
+/*.iso
+/*.bin
+/*.cue
+/*.chd
+/*.img
+/.work/
+/assets/local/
+
+# Godot, .NET and native build output
+.godot/
+.mono/
+bin/
+!/addons/wol_engine/native/bin/
+!/addons/wol_engine/native/bin/*
+obj/
+*.import
+*.log
+
+# Local test captures and run output
+/test-results/
+
+# Local agent instructions
+/AGENTS.md
+dist/
+
+__pycache__/
+*.pyc

@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+
+namespace Wol.Games.Saga.Installation;
+
+/// <summary>
+/// A place of the retail game, as its own text file names it: <c>scene\cfNNNN.txt</c> for a place of the field and
+/// <c>scene\evNNNN.txt</c> for a cutscene. The file says what the place holds: the map it shows, the actors in it,
+/// the stage script it runs.
+/// </summary>
+/// <remarks>
+/// The file opens with <c>#scn</c> and closes with <c>#end</c>. Between them every line names one of the commands of
+/// the retail's own table, either on its own or with the number of the buffer it fills in front of it. A comment runs
+/// from a semicolon to the end of the line, and the text after <c>#end</c> is the file's own history, which the retail
+/// never reads. The retail ignores a command it does not know.
+/// </remarks>
+public sealed class RetailScene
+{
+    /// <summary>The commands the retail's own table of scene commands names.</summary>
+    public static readonly string[] CommandNames =
+    {
+        "reset", "loadmap", "loadact", "loadface", "loadmot", "loadtex", "loadmovie", "loadeffect", "loadene",
+        "script", "player", "dummy", "loadse", "loadsmd", "mpeg2", "mpeg2_btl", "mpeg2_nofade", "enese", "npcse",
+        "event_btl", "disk", "save", "player_lock",
+    };
+
+    /// <summary>The place's number, which the retail names the file after.</summary>
+    public int Id { get; }
+    /// <summary>The commands of the place, in the order the file names them.</summary>
+    public IReadOnlyList<Command> Commands { get; }
+
+    /// <summary>The map the place shows, the name the <c>loadmap</c> command gives; empty when it shows none.</summary>
+    public string Map { get; }
+
+    /// <summary>The stage script the place runs, the name the <c>script</c> command gives; empty when it runs none.</summary>
+    public string Stage { get; }
+
+    /// <summary>The ids of the actors the place holds, the names its <c>loadact</c> commands give.</summary>
+    public IReadOnlyList<string> Actors { get; }
+
+    /// <summary>The ids of the faces the place loads, the names its <c>loadface</c> commands give.</summary>
+    public IReadOnlyList<string> Faces { get; }
+
+    private RetailScene(int id, List<Command> commands)
+    {
+        Id = id;
+        Commands = commands;
+        Map = Argument("loadmap");
+        Stage = Argument("script");
+        var actors = new List<string>();
+        var faces = new List<string>();
+        foreach (var command in commands)
+            if (command.Name == "loadact")
+                foreach (string argument in command.Arguments)
+                {
+                    string name = argument.TrimEnd(',');
+                    if (name.Length > 0) actors.Add(name);
+                }
+            else if (command.Name == "loadface")
+                foreach (string argument in command.Arguments)
+                {
+                    string name = argument.TrimEnd(',');
+                    if (name.Length > 0) faces.Add(name);
+                }
+        Actors = actors;
+        Faces = faces;
+    }
+
+    /// <summary>
+    /// The file the retail reads a place from: <c>cfNNNN.txt</c> for a place of the field and <c>evNNNN.txt</c> for a
+    /// cutscene, with the place's number in four digits. The retail's own rule is the number of the scene: a number
+    /// above 0xffff names a cutscene, and the four digits are the number's low sixteen bits
+    /// (<c>RES_getScenePath</c>, 0x24a3c0).
+    /// </summary>
+    /// <param name="id">The place's number.</param>
+    public static string FileName(int id) => (id > 0xffff ? "ev" : "cf") + (id & 0xffff).ToString("D4", CultureInfo.InvariantCulture) + ".txt";
+
+    /// <summary>
+    /// The number a place's file names: the number of a cutscene has the retail's bit 28 set, so that it never names
+    /// a place of the field.
+    /// </summary>
+    /// <param name="fileName">The file's name, with or without its directory.</param>
+    public static int IdOf(string fileName)
+    {
+        string name = fileName;
+        int slash = name.LastIndexOf('/');
+        if (slash >= 0) name = name.Substring(slash + 1);
+        if (name.EndsWith(".txt", StringComparison.Ordinal)) name = name.Substring(0, name.Length - 4);
+        if (name.StartsWith("cf", StringComparison.Ordinal))
+            return int.TryParse(name.Substring(2), NumberStyles.None, CultureInfo.InvariantCulture, out int id) ? id : -1;
+        if (name.StartsWith("ev", StringComparison.Ordinal))
+            return int.TryParse(name.Substring(2), NumberStyles.None, CultureInfo.InvariantCulture, out int id) ? id | 0x10000000 : -1;
+        return -1;
+    }
+
+    /// <summary>
+    /// Reads a place from the retail's own text file.
+    /// </summary>
+    /// <param name="id">The place's number.</param>
+    /// <param name="data">The file's bytes. Its comments are in the retail's own encoding, which the commands do not use.</param>
+    public static RetailScene Parse(int id, byte[] data)
+    {
+        var commands = new List<Command>();
+        foreach (string raw in Lines(data))
+        {
+            // A comment runs from a semicolon to the end of the line, whether it follows a word or stands on its own.
+            int comment = raw.IndexOf(';');
+            string line = comment >= 0 ? raw[..comment] : raw;
+            var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length == 0) continue;
+            int at = 0;
+            int buffer = -1;
+            // A command may name the buffer it fills, in front of it.
+            if (char.IsDigit(fields[0][0]))
+            {
+                if (!int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out buffer)) continue;
+                at = 1;
+                if (at >= fields.Length) continue;
+            }
+            // The retail looks the first word up in its own table and ignores a line that names no command it knows,
+            // which is what a comment or a mistyped line is.
+            string name = fields[at];
+            if (Array.IndexOf(CommandNames, name) < 0) continue;
+            at++;
+            var arguments = new List<string>();
+            for (; at < fields.Length; at++) arguments.Add(fields[at]);
+            commands.Add(new Command(buffer, name, arguments));
+        }
+        return new RetailScene(id, commands);
+    }
+
+    /// <summary>The file's lines, up to the <c>#end</c> that closes it.</summary>
+    private static IEnumerable<string> Lines(byte[] data)
+    {
+        int start = 0;
+        for (int at = 0; at <= data.Length; at++)
+        {
+            if (at != data.Length && data[at] != '\n') continue;
+            int end = at;
+            if (end > start && data[end - 1] == '\r') end--;
+            string line = System.Text.Encoding.Latin1.GetString(data, start, end - start);
+            yield return line;
+            if (line.Trim().Equals("#end", StringComparison.Ordinal)) yield break;
+            start = at + 1;
+        }
+    }
+
+    /// <summary>The first argument of the command the place gives, without the comma the retail's own files end it with.</summary>
+    private string Argument(string command)
+    {
+        foreach (var entry in Commands)
+        {
+            if (entry.Name != command || entry.Arguments.Count == 0) continue;
+            string value = entry.Arguments[0].TrimEnd(',');
+            return value.Length == 0 ? "" : value;
+        }
+        return "";
+    }
+
+    /// <summary>One command of a place: the buffer it fills, its name and its arguments.</summary>
+    public sealed class Command
+    {
+        /// <summary>The number of the buffer the command fills, or -1 when the command names none.</summary>
+        public int Buffer { get; }
+
+        /// <summary>The command's name, as the retail's own table spells it.</summary>
+        public string Name { get; }
+
+        /// <summary>The command's arguments, as the file gives them.</summary>
+        public IReadOnlyList<string> Arguments { get; }
+
+        public Command(int buffer, string name, IReadOnlyList<string> arguments)
+        {
+            Buffer = buffer;
+            Name = name;
+            Arguments = arguments;
+        }
+    }
+}

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using Godot;
+using Wol.Games.Saga.Runtime;
+using Wol.Engine.World;
+
+namespace Wol.Games.Saga.Tests;
+
+/// <summary>
+/// Draws a place of the field the way the game draws it, from the installed content, and writes the picture out: the
+/// map the place shows and the actors it holds, drawn with the engine's field scene. Arguments: <c>--install-root=</c>
+/// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw.
+/// </summary>
+public partial class PlaceRender : Node
+{
+    public override async void _Ready()
+    {
+        string output = "", place = "210", camera = "check";
+        foreach (string argument in OS.GetCmdlineUserArgs())
+        {
+            if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
+            if (argument.StartsWith("--place=", StringComparison.Ordinal)) place = argument["--place=".Length..];
+            if (argument.StartsWith("--camera=", StringComparison.Ordinal)) camera = argument["--camera=".Length..];
+        }
+        try
+        {
+            if (output.Length == 0) throw new InvalidOperationException("pass --out=");
+            var content = RetailContent.OpenFromArgs();
+            if (!content.Installed) throw new InvalidOperationException(content.Failure);
+            int id = int.Parse(place, System.Globalization.CultureInfo.InvariantCulture);
+
+            var field = new FieldMap { Presentations = static name => new FieldScene { Name = name }, Name = "Field" };
+            AddChild(field);
+            field.Show(content, id);
+            var held = field.Place ?? throw new InvalidOperationException("The place was not shown.");
+
+            // The camera looks at the actors the place holds: they are a metre or two tall in a map that is a hundred
+            // metres wide, so a view of the whole of the map would not show them at all.
+            var low = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            var high = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+            var figures = new List<FieldMapState.Actor>();
+            if (field.Player is { } player) figures.Add(player);
+            figures.AddRange(field.Actors);
+            foreach (var actor in figures)
+            {
+                low = new Vector3(MathF.Min(low.X, actor.Position.X), MathF.Min(low.Y, actor.Position.Y), MathF.Min(low.Z, actor.Position.Z));
+                high = new Vector3(MathF.Max(high.X, actor.Position.X), MathF.Max(high.Y, actor.Position.Y), MathF.Max(high.Z, actor.Position.Z));
+                foreach (var surface in content.Actor(actor.Model).Surfaces)
+                    foreach (var vertex in surface.Vertices)
+                    {
+                        low = new Vector3(MathF.Min(low.X, actor.Position.X + vertex.X), MathF.Min(low.Y, actor.Position.Y + vertex.Y), MathF.Min(low.Z, actor.Position.Z + vertex.Z));
+                        high = new Vector3(MathF.Max(high.X, actor.Position.X + vertex.X), MathF.Max(high.Y, actor.Position.Y + vertex.Y), MathF.Max(high.Z, actor.Position.Z + vertex.Z));
+                    }
+            }
+            if (figures.Count > 0 && camera != "game")
+            {
+                var centre = (low + high) / 2f;
+                float radius = MathF.Max((high - low).Length() / 2f, 1f);
+                var eye = centre + new Vector3(0, radius * 0.5f, radius * 2.2f);
+                // The check frames the actors itself, so the engine's camera does not follow the player.
+                field.Field.CameraScriptMode = true;
+                field.Field.CameraEye = eye;
+                field.Field.CameraTarget = centre;
+                field.Field.Camera.Position = eye;
+                field.Field.Camera.LookAt(centre);
+                GD.Print($"PLACE_RENDER_FRAME: low={low} high={high} centre={centre} radius={radius}");
+            }
+
+            for (int frame = 0; frame < 6; frame++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            }
+            using var drawn = GetViewport().GetTexture().GetImage();
+            if (drawn.GetWidth() < 8 || drawn.GetHeight() < 8) throw new InvalidOperationException("The picture has no size.");
+            // The maps the retail lights with its own point lights are dark until those lights are converted, so the
+            // picture is checked for any light at all.
+            int lit = 0;
+            float brightest = 0;
+            for (int y = 0; y < drawn.GetHeight(); y++)
+                for (int x = 0; x < drawn.GetWidth(); x++)
+                {
+                    float value = drawn.GetPixel(x, y).R;
+                    if (value > brightest) brightest = value;
+                    if (value > 0.01f) lit++;
+                }
+            drawn.SavePng(output);
+            GD.Print($"PLACE_RENDER_CAMERA: camera={field.Field.Camera.Position} turned {field.Field.Camera.RotationDegrees} fov {field.Field.Camera.Fov} " +
+                $"player_actor={(field.Field.Actors.TryGetValue("1", out var who) ? who.Position.ToString() : "none")}");
+            GD.Print($"PLACE_RENDER_OK: {drawn.GetWidth()}x{drawn.GetHeight()} lit_pixels={lit} brightest={brightest} " +
+                $"place={id} map={held.Map} actors={field.Actors.Count} player={field.Player?.Position} file={output}");
+            GetTree().Quit(lit > 0 ? 0 : 1);
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr("PLACE_RENDER_FAILED: " + error.ToString());
+            GetTree().Quit(1);
+        }
+    }
+}

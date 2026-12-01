@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Wol.Engine.World;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// One resolved particle billboard for a frame of <see cref="EffectSimulation"/>, ready for any host renderer to draw.
+/// </summary>
+public readonly record struct EffectSprite(
+    EffectDefinition.Picture Picture,
+    string Blend,
+    Vector3 LocalPosition,
+    Vector3 Scale,
+    float TurnDegrees,
+    float Red,
+    float Green,
+    float Blue,
+    float Alpha);
+
+/// <summary>
+/// Pure retail particle scheduler and simulator (<c>EffectDefinition</c> slots, lines, retail LCG <c>+0x3039</c>,
+/// emission intervals, lifetimes, gravity, tracks, and worn picture selection), with zero rendering-backend references.
+/// </summary>
+public sealed class EffectSimulation
+{
+    private static readonly Vector3 Forward = new(0f, 0f, -1f);
+
+    public EffectDefinition? Definition { get; set; }
+    public Vector3 Size { get; set; } = Vector3.One;
+    public bool Shown { get; set; }
+    public int Flags { get; set; }
+    public int Particles => _lines.Sum(running => running.Count);
+    public int Frames => _frame;
+    public IReadOnlyList<EffectSprite> Sprites => _sprites;
+
+    private readonly List<Running> _lines = new();
+    private readonly List<EffectDefinition.Line> _started = new();
+    private readonly List<EffectSprite> _sprites = new();
+    private int _frame;
+    private uint _random = 12345;
+    private bool _running;
+
+    /// <summary>Advances the effect by one frame and populates <see cref="Sprites"/>.</summary>
+    public void Step()
+    {
+        _sprites.Clear();
+        if (!Shown || Definition == null) return;
+        if (!_running)
+        {
+            _running = true;
+            _frame = 0;
+        }
+        _frame++;
+
+        foreach (EffectDefinition.Slot slot in Definition.Slots)
+        {
+            if (_frame < slot.Start) continue;
+            foreach (EffectDefinition.Line line in slot.Lines)
+            {
+                if (_frame < slot.Start + line.Start) continue;
+                if (_started.Contains(line)) continue;
+                _started.Add(line);
+                _lines.Add(new Running(this, line));
+            }
+        }
+        for (int i = _lines.Count - 1; i >= 0; i--)
+            if (!_lines[i].Tick(_sprites)) _lines.RemoveAt(i);
+    }
+
+    /// <summary>Transforms the current frame's sprites into portable world-space billboards for <see cref="IPortableFieldPresentation.SetEffectBillboards"/>.</summary>
+    public void FillPortableBillboards(Matrix4x4 worldTransform, List<PortableBillboard> output)
+    {
+        output.Clear();
+        foreach (var sprite in _sprites)
+        {
+            var worldPos = Vector3.Transform(sprite.LocalPosition, worldTransform);
+            float pixelSize = sprite.Picture.Width > 0 ? sprite.Picture.Size.X / sprite.Picture.Width : 0.01f;
+            output.Add(new PortableBillboard(
+                sprite.Picture.File,
+                sprite.Blend,
+                worldPos,
+                pixelSize,
+                sprite.Scale,
+                sprite.TurnDegrees,
+                new Vector4(sprite.Red, sprite.Green, sprite.Blue, sprite.Alpha)));
+        }
+    }
+
+    public void Clear()
+    {
+        _lines.Clear();
+        _sprites.Clear();
+    }
+
+    public void Rewind()
+    {
+        Clear();
+        _started.Clear();
+        _running = false;
+        _frame = 0;
+    }
+
+    private uint Draw()
+    {
+        _random += 0x3039;
+        return (_random >> 16) & 0x7fff;
+    }
+
+    private sealed class Running
+    {
+        public EffectSimulation Sim { get; }
+        public EffectDefinition.Line Line { get; }
+        private int _tick;
+        private int _counter;
+        private readonly List<Particle> _particles = new();
+        private readonly int _end;
+
+        public int Count => _particles.Count;
+
+        public Running(EffectSimulation sim, EffectDefinition.Line line)
+        {
+            Sim = sim;
+            Line = line;
+            _end = line.End == 0 ? -1 : line.End - line.Start;
+        }
+
+        public bool Tick(List<EffectSprite> output)
+        {
+            _tick++;
+            Vector3 position = new(Line.Position.Value(_tick, 0), Line.Position.Value(_tick, 1), Line.Position.Value(_tick, 2));
+            Vector3 target = new(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2));
+            Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
+            float speed = Line.Speed.Value(_tick) * 0.01f;
+            int made = (int)Line.Particles.Value(_tick);
+            int interval = (int)Line.Interval.Value(_tick);
+            if (interval > 0 && _counter % interval == 0 && made > 0)
+                for (int i = 0; i < made; i++) Make(position, target, direction, speed);
+            _counter++;
+            if (_counter > 0x3ff) _counter = 1;
+            for (int i = _particles.Count - 1; i >= 0; i--)
+                if (!_particles[i].Tick(output)) _particles.RemoveAt(i);
+            if (_end >= 0 && _tick > _end && (Line.Count == 0 || _particles.Count == 0)) return false;
+            return true;
+        }
+
+        private void Make(Vector3 position, Vector3 target, Vector3 direction, float speed)
+        {
+            int life = Line.Life;
+            if (Line.Extra > 0) life += (int)(Sim.Draw() % (uint)Line.Extra);
+            int range = Line.Speed.Prefix.Count > 0 ? Line.Speed.Prefix[0] : 0;
+            if (range > 0) speed *= 1f + (Sim.Draw() / 32768f - 0.5f) * 2f * range / 100f;
+            _particles.Add(new Particle(this, position, target, direction, speed, life));
+        }
+    }
+
+    private sealed class Particle
+    {
+        private readonly Running _running;
+        private Vector3 _position;
+        private readonly Vector3 _target;
+        private readonly Vector3 _direction;
+        private readonly float _speed;
+        private float _fall;
+        private int _age;
+        private readonly int _life;
+
+        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life)
+        {
+            _running = running;
+            _position = position;
+            _target = target;
+            _direction = direction;
+            _speed = speed;
+            _life = life;
+        }
+
+        public bool Tick(List<EffectSprite> output)
+        {
+            _age++;
+            if (_life < _age) return false;
+            EffectDefinition.Line line = _running.Line;
+            Vector3 effect = _running.Sim.Size;
+            Vector3 scale = line.Scale.Keys.Count > 0
+                ? new Vector3(line.Scale.Value(_age, 0) / 64f * effect.X, line.Scale.Value(_age, 1) / 64f * effect.Y, 1f)
+                : new Vector3(effect.X, effect.Y, 1f);
+            float turn = line.Rotation.Value(_age, 0);
+            float red = line.Colour.Value(_age, 0) / 128f;
+            float green = line.Colour.Value(_age, 1) / 128f;
+            float blue = line.Colour.Value(_age, 2) / 128f;
+            float alpha = line.Alpha.Value(_age) / 255f;
+            Vector3 offset = line.Size.Keys.Count > 0
+                ? new Vector3(line.Size.Value(_age, 0) * EffectDefinition.Hundredth * scale.X, line.Size.Value(_age, 1) * EffectDefinition.Hundredth * scale.Y, 0f)
+                : Vector3.Zero;
+            _position += Direction() * _speed;
+            _fall += line.Gravity * 0.001f;
+            _position.Y -= _fall;
+            EffectDefinition.Picture? picture = Worn();
+            if (picture != null)
+                output.Add(new EffectSprite(picture, line.Blend, _position + offset, scale, turn, red, green, blue, alpha));
+            return true;
+        }
+
+        private Vector3 Direction()
+        {
+            int mode = _running.Line.Direction.Prefix.Count > 0 ? _running.Line.Direction.Prefix[0] & 0x0fff : 0;
+            if (mode >= 1 && mode <= 4)
+            {
+                Vector3 to = _target - _position;
+                return to.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(to);
+            }
+            if (mode == 0) return _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
+            return Forward;
+        }
+
+        private EffectDefinition.Picture? Worn()
+        {
+            EffectDefinition? definition = _running.Sim.Definition;
+            if (definition == null) return null;
+            IReadOnlyList<EffectDefinition.Worn> worn = _running.Line.Worn;
+            if (worn.Count == 0) return null;
+            int index = 0, time = 0;
+            for (int guard = 0; guard < 64; guard++)
+            {
+                if (index >= worn.Count) index = worn.Count - 1;
+                time += worn[index].Time;
+                if (_age < time) break;
+                int jump = worn[index].Jump;
+                if (jump == -2) break;
+                index = jump >= 0 ? jump : index + 1;
+            }
+            if (index >= worn.Count) index = worn.Count - 1;
+            if (index < 0) index = 0;
+            int picture = worn[index].Picture;
+            return definition.Pictures.TryGetValue(picture, out var held) ? held : null;
+        }
+    }
+}

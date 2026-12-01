@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System.Collections.Generic;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// A place of the game, as the installation names it: the map a script's jump shows, the stage script it runs and the
+/// actors it holds.
+/// </summary>
+public sealed class FieldPlace
+{
+    /// <summary>The place's number, which a script's jump names.</summary>
+    public int Id { get; }
+
+    /// <summary>The map the place shows, as the retail names it ("MC_VOK21"). Empty when it shows none.</summary>
+    public string Map { get; }
+
+    /// <summary>The stage script the place runs, as the retail names it ("ST0210"). Empty when it runs none.</summary>
+    public string Stage { get; }
+
+    /// <summary>The actors the place holds, by the name the installation holds their models under.</summary>
+    public IReadOnlyList<string> Actors { get; }
+
+    /// <summary>
+    /// The faces the place loads: the model of the face of each character, by the name the installation holds the
+    /// model of the character under.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Faces { get; }
+
+    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces)
+    {
+        Id = id;
+        Map = map;
+        Stage = stage;
+        Actors = actors;
+        Faces = faces;
+    }
+}
