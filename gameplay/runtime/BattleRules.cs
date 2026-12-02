@@ -61,8 +61,11 @@ public sealed class BattleCombatant
     /// <summary>Whether the unit holds a turn in the action stock it has not taken yet (flag 0x10).</summary>
     public bool Stocked { get; set; }
 
-    /// <summary>The wait the unit starts with and takes again after each turn (calcWct, without the turn's own delays).</summary>
-    public int FullWait => 180 - 9 * Agility;
+    /// <summary>What the techniques of the unit's turn add to its next wait, in agility steps (calcUP's 0x3e).</summary>
+    public int Delay { get; set; }
+
+    /// <summary>The wait the unit starts with and takes again after each turn (calcWct): 9 × (delay − agility) + 180.</summary>
+    public int FullWait => 9 * (Delay - Agility) + 180;
 
     public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
     {

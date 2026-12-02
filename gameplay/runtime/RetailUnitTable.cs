@@ -87,6 +87,16 @@ public sealed class RetailUnitTable
         return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? _data[at + 6] : 0;
     }
 
+    /// <summary>
+    /// How much technique <paramref name="technique"/> adds to its user's next wait, in agility steps: its record's eighth
+    /// byte, signed (calcPlusAglGet, which unitJobTypeAtk adds to the turn's delay).
+    /// </summary>
+    public int Delay(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 7] : 0;
+    }
+
     /// <summary>A battle section's offset: the table is loaded whole and its header names each section (word n of the file).</summary>
     private int Section(int word) => 4 * word + 4 <= _data.Length && word <= BitConverter.ToInt32(_data, 0) ? BitConverter.ToInt32(_data, 4 * word) : 0;
 

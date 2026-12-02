@@ -582,11 +582,16 @@ public sealed class BattleSession
         return damage;
     }
 
-    /// <summary>The technique in the unit's slot <paramref name="slot"/>, or zero.</summary>
+    /// <summary>
+    /// The technique in the unit's slot <paramref name="slot"/>, or zero; using it adds its delay to the unit's turn
+    /// (unitJobTypeAtk), which lengthens its next wait.
+    /// </summary>
     private int Technique(BattleCombatant unit, int slot)
     {
         int[] techniques = _state?.Units?.Techniques(unit.CharacterId) ?? Array.Empty<int>();
-        return slot >= 0 && slot < techniques.Length ? techniques[slot] : 0;
+        int technique = slot >= 0 && slot < techniques.Length ? techniques[slot] : 0;
+        if (technique > 0 && _state?.Units is { } units) unit.Delay += units.Delay(technique);
+        return technique;
     }
 
     /// <summary>The battle's units in the order of its unit table: the party's, then the enemies'.</summary>
@@ -620,6 +625,7 @@ public sealed class BattleSession
     {
         fighter.Stocked = false;
         fighter.Wait = fighter.FullWait;
+        fighter.Delay = 0;
         if (fighter.Alive && fighter.Poisoned)
         {
             int tick = Math.Max(1, fighter.MaxHp / 20);
