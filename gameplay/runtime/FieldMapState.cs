@@ -118,10 +118,14 @@ public sealed class FieldMapState
     private int _camera;
     private Point[][] _points = Array.Empty<Point[]>();
     /// <summary>A spline of 3D control points built by <c>Spline.create</c> and <c>Spline.setCtrlVertex</c>.</summary>
+    /// <summary>
+    /// A spline a script builds: the points it gives as (time, x, y, z) records, as a camera's move holds them.
+    /// </summary>
     private sealed class FieldSpline
     {
-        public readonly Vector3[] Points = new Vector3[SplinePoints / 3];
-        public int Count;
+        public float[] Points = [];
+        /// <summary>The frame the spline holds its last value from: the time of its last record.</summary>
+        public int Last => Points.Length >= 4 ? (int)Points[Points.Length / 4 * 4 - 4] : 0;
     }
 
     private enum SplineTarget { Position, Rotation, Scale }
@@ -131,13 +135,12 @@ public sealed class FieldMapState
         public FieldActor Actor { get; }
         public SplineTarget Target { get; }
         public FieldSpline Spline { get; }
-        public int Duration { get; }
         public bool Loop { get; }
         public int Elapsed { get; set; }
 
-        public ActorSpline(FieldActor actor, SplineTarget target, FieldSpline spline, int duration, bool loop)
+        public ActorSpline(FieldActor actor, SplineTarget target, FieldSpline spline, bool loop)
         {
-            Actor = actor; Target = target; Spline = spline; Duration = Math.Max(1, duration); Loop = loop;
+            Actor = actor; Target = target; Spline = spline; Loop = loop;
         }
     }
 
@@ -218,8 +221,6 @@ public sealed class FieldMapState
         public EffectSimulation Sim { get; init; } = new();
     }
 
-    /// <summary>The number of points a spline holds.</summary>
-    private const int SplinePoints = 64;
 
     /// <summary>
     /// The place the field's script sends the game to, when it names another one: the place, the entrance it goes to,
@@ -259,7 +260,10 @@ public sealed class FieldMapState
     /// <summary>
     /// The retail's screen: the window and the menu are placed on it, and the engine's dialogue layer is half of it.
     /// </summary>
-    private static readonly Vector2 RetailScreen = new(640, 480);
+    /// <summary>The retail's screen, which its scripts place windows in: 640 across and 448 lines down.</summary>
+    private static readonly Vector2 RetailScreen = new(640, 448);
+    /// <summary>Where the retail puts a window its script gives no location.</summary>
+    private static readonly Vector2 DefaultWindowLocation = new(36, 350);
 
     /// <summary>The channel the field's window speaks in, in the engine's own dialogue layer.</summary>
     private const string WindowChannel = "window";
@@ -419,7 +423,7 @@ public sealed class FieldMapState
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
             BuildOccluders(map.Surfaces, textures, mapPrefix);
-            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix));
+            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix, culled: false));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
         }
         else
@@ -1308,13 +1312,14 @@ public sealed class FieldMapState
         bool show = window != null && window.Open;
         if (show && window != null)
         {
-            Vector2? pos = window.X > 0 || window.Y > 0 ? new Vector2(window.X / 2f, window.Y / 2f) : null;
-            Vector2? size = pos != null
-                ? new Vector2(
-                    MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
-                    MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 56f))
-                : null;
-            var markerSize = size ?? new Vector2(300f, 64f);
+            // A window the script places nowhere stands where the retail's own does: across the foot of the screen,
+            // from 36, 350 (the longplay's tutorial windows span 36 to 616 across and 350 to 432 down).
+            var location = window.X > 0 || window.Y > 0 ? new Vector2(window.X, window.Y) : DefaultWindowLocation;
+            Vector2? pos = location / 2f;
+            Vector2? size = new Vector2(
+                MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
+                MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 40f));
+            var markerSize = size.Value;
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
             string text = window.Text.Trim('\r', '\n');
             string body = window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text;
@@ -2136,7 +2141,10 @@ public sealed class FieldMapState
             ["xeno/Stage.renderCommand(I)V"] = (_, call) => RenderLevel = call.Ints[0],
             ["xeno/Stage.clrBackBuffer()V"] = static (_, _) => { },
             ["xeno/Stage.setEffectRender(I)V"] = (_, call) => SetEffectRender(call.Ints[0] != 0),
-            ["xeno/Stage.setFade(IIFFF)V"] = (_, call) => StartFade(call.Ints[0] != 0, call.Ints[1], call.Floats[0], call.Floats[1], call.Floats[2]),
+            // A fade whose first number is one brings the stage in from its colour, and zero takes it out to it: the disc's
+            // only two calls, setFade(1, 0, black) at the head of the tutorial battles SCE010B00 and SCE010B01, show the
+            // stage at once (the longplay shows SCE010B00 on the simulator's floor).
+            ["xeno/Stage.setFade(IIFFF)V"] = (_, call) => StartFade(call.Ints[0] == 0, call.Ints[1], call.Floats[0], call.Floats[1], call.Floats[2]),
             ["xeno/Stage.setEventFade(IFFFIFFF)V"] = (_, call) => StartFade(call.Ints[1] != 0, call.Ints[0], call.Floats[3], call.Floats[4], call.Floats[5]),
 
             // The stage script's own camera: where it stands, how it is turned, how much it sees and how near it
@@ -2175,13 +2183,13 @@ public sealed class FieldMapState
                 _cameras[call.Ints[0]] = new CameraPreset(pitch, azimuth, 15f, fov, eye);
             },
             ["xeno/Camera.setCFPedestalHokan(II)V"] = (_, call) => SetCameraPedestalHokan(call.Ints[0], call.Ints[1] != 0),
-            ["xeno/Camera.fovSPL([FI)V"] = (scene, call) => { _cameraFovMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, -1); _scriptedCamera = true; },
-            ["xeno/Camera.viewSPL([FIII)V"] = (scene, call) => { _cameraViewMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, call.Ints[1] < 0 ? -1 : call.Ints[2]); _scriptedCamera = true; },
-            ["xeno/Camera.viewSPL([FI)V"] = (scene, call) => { _cameraViewMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, -1); _scriptedCamera = true; },
-            ["xeno/Camera.rotateSPL([FIII)V"] = (scene, call) => { _cameraRotateMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, call.Ints[1] < 0 ? -1 : call.Ints[2]); _scriptedCamera = true; },
-            ["xeno/Camera.rotateSPL([FI)V"] = (scene, call) => { _cameraRotateMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, -1); _scriptedCamera = true; },
-            ["xeno/Camera.transSPL([FIII)V"] = (scene, call) => { _cameraTransMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, call.Ints[1] < 0 ? -1 : call.Ints[2]); _scriptedCamera = true; },
-            ["xeno/Camera.transSPL([FI)V"] = (scene, call) => { _cameraTransMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, -1); _scriptedCamera = true; },
+            ["xeno/Camera.fovSPL([FI)V"] = (scene, call) => { _cameraFovMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
+            ["xeno/Camera.viewSPL([FIII)V"] = (scene, call) => { _cameraViewMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
+            ["xeno/Camera.viewSPL([FI)V"] = (scene, call) => { _cameraViewMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
+            ["xeno/Camera.rotateSPL([FIII)V"] = (scene, call) => { _cameraRotateMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
+            ["xeno/Camera.rotateSPL([FI)V"] = (scene, call) => { _cameraRotateMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
+            ["xeno/Camera.transSPL([FIII)V"] = (scene, call) => { _cameraTransMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
+            ["xeno/Camera.transSPL([FI)V"] = (scene, call) => { _cameraTransMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
 
             // The effects the stage script calls: where they stand, how they are turned, how big they are and the
             // flags the retail's own setter keeps.
@@ -2863,13 +2871,11 @@ public sealed class FieldMapState
     private static void SetVertex(NativeCall call)
     {
         if (call.This is not FieldSpline spline) return;
-        int at = call.Ints[0];
-        if (at < 0 || at >= spline.Points.Length) return;
-        if (call.References[0] is float[] coords && coords.Length >= 3)
-            spline.Points[at] = new Vector3(coords[0], coords[1], coords[2]);
-        else
-            spline.Points[at] = new Vector3(call.Ints[1], call.Ints[2], call.Ints[3]);
-        if (at + 1 > spline.Count) spline.Count = at + 1;
+        // The script gives the whole of its spline at once: an array of (time, x, y, z) records and three numbers
+        // after it; the spline runs to its last record, read as a camera's move is.
+        if (call.References[0] is not float[] points || points.Length < 4) return;
+        spline.Points = (float[])points.Clone();
+
     }
 
     private void StartFade(bool fadeOut, int frames, float r, float g, float b)
@@ -2902,9 +2908,10 @@ public sealed class FieldMapState
 
     private void StartSpline(object? peer, SplineTarget target, object? splineObj, int frames, bool loop)
     {
-        if (ActorOf(peer) is not { } actor || splineObj is not FieldSpline spline || spline.Count == 0) return;
+        // The number after the spline is its kind (16 a move, 56 a turn, 7 a scale on the disc), not its length.
+        if (ActorOf(peer) is not { } actor || splineObj is not FieldSpline spline || spline.Points.Length < 4) return;
         _splines.RemoveAll(track => ReferenceEquals(track.Actor, actor) && track.Target == target);
-        _splines.Add(new ActorSpline(actor, target, spline, frames, loop));
+        _splines.Add(new ActorSpline(actor, target, spline, loop));
     }
 
     private void AdvanceSplines()
@@ -2913,15 +2920,14 @@ public sealed class FieldMapState
         {
             var track = _splines[i];
             track.Elapsed++;
-            float t = Math.Clamp((float)track.Elapsed / track.Duration, 0f, 1f);
-            Vector3 value = SampleSpline(track.Spline, t);
+            Vector3 value = new SceneStageState.CameraMove(track.Spline.Points, 0).At(track.Elapsed);
             switch (track.Target)
             {
                 case SplineTarget.Position: track.Actor.Position = value; break;
                 case SplineTarget.Rotation: track.Actor.Turn = value; break;
                 case SplineTarget.Scale: track.Actor.Scale = value; break;
             }
-            if (track.Elapsed >= track.Duration)
+            if (track.Elapsed >= track.Spline.Last)
             {
                 if (track.Loop) track.Elapsed = 0;
                 else _splines.RemoveAt(i);
@@ -2929,8 +2935,8 @@ public sealed class FieldMapState
         }
     }
 
-    private static SceneStageState.CameraMove? FieldCameraSpline(float[]? points, long start, int end) =>
-        points == null || points.Length < 4 ? null : new SceneStageState.CameraMove(points, start, end);
+    private static SceneStageState.CameraMove? FieldCameraSpline(float[]? points, long start) =>
+        points == null || points.Length < 4 ? null : new SceneStageState.CameraMove(points, start);
 
     private void AdvanceScriptedCamera()
     {
@@ -2958,13 +2964,6 @@ public sealed class FieldMapState
         _portableField.SetCameraPerspective(Math.Clamp(_cameraFov, 1f, 179f), _cameraNear, _cameraFar);
     }
 
-    private static Vector3 SampleSpline(FieldSpline spline, float t)
-    {
-        if (spline.Count <= 1) return spline.Points[0];
-        float scaled = t * (spline.Count - 1);
-        int index = Math.Min((int)scaled, spline.Count - 2);
-        return Vector3.Lerp(spline.Points[index], spline.Points[index + 1], scaled - index);
-    }
 
     /// <summary>Places an actor at one of the map's points, as the stage script asks.</summary>
     private void PlaceAt(SceneScript scene, NativeCall call)

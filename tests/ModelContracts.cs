@@ -122,8 +122,10 @@ public partial class ModelContracts : Node
                 throw new InvalidOperationException($"The head should take the window at 768, 128 through the palette at 992, not {registers.WindowX}, {registers.WindowY} through {registers.Palette}.");
             foreach (var group in converted)
                 foreach (var part in group.Parts)
+                    // A window that is a mask repeats its picture across the triangle, whose coordinates run as far as
+                    // the retail's do; a plain window holds them.
                     foreach (var coordinate in part.Uv)
-                        if (coordinate.X < 0 || coordinate.X > 1 || coordinate.Y < 0 || coordinate.Y > 1)
+                        if ((part.Texture.MaskU == 0 && (coordinate.X < 0 || coordinate.X > 1)) || (part.Texture.MaskV == 0 && (coordinate.Y < 0 || coordinate.Y > 1)))
                             throw new InvalidOperationException($"A texture coordinate of {group.Name} lies outside its window.");
 
             // The sheet the character wears: the face the head draws is a 128 x 128 square of skin colours.

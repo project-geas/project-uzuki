@@ -81,6 +81,8 @@ Six blocks on the disc name their bounds the other way round (a low bound of 47,
 
 The texture coordinate is absolute over the whole texture — texel u = s · TW, texel v = t · TH — and folds into the window; it is not relative to the window. The map's mode bits and this rule agree on every one of its 408 runs, and every window so named lands on real content of the sheet.
 
+A mask folds every coordinate back into its window, however far the coordinate runs, so a triangle whose coordinates run across several windows' widths shows the window's picture repeated across it: the opening's chain-link fence (`fence1` of `MC_VOK23`, a 64 × 64 window under the mask 63) runs some 219 texels, three and a half repeats, over each panel. The installer keeps such a triangle's coordinates as they run, from the window its lowest coordinate starts in, and marks the surface's axes as repeating (bits 1 and 2 of the installed surface's flags); a surface packed with others into one picture cannot repeat, and draws each triangle with the one window it starts in.
+
 ## Field places
 
 A place of the field is a text file of its own, `scene\cfNNNN.txt` (`scene\evNNNN.txt` for a cutscene), and the file is named after the place's number. It opens with `#scn` and closes with `#end`; between them every line names one of the retail's 23 scene commands, either on its own or with the number of the buffer it fills in front of it. A comment runs from a semicolon to the end of the line, and the retail ignores a command it does not know.

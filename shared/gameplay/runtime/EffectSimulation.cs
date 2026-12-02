@@ -27,7 +27,8 @@ public readonly record struct EffectSprite(
 /// </summary>
 public sealed class EffectSimulation
 {
-    private static readonly Vector3 Forward = new(0f, 0f, -1f);
+    /// <summary>The way a particle moves when its line names no direction of its own: up, as the opening's fires rise.</summary>
+    private static readonly Vector3 Forward = new(0f, 1f, 0f);
 
     public EffectDefinition? Definition { get; set; }
     public Vector3 Size { get; set; } = Vector3.One;

@@ -47,6 +47,9 @@ public partial class GameplayRender : Node
             title.Field.State.Vitals(1).TechPoints = 40;
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 210, 1);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 210.");
+            // The tutorial opens with its first window: wait for it and capture the room as the retail first shows it.
+            for (int i = 0; i < 240 && title.Field.Window is not { Waiting: true }; i++) await Frames(1);
+            await Capture(Path.Combine(outDir, "saga-live-2-place210-intro.png"), "Place210Intro");
             // Dismiss Place 210 intro tutorial dialogue with ps_circle until player regains control
             for (int i = 0; i < 120 && (!title.Field.HasControl || title.Field.Window is { Waiting: true }); i++)
             {
@@ -149,6 +152,11 @@ public partial class GameplayRender : Node
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         var image = GetViewport().GetTexture().GetImage();
+        // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
+        if (GetViewport().UseHdr2D)
+            for (int y = 0; y < image.GetHeight(); y++)
+                for (int x = 0; x < image.GetWidth(); x++)
+                    image.SetPixel(x, y, image.GetPixel(x, y).LinearToSrgb());
         int lit = 0;
         for (int y = 0; y < image.GetHeight(); y += 4)
             for (int x = 0; x < image.GetWidth(); x += 4)

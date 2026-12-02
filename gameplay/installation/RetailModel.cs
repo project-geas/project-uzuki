@@ -53,6 +53,9 @@ public static class RetailModel
     /// <summary>Where the model holds the number of its parts, whose own matrices its table of skin joints follows.</summary>
     private const int PartCount = 0x40;
 
+    /// <summary>Where the model holds the offset of its parts' own matrices, which place each part in the model.</summary>
+    private const int PartMatrices = 0x50;
+
     /// <summary>Where the group's own table of matrix indices is, and how many entries it holds.</summary>
     private const int MatrixIndices = 0x30, MatrixIndexCount = 32;
 
@@ -72,7 +75,7 @@ public static class RetailModel
     public const int NoGroup = -1;
 
     /// <summary>The group's own structure: its payload's offset and size, its flags, its material opacity, its texture and shader names.</summary>
-    private const int PayloadOffset = 0x24, PayloadSize = 0x28, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, TextureName = 0x150, ShaderName = 0x170;
+    private const int PayloadOffset = 0x24, PayloadSize = 0x28, GroupPart = 0x2c, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, TextureName = 0x150, ShaderName = 0x170;
 
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
@@ -164,6 +167,23 @@ public static class RetailModel
         int samples = Word(model, SampleCount);
         var bindings = new RetailJoint.JointTransform[samples];
         for (int index = 0; index < samples; index++) bindings[index] = Matrix(model, Word(model, MatrixBinding) + index * 64);
+        // A model without skin joints (a map, or an object drawn whole) holds each group in the space of the part it
+        // is drawn as, and the group stands where that part's matrix places it.
+        if (samples == 0)
+            foreach (var group in groups)
+            {
+                var place = Matrix(model, Word(model, PartMatrices) + group.Part * 64);
+                foreach (var part in group.Parts)
+                {
+                    for (int index = 0; index < part.Vertices.Count; index++)
+                        part.Vertices[index] = place.Origin + place.Basis.Transform(part.Vertices[index]);
+                    for (int index = 0; index < part.Normals.Count; index++)
+                    {
+                        var turned = place.Basis.Transform(part.Normals[index]);
+                        if (turned.LengthSquared() > 0f) part.Normals[index] = Vector3.Normalize(turned);
+                    }
+                }
+            }
         // The model's bones: the skin joints its vertices are bound to are counted from the base the retail counts
         // them from, which is the number of the model's parts, twice over, and one.
         int parts = Word(model, PartCount);
@@ -199,7 +219,7 @@ public static class RetailModel
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Group = apart ? index : NoGroup };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Group = apart ? index : NoGroup, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -317,6 +337,17 @@ public static class RetailModel
             // The surface's own coordinates move into the place its window has in the packed picture.
             if (window >= 0)
             {
+                // A packed picture does not repeat: a triangle whose picture repeats across it is drawn with the one
+                // window its coordinates start in.
+                if (surface.WrapU || surface.WrapV)
+                    for (int vertex = 0; vertex + 2 < surface.Uv.Count; vertex += 3)
+                    {
+                        var start = new Vector2(
+                            surface.WrapU ? MathF.Floor(MathF.Min(surface.Uv[vertex].X, MathF.Min(surface.Uv[vertex + 1].X, surface.Uv[vertex + 2].X))) : 0f,
+                            surface.WrapV ? MathF.Floor(MathF.Min(surface.Uv[vertex].Y, MathF.Min(surface.Uv[vertex + 1].Y, surface.Uv[vertex + 2].Y))) : 0f);
+                        for (int corner = vertex; corner < vertex + 3; corner++)
+                            surface.Uv[corner] = Vector2.Clamp(surface.Uv[corner] - start, Vector2.Zero, Vector2.One);
+                    }
                 var place = places[window];
                 for (int vertex = 0; vertex < surface.Uv.Count; vertex++)
                 {
@@ -404,10 +435,12 @@ public static class RetailModel
         /// </summary>
         public List<Part> Parts { get; } = [];
 
+        /// <summary>The part the group is drawn as, whose matrix places it in the model.</summary>
+        public int Part { get; init; }
+
         /// <summary>
-        /// The group's own table of matrix indices: the first names the part of the model the group is drawn as, and
-        /// the rest name the skin joints the group's vertices are bound to. A group with no skin joints is drawn as it
-        /// lies.
+        /// The group's own table of matrix indices: the first names the part the group is drawn as, counted from one,
+        /// and the rest name the skin joints the group's vertices are bound to.
         /// </summary>
         public IReadOnlyList<int> Matrices { get; init; } = System.Array.Empty<int>();
 
@@ -499,6 +532,15 @@ public static class RetailModel
 
         /// <summary>The texture registers the surface is drawn with.</summary>
         public Texture Texture { get; init; } = new();
+
+        /// <summary>
+        /// Whether the picture repeats across the surface horizontally: its window is a mask, which folds the
+        /// coordinate back into the window however far it runs, and the surface's coordinates run past the window.
+        /// </summary>
+        public bool WrapU { get; init; }
+
+        /// <summary>Whether the picture repeats across the surface vertically, as <see cref="WrapU"/> says of the other axis.</summary>
+        public bool WrapV { get; init; }
 
         /// <summary>Whether the retail draws the surface without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
@@ -610,6 +652,13 @@ public static class RetailModel
         {
             float min = MathF.Min(a, MathF.Min(b, c));
             float max = MathF.Max(a, MathF.Max(b, c));
+            // A mask folds every coordinate back into its window, so a triangle runs across as many windows as its
+            // coordinates do, and the picture repeats across it (the opening's fences hold three and a half of them).
+            if (mask > 0)
+            {
+                float shift = MathF.Floor(min / (mask + 1)) * (mask + 1);
+                return ((a - shift) / size, (b - shift) / size, (c - shift) / size);
+            }
             if (max - min <= size + 1e-3f)
             {
                 float period = mask > 0 ? mask + 1 : size;
@@ -667,6 +716,7 @@ public static class RetailModel
             // blocks with per-vertex normal indices are lit by point lights instead.
             Unshaded = map && (flags & NormalIndices) == 0,
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
+            Part = Word(model, offset + GroupPart),
             Matrices = matrices,
             Bones = Bones(matrices),
         };
@@ -1059,7 +1109,9 @@ public static class RetailModel
         data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16 | data[offset + 3] << 24;
 
     /// <summary>Converts retail surfaces into a backend-free <see cref="PortableModel"/> preserving PS2 GS overbright vertex colours and CW front-face winding.</summary>
-    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "")
+    /// <param name="culled">Whether the back faces are left out. The retail draws a map's faces from both sides (the opening's
+    /// buildings show their walls from within), and a character's from the front only.</param>
+    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true)
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
@@ -1069,11 +1121,13 @@ public static class RetailModel
             var positions = src.Vertices.ToArray();
             var normals = src.Normals.ToArray();
             var uvs = src.Uv.ToArray();
+            // The GS multiplies a texel by its vertex colour in the values the screen shows; the engine multiplies
+            // in linear light, so the colours are given as the light their display values stand for.
             var floatColors = new Vector4[src.Colors.Count];
             for (int i = 0; i < src.Colors.Count; i++)
             {
                 var c = src.Colors[i];
-                floatColors[i] = new Vector4(c.R, c.G, c.B, c.A);
+                floatColors[i] = new Vector4(Linear(c.R), Linear(c.G), Linear(c.B), c.A);
             }
             var bones = src.Bones.Count > 0 ? src.Bones.ToArray() : Array.Empty<int>();
             var weights = src.Weights.Count > 0 ? src.Weights.ToArray() : Array.Empty<float>();
@@ -1099,10 +1153,12 @@ public static class RetailModel
                 TextureName = src.TextureName,
                 Blend = "opaque",
                 Unlit = src.Unshaded,
-                Cull = src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "none" : "back",
+                Cull = culled && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
                 Positions = positions,
                 Normals = normals,
                 Uvs = uvs,
+                WrapU = src.WrapU,
+                WrapV = src.WrapV,
                 FloatColours = floatColors,
                 Bones = bones,
                 Weights = weights,
@@ -1110,4 +1166,8 @@ public static class RetailModel
         }
         return new PortableModel { TexturePrefix = texturePrefix, Surfaces = list };
     }
+
+    /// <summary>The linear light a display value stands for (the sRGB transfer, continued above one for the GS's overbright colours).</summary>
+    private static float Linear(float shown) =>
+        shown <= 0.04045f ? shown / 12.92f : MathF.Pow((shown + 0.055f) / 1.055f, 2.4f);
 }

@@ -74,7 +74,7 @@ public partial class MapRender : Node
             var portable = new Wol.Engine.World.GodotPortableFieldPresentation(field);
             var doc = new Wol.Engine.World.PortableFieldDocument
             {
-                Models = new[] { RetailModel.ToPortableModel(surfaces) },
+                Models = new[] { RetailModel.ToPortableModel(surfaces, culled: false) },
                 Objects = new[] { new Wol.Engine.World.PortableSceneObject("0", 0, System.Numerics.Vector3.Zero, System.Numerics.Vector3.Zero, System.Numerics.Vector3.One, true) },
             };
             if (!portable.LoadField(doc, materials)) throw new InvalidOperationException("The engine refused the converted map.");
@@ -104,6 +104,11 @@ public partial class MapRender : Node
                 await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             }
             using var drawn = GetViewport().GetTexture().GetImage();
+            // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
+            if (GetViewport().UseHdr2D)
+                for (int y = 0; y < drawn.GetHeight(); y++)
+                    for (int x = 0; x < drawn.GetWidth(); x++)
+                        drawn.SetPixel(x, y, drawn.GetPixel(x, y).LinearToSrgb());
             if (drawn.GetWidth() < 8 || drawn.GetHeight() < 8) throw new InvalidOperationException("The picture has no size.");
             // The maps the retail lights with its own point lights are dark until those lights are converted, so the
             // picture is checked for any light at all.

@@ -38,6 +38,9 @@ public partial class GazeContracts : Node
             var held = new List<object?>();
             var peer = natives["xeno/Chr.setPeer(Ljava/lang/Object;)V"]!;
             natives["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = (scene, call) => { held.Add(call.This); peer(scene, call); };
+            // A body is given its peer by the toolkit, and its face by the peer of its face.
+            var loaded = natives["xeno/util/Toolkit.getPeer(Ljava/lang/Object;)Ljava/lang/Object;"]!;
+            natives["xeno/util/Toolkit.getPeer(Ljava/lang/Object;)Ljava/lang/Object;"] = (scene, call) => { held.Add(call.References[0]); loaded(scene, call); };
             using var document = JsonDocument.Parse(content.OpeningScenes[1]);
             var script = new SceneScript(document.RootElement, natives);
             script.Start();
@@ -57,6 +60,11 @@ public partial class GazeContracts : Node
             }
             if (character == null) throw new InvalidOperationException("The scene holds no character with a head.");
             var characterRig = stage.RigOf(actor)!;
+            // The character's own motion is held still, so that the head turns only with its look.
+            var still = new NativeCall { This = character };
+            still.Ints[0] = 1;
+            natives["xeno/Chr.setMotNoUpdate(I)V"]!(script, still);
+            for (int tick = 0; tick < 2; tick++) { script.Advance(); stage.Advance(script.Tick); }
             var before = Yaw(characterRig.WorldPose(characterRig.Head));
 
             // The character looks at a point to its own left, and turns its head at the retail's own speed.
