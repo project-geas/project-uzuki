@@ -356,6 +356,10 @@ public sealed class BattleSession
     /// table at 0xa469c0 as it goes.
     /// </summary>
     private readonly List<(int Unit, int Value, bool Critical, int Ticks)> _figures = new();
+
+    /// <summary>The member whose technique is playing, whose next step the command list offers.</summary>
+    private BattleCombatant? _comboMember;
+    private int _comboStep;
     private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage)
@@ -374,7 +378,13 @@ public sealed class BattleSession
         // The technique's effect (scenarioEffCall) bursts on the unit it reaches as the first strike lands: the
         // longplay's Firecracker flashes and bursts on its Drone with the damage, 0.9 s into Shion's motion.
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () => Play(actor, motion)));
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () =>
+        {
+            Play(actor, motion);
+            // While a member's technique plays, the list offers the next step (menuKeyGuideDisp).
+            int slot = _state?.Units?.Techniques(actor.CharacterId) is { } slots ? Array.IndexOf(slots, technique) : -1;
+            if (_party.Contains(actor) && slot is 0 or 1) (_comboMember, _comboStep) = (actor, slot + 1);
+        }));
         for (int hit = 0; hit < hits.Length; hit++)
         {
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
@@ -409,6 +419,7 @@ public sealed class BattleSession
         _shows.Enqueue((1, actor, technique, null, 30, () =>
         {
             Play(actor, 1, loop: true);
+            _comboMember = null;
             if (!kills) Play(target, 1, loop: true);
             else if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _departed.Add(gone);
             if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
@@ -1393,7 +1404,7 @@ public sealed class BattleSession
         // on 16 letters from 2 across and 3 down.
         if (target != null && mapOpen)
         {
-            Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, 0.75f), "mix");
+            Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
             float letter = 8 + 2 + (16 - target.Name.Length) * 5;
             foreach (char character in target.Name)
@@ -1402,7 +1413,8 @@ public sealed class BattleSession
                 letter += 10;
             }
         }
-        if (active != null && mapOpen) Commands(active, Put);
+        if (active != null && mapOpen) Commands(active, 0, Put);
+        else if (_comboMember is { Alive: true } combo) Commands(combo, _comboStep, Put);
         if (_bannerX is { } bannerX)
         {
             Put("battle_crit_plate", bannerX, BannerY, 132, 24);
@@ -1662,12 +1674,18 @@ public sealed class BattleSession
     /// <summary>The game's text font, as the installer saves it.</summary>
     private const string FontPicture = "system_font";
 
-    /// <summary>The colours menuGuideFrameDisp tints its bar with (0xa468f0): a technique, a special technique, a menu.</summary>
+    /// <summary>
+    /// The colours menuGuideFrameDisp tints its bar with (0xa468f0: 0x18, 0x18, 0x50 for a technique, 0x50, 0x18, 0x40
+    /// for a special one and 0x18, 0x50, 0x18 for the menu, in 128ths), over the ground it darkens to a quarter. The GS
+    /// darkens and adds in the screen's own values, the canvas in linear light, so the ground is darkened by
+    /// <see cref="BarShade"/> and the tints are the ones that land on the longplay's bars over the floor (925.7 s).
+    /// </summary>
+    private const float BarShade = 0.95f;
     private static readonly System.Numerics.Vector4[] BarTints =
     {
-        new(0x18 / 128f, 0x18 / 128f, 0x50 / 128f, 1f),
-        new(0x50 / 128f, 0x18 / 128f, 0x40 / 128f, 1f),
-        new(0x18 / 128f, 0x50 / 128f, 0x18 / 128f, 1f),
+        new(0.588f, 0.326f, 0.813f, 1f),
+        new(0.909f, 0.045f, 0.631f, 1f),
+        new(0.741f, 1f, 0.619f, 1f),
     };
 
     /// <summary>
@@ -1678,21 +1696,25 @@ public sealed class BattleSession
     /// special one and green for the menu; and the command's name over it, ten pixels a letter, centred on 17 letters
     /// from 2 across and 3 down. The square and the triangle hold the member's first two techniques (keyCmd2tid reads
     /// its slots), the cross opens the menu; the circle's command is not offered at the start of a battle. Under the
-    /// list, at 8, 424, the strip that names L1 and R1.
+    /// list, at 8, 424, the strip that names L1 and R1. While the member's first technique plays, the list is the next
+    /// step's, by the key guide table at 0xa3f650: after the square (state 1) the square and the triangle hold
+    /// commands 3 and 4, after the triangle (state 2) commands 6 and 5, and the cross ends the turn (commands 11 and
+    /// 12). The longplay's Firecracker, Shion's triangle, is followed by Spin Kick, Cherry Bomb and End.
     /// </summary>
-    private void Commands(BattleCombatant member, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
+    private void Commands(BattleCombatant member, int step, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
     {
         var techniques = _state?.Units?.Techniques(member.CharacterId) ?? new int[RetailUnitTable.TechniqueSlots];
         string Named(int technique) => _state?.TechniqueNames is { } names && technique >= 1 && technique <= names.Length ? names[technique - 1] : "";
         var rows = new List<(int Key, string Name, int Colour)>();
-        if (techniques[0] > 0) rows.Add((1, Named(techniques[0]), _state!.Units!.Special(techniques[0]) ? 1 : 0));
-        if (techniques[1] > 0) rows.Add((2, Named(techniques[1]), _state!.Units!.Special(techniques[1]) ? 1 : 0));
-        rows.Add((3, "Menu", 2));
+        var (square, triangle) = step switch { 1 => (2, 3), 2 => (5, 4), _ => (0, 1) };
+        if (techniques[square] > 0) rows.Add((1, Named(techniques[square]), _state!.Units!.Special(techniques[square]) ? 1 : 0));
+        if (techniques[triangle] > 0) rows.Add((2, Named(techniques[triangle]), _state!.Units!.Special(techniques[triangle]) ? 1 : 0));
+        rows.Add((3, step == 0 ? "Menu" : "End", 2));
         float x = 8, y = 292;
         foreach (var (key, name, colour) in rows)
         {
             put($"battle_key_{key}", x, y, 24, 24, null, "mix");
-            put("battle_bar", x + 24, y, 173, 24, new System.Numerics.Vector4(0f, 0f, 0f, 0.75f), "mix");
+            put("battle_bar", x + 24, y, 173, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             put("battle_bar", x + 24, y, 173, 24, BarTints[colour], "add");
             float letter = x + 24 + 2 + (17 - name.Length) * 5;
             foreach (char character in name)
