@@ -242,6 +242,20 @@ public sealed class RetailCatalog : IDisposable
     public string[]? BattleModels() => InstalledPath("battle/models") is { } path ? File.ReadAllLines(path) : null;
 
     /// <summary>
+    /// The model weapon <paramref name="weapon"/> is drawn with (dataPackWpnMdlNameGet), as an actor's name under
+    /// <c>weapon/</c>, or null when the battle names no model for it or none is installed.
+    /// </summary>
+    public string? WeaponModel(int weapon)
+    {
+        if (InstalledPath("battle/weapons") is not { } path) return null;
+        foreach (string line in File.ReadAllLines(path))
+            if (line.Split(' ') is [var number, var name] && number == weapon.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                foreach (string kind in new[] { "pc", "enemy", "robo" })
+                    if (HasAsset($"actor/weapon/{kind}/{name}")) return $"weapon/{kind}/{name}";
+        return null;
+    }
+
+    /// <summary>
     /// The monster sets of the battles fought on map <paramref name="map"/>: the AI file the battle overlay's table
     /// names for that map (its default file for map 0); null when the table does not name the map or none is installed.
     /// </summary>
@@ -292,9 +306,9 @@ public sealed class RetailCatalog : IDisposable
     /// <remarks>
     /// The timing table (dataMtdRead) opens with the offset of its index: pairs of a motion number and the offset of its
     /// cues, ended by a zero. A motion's cues are a kind, a count and that many frames, ended by a zero kind; kind 1 is a
-    /// strike (calcHitMotChk).
+    /// strike (calcHitMotChk), kind 2 draws the unit's weapon (scenarioMtd, spWepDispOn) and kind 3 puts it away.
     /// </remarks>
-    public (int Frames, int[] Hits)? BattleMotionTiming(string model, int motion)
+    public (int Frames, int[] Hits, int[] Draws, int[] Stows)? BattleMotionTiming(string model, int motion)
     {
         string name = model[(model.LastIndexOf('/') + 1)..];
         if (!_battleMotions.TryGetValue(name, out var held))
@@ -305,6 +319,8 @@ public sealed class RetailCatalog : IDisposable
         }
         if (held.Pack is not { } pack || motion < 1 || motion > pack.Count || pack.Motions[motion - 1] is not { } curve) return null;
         var hits = new List<int>();
+        var draws = new List<int>();
+        var stows = new List<int>();
         if (held.Timing is { Length: >= 2 } table)
         {
             short Half(int at) => at >= 0 && at + 2 <= table.Length ? BitConverter.ToInt16(table, at) : (short)0;
@@ -312,12 +328,12 @@ public sealed class RetailCatalog : IDisposable
             {
                 if (Half(index) != motion) continue;
                 for (int cue = Half(index + 2) & ~1; Half(cue) != 0; cue += 4 + 2 * Math.Max(0, (int)Half(cue + 2)))
-                    if (Half(cue) == 1)
-                        for (int frame = 0; frame < Half(cue + 2); frame++) hits.Add(Half(cue + 4 + 2 * frame));
+                    if ((Half(cue) switch { 1 => hits, 2 => draws, 3 => stows, _ => null }) is { } cues)
+                        for (int frame = 0; frame < Half(cue + 2); frame++) cues.Add(Half(cue + 4 + 2 * frame));
                 break;
             }
         }
-        return (curve.Frames, hits.ToArray());
+        return (curve.Frames, hits.ToArray(), draws.ToArray(), stows.ToArray());
     }
 
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;

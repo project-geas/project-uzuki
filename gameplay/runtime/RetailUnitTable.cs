@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Wol.Games.Saga.Runtime;
@@ -118,6 +119,34 @@ public sealed class RetailUnitTable
     /// defence (halfword 0x1c, calcPhyDefGet) and the accessories' (byte 0x0c; the table's word 11, 16 bytes an
     /// accessory) with their ether defence (byte 0x0d, calcMagDefGet).
     /// </summary>
+    /// <summary>
+    /// The weapons character <paramref name="character"/> starts with (section 17, dataDefEquipGet): for each of the
+    /// three weapon slots holding one, the weapon's number and the accessory its model hangs on (ACT_setArms finds the
+    /// joint in the character's skeleton's accessory list).
+    /// </summary>
+    public IReadOnlyList<(int Weapon, int Accessory)> Weapons(int character)
+    {
+        var held = new List<(int, int)>();
+        int at = Section(17) + (character - 1) * 32;
+        if (character < 1 || Section(17) <= 0 || at + 32 > _data.Length) return held;
+        for (int slot = 0; slot < 3; slot++)
+            if (BitConverter.ToInt16(_data, at + 6 * slot) is var weapon and > 0) held.Add((weapon, _data[at + 6 * slot + 2]));
+        return held;
+    }
+
+    /// <summary>
+    /// Whether weapon <paramref name="weapon"/> is drawn as the battle starts (dataUnitFileLoad2Sub): a weapon's model is
+    /// made hidden and then shown, unless it is weapon 12 or the technique its record names (halfword 0x14, section 3's
+    /// 24-byte records) is of kind 6 (the record's byte 0x11); those wait for a motion's cue to show them.
+    /// </summary>
+    public bool WeaponDrawn(int weapon)
+    {
+        int record = Section(7) + (weapon - 1) * 32;
+        if (weapon == 12 || weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length) return weapon != 12;
+        int technique = BitConverter.ToInt16(_data, record + 0x14), at = Section(3) + (technique - 1) * 24;
+        return technique < 1 || Section(3) <= 0 || at + 24 > _data.Length || _data[at + 0x11] != 6;
+    }
+
     public (int Attack, int Defence, int EtherDefence) Equipment(int character)
     {
         int entries = Section(17), weapons = Section(7), accessories = Section(11);

@@ -82,6 +82,16 @@ public sealed class RetailRigState
     public int Face => _face;
     public IReadOnlyList<int> Eyes => _eyes;
     public int Joint(int bone) => _joints[bone];
+
+    /// <summary>The frame the motion stands at, at 30 frames a second.</summary>
+    public float Frame => _frame;
+
+    /// <summary>Where joint <paramref name="joint"/> of the skeleton stands in the model's space, as the motion poses it.</summary>
+    public RetailJoint.JointTransform JointPose(int joint) => joint >= 0 && joint < _global.Length ? _global[joint] : RetailJoint.JointTransform.Identity;
+
+    /// <summary>The joint accessory <paramref name="accessory"/> hangs on (JNT_getAccessories), or −1 when there is none.</summary>
+    public int AccessoryJoint(int accessory) =>
+        accessory >= 0 && accessory < _skeleton.Accessories.Count && _skeleton.Accessories[accessory] > 0 ? _skeleton.Accessories[accessory] : -1;
     public int Parent(int bone) => _parents[bone];
     public RetailJoint.JointTransform Rest(int bone) => _skeleton.Rest[_joints[bone]];
     public RetailJoint.JointTransform LocalRest(int bone) =>

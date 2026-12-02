@@ -251,7 +251,10 @@ public sealed class GameSession : IDisposable
             if (_catalog.BattleModels() is { } battleModels)
                 // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
                 _field.StandBattle(Battle.Party.Concat(Battle.Enemies)
-                    .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place)));
+                    .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
+                        (IReadOnlyList<(string, int, bool)>)(Battle.Party.Contains(fighter) && _field.State.Units is { } units
+                            ? units.Weapons(fighter.CharacterId).Select(w => (_catalog.WeaponModel(w.Weapon) ?? "", w.Accessory, units.WeaponDrawn(w.Weapon))).Where(w => w.Item1.Length > 0).ToList()
+                            : new List<(string, int, bool)>()))));
             return;
         }
         if (Stage == GameStage.Field && !Battle.Active && !FieldMenu.ShopOpen && _field.PendingShop >= 0)

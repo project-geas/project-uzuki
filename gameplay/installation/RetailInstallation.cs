@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 31;
+    public const int Schema = 32;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -174,6 +174,20 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllLines(Path.Combine(stage, "battle", "models.txt"), characters);
                 files["battle/models"] = "battle/models.txt";
+                // The weapons' models: the table at 0xa3ebb8 (dataPackWpnMdlNameGet) pairs a weapon's number with its
+                // model's name, a word each, up to a zero number; a line here for each, the number and then the name.
+                var weaponModels = new List<string>();
+                for (int pair = 0; ; pair++)
+                {
+                    int at = OverlayOffset(battleOverlay, 0xa3ebb8 + pair * 8);
+                    uint number = BitConverter.ToUInt32(battleOverlay, at), name = BitConverter.ToUInt32(battleOverlay, at + 4);
+                    if (number == 0) break;
+                    int text = OverlayOffset(battleOverlay, (int)name), end = text;
+                    while (end < battleOverlay.Length && battleOverlay[end] != 0) end++;
+                    weaponModels.Add($"{number} {System.Text.Encoding.ASCII.GetString(battleOverlay, text, end - text)}");
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "weapons.txt"), weaponModels);
+                files["battle/weapons"] = "battle/weapons.txt";
 
                 // The battle maps' AI files, which hold each map's monster sets: thinkMapGet (0xa1ced8) finds the file
                 // whose number is the index of the battle map in its table at 0xa3e8e8 (100 words); file 0 serves the

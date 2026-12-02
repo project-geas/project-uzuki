@@ -861,15 +861,18 @@ public sealed class FieldMapState
     /// table it names (x toward the enemies, z across; the party's rows mirrored), the party facing the enemies and the
     /// enemies facing the party. The player's own actor is the party member drawn with the player's model.
     /// </summary>
-    /// <param name="units">Each unit's model and place.</param>
-    public void StandBattle(IEnumerable<(string Model, int Place)> units)
+    /// <param name="units">
+    /// Each unit's model, place, and the weapons it carries: each one's model, the accessory it hangs on and whether it
+    /// is drawn as the battle starts.
+    /// </param>
+    public void StandBattle(IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
     {
         if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
         var (centre, toward) = BattleFrame();
         var across = new Vector3(toward.Z, 0f, -toward.X);
         string playerKey = _playerId.ToString();
         _battleUnits.Clear();
-        foreach (var (model, place) in units)
+        foreach (var (model, place, weapons) in units)
         {
             _battleUnits.Add(null);
             if (model.Length == 0 || Math.Abs(place) >= places.Length) continue;
@@ -885,27 +888,95 @@ public sealed class FieldMapState
                 _portableField.SetActorBasisTransform(playerKey, at, basis);
                 FollowFaces();
                 StandBattleUnit(playerKey, model);
+                ArmBattleUnit(playerKey, weapons);
                 continue;
             }
-            if (!_catalog.HasAsset($"actor/{model}")) continue;
-            var held = _catalog.Actor(model);
-            string prefix = $"actor/{model}/";
-            var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
-            foreach (var surface in held.Surfaces)
-                if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
-                    textures[prefix + surface.TextureName] = _loadImage!($"actor/{model}/{surface.TextureName}");
-            if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix) }, textures)) continue;
-            string id = "battle" + _battleActors.Count;
-            if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) continue;
-            _battleActors.Add(id);
-            _portableField.SetActorBasisTransform(id, at, basis);
-            if (Skeleton(model) is { } skeleton)
+            if (AddBattleActor(model, at, basis) is not { } id) continue;
+            if (_rigs.ContainsKey(id)) StandBattleUnit(id, model);
+            ArmBattleUnit(id, weapons);
+        }
+        FollowWeapons();
+    }
+
+    /// <summary>
+    /// Puts one of the battle's own actors on the field, drawn with <paramref name="model"/> and given its skeleton's
+    /// rig when it has one; null when the model is not installed or cannot be drawn.
+    /// </summary>
+    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis)
+    {
+        if (_portableField == null || _catalog == null || !_catalog.HasAsset($"actor/{model}")) return null;
+        var held = _catalog.Actor(model);
+        string prefix = $"actor/{model}/";
+        var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+        foreach (var surface in held.Surfaces)
+            if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
+                textures[prefix + surface.TextureName] = _loadImage!($"actor/{model}/{surface.TextureName}");
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix) }, textures)) return null;
+        string id = "battle" + _battleActors.Count;
+        if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) return null;
+        _battleActors.Add(id);
+        _portableField.SetActorBasisTransform(id, at, basis);
+        if (Skeleton(model) is { } skeleton)
+        {
+            var rig = new RetailRigState(skeleton);
+            _rigs[id] = rig;
+            _portableField.BindActorRig(id, rig.BuildPortableRest());
+        }
+        return id;
+    }
+
+    /// <summary>
+    /// Hangs a battle unit's weapons on it (dataUnitFileLoadWep, ACT_setArms): each weapon's model is an actor of its
+    /// own, held at the joint the unit's skeleton names for the weapon's accessory.
+    /// </summary>
+    private void ArmBattleUnit(string unit, IReadOnlyList<(string Model, int Accessory, bool Drawn)> weapons)
+    {
+        if (!_rigs.TryGetValue(unit, out var rig)) return;
+        foreach (var (model, accessory, drawn) in weapons)
+            if (rig.AccessoryJoint(accessory) is var joint and >= 0 && AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity) is { } id)
             {
-                var rig = new RetailRigState(skeleton);
-                _rigs[id] = rig;
-                _portableField.BindActorRig(id, rig.BuildPortableRest());
-                StandBattleUnit(id, model);
+                _battleWeapons.Add((id, unit, joint));
+                _weaponsDrawn[unit] = drawn;
             }
+    }
+
+    /// <summary>The battle's weapons: each one's actor, the unit's actor holding it, and the joint it is held at.</summary>
+    private readonly List<(string Actor, string Unit, int Joint)> _battleWeapons = new();
+
+    /// <summary>Whether each armed unit's weapons are drawn, by the unit's actor.</summary>
+    private readonly Dictionary<string, bool> _weaponsDrawn = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The weapon cues of the motion each armed unit plays (scenarioMtd): the frames it draws its weapons at, the frames it
+    /// puts them away at, and the frame the motion stood at when they were last looked at.
+    /// </summary>
+    private readonly Dictionary<string, (int[] Draws, int[] Stows, float Last)> _weaponCues = new(StringComparer.Ordinal);
+
+    /// <summary>Puts each weapon where its unit's joint stands now, turned with it (a child actor follows its parent's joint).</summary>
+    private void FollowWeapons()
+    {
+        if (_portableField == null) return;
+        foreach (var (unit, (draws, stows, last)) in _weaponCues.ToList())
+        {
+            if (!_rigs.TryGetValue(unit, out var cued)) continue;
+            float now = cued.Frame;
+            bool Crossed(int frame) => now < last ? frame <= now : frame > last && frame <= now;
+            if (draws.Any(Crossed)) _weaponsDrawn[unit] = true;
+            if (stows.Any(Crossed)) _weaponsDrawn[unit] = false;
+            _weaponCues[unit] = (draws, stows, now);
+        }
+        foreach (var (actor, unit, joint) in _battleWeapons)
+        {
+            if (!_rigs.TryGetValue(unit, out var rig)) continue;
+            var m = _portableField.ActorWorldMatrix(unit);
+            var holder = new RetailJoint.JointTransform(
+                new RetailJoint.JointBasis(new Vector3(m.M11, m.M12, m.M13), new Vector3(m.M21, m.M22, m.M23), new Vector3(m.M31, m.M32, m.M33)),
+                new Vector3(m.M41, m.M42, m.M43));
+            var place = holder * rig.JointPose(joint);
+            var b = place.Basis;
+            _portableField.SetActorBasisTransform(actor, place.Origin,
+                new System.Numerics.Matrix4x4(b.X.X, b.X.Y, b.X.Z, 0f, b.Y.X, b.Y.Y, b.Y.Z, 0f, b.Z.X, b.Z.Y, b.Z.Z, 0f, 0f, 0f, 0f, 1f));
+            _portableField.SetActorVisible(actor, _portableField.ActorVisible(unit) && _weaponsDrawn.GetValueOrDefault(unit));
         }
     }
 
@@ -913,8 +984,12 @@ public sealed class FieldMapState
     private readonly List<(string Actor, RetailMotion.Pack Pack)?> _battleUnits = new();
 
     /// <summary>Gives the battle's latest unit its battle pack and stands it in the pack's first motion, looping.</summary>
+    /// <summary>The model each battle unit's actor is drawn with, for its motions' timing.</summary>
+    private readonly Dictionary<string, string> _battleModels = new(StringComparer.Ordinal);
+
     private void StandBattleUnit(string actor, string model)
     {
+        _battleModels[actor] = model;
         if (_catalog?.BattleMotionPack(model) is not { } bytes || new RetailMotion.Pack(bytes) is not { Count: > 0 } pack) return;
         _battleUnits[^1] = (actor, pack);
         PlayBattleMotion(_battleUnits.Count - 1, 1, loop: true);
@@ -937,6 +1012,10 @@ public sealed class FieldMapState
         if (!_rigs.TryGetValue(held.Actor, out var rig) || held.Pack.Motions[motion - 1] is not { } curve || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
         rig.Play(curve, -1, -1, 1f, loop);
         SyncRig(held.Actor, rig);
+        if (_weaponsDrawn.ContainsKey(held.Actor) && _battleModels.GetValueOrDefault(held.Actor) is { } model
+            && _catalog?.BattleMotionTiming(model, motion) is { } timing)
+            _weaponCues[held.Actor] = (timing.Draws, timing.Stows, -1f);
+        else _weaponCues.Remove(held.Actor);
     }
 
     /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
@@ -950,6 +1029,10 @@ public sealed class FieldMapState
         }
         _battleActors.Clear();
         _battleUnits.Clear();
+        _battleWeapons.Clear();
+        _weaponsDrawn.Clear();
+        _weaponCues.Clear();
+        _battleModels.Clear();
         // The player stands in the field's own idle again.
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
             && _rigs.TryGetValue(_playerId.ToString(), out var playerRig) && RetailJoint.SkeletonMatches(idle.Name, playerRig.Skeleton))
@@ -2004,6 +2087,7 @@ public sealed class FieldMapState
                 if (!paused) { rig.Advance(); SyncRig(nodeId, rig); }
             }
         }
+        FollowWeapons();
     }
 
     private void PlayActorMotion(FieldActor actor, int start = -1, int end = -1, float speed = 1f)
