@@ -1474,7 +1474,11 @@ public sealed class FieldMapState
         List<PortableModel> models, List<PortableSceneObject> objects, Dictionary<string, RasterImage> textures,
         List<(string NodeId, string Model)> modelBindings)
     {
-        if (!_faces.TryGetValue(character, out var face)) return number;
+        if (!_faces.TryGetValue(character, out var face))
+        {
+            if (!catalog.HasAsset($"actor/{character}_face")) return number;
+            face = character + "_face";
+        }
         if (!catalog.HasAsset($"actor/{face}")) return number;
         string faceId = number.ToString();
         _faceLinks.Add((bodyId, faceId));
