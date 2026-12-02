@@ -51,6 +51,18 @@ public sealed class BattleSession
     /// <summary>The money the last battle won brought (calcResult's money).</summary>
     public int RewardMoney { get; private set; }
 
+    /// <summary>
+    /// The result screen (SeisanMain) a won battle opens once its last action has played: 1 is the party's page, 2 the
+    /// items' page, 0 none. The battle stays busy while it shows, so the field waits for it.
+    /// </summary>
+    public int ResultPage => _resultPage;
+    private int _resultPage, _resultFrames, _battleFrames, _clearFrames;
+    private bool _resultPending;
+
+    /// <summary>A member's line on the result screen: what it stands at after the battle and what it took.</summary>
+    private readonly record struct ResultRow(int Character, int Level, int Hp, int MaxHp, int Ep, int MaxEp, int Next, int Experience, int Tech, int Ether, int Skill, RetailUnitTable.Gain Gain);
+    private readonly List<ResultRow> _resultRows = new();
+
     /// <summary>The event slot drum's turn (0xa5a2ec), which menuATBObj moves toward the slot's quarter turn.</summary>
     private float _drumAngle = 3 * MathF.PI / 2;
     private bool _active;
@@ -257,7 +269,7 @@ public sealed class BattleSession
     private const int MapOpen = 64, MapFolded = 20;
 
     /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
-    public bool Busy => _showFrames > 0 || _shows.Count > 0;
+    public bool Busy => _showFrames > 0 || _shows.Count > 0 || _resultPending || _resultPage > 0;
 
     /// <summary>
     /// Shows <paramref name="actor"/> using <paramref name="technique"/> on <paramref name="target"/>: the technique's
@@ -324,6 +336,9 @@ public sealed class BattleSession
     public void Step()
     {
         if (!_active && !Busy) return;
+        if (_active) _battleFrames++;
+        if (_resultPage > 0) _resultFrames++;
+        else if (_resultPending && _showFrames == 0 && _shows.Count == 0) { _resultPending = false; _resultPage = 1; _resultFrames = 0; }
         if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
         if ((_statusFrame & 1) == 0)
             for (int index = _figures.Count - 1; index >= 0; index--)
@@ -350,6 +365,13 @@ public sealed class BattleSession
     /// <summary>The player confirms: a message that waits for the button goes on.</summary>
     public bool Confirm()
     {
+        // The result screen's circle turns its page (○ Next) and closes it from the last (○ End), once it has faded in.
+        if (_resultPage > 0)
+        {
+            if (_resultFrames < 2 * ResultFade) return true;
+            _resultPage = _resultPage == 1 ? 2 : 0;
+            return true;
+        }
         if (Message is not { Waiting: true } window) return false;
         window.Press(FieldWindow.ConfirmKey);
         if (!window.Open) Message = null;
@@ -405,6 +427,9 @@ public sealed class BattleSession
         _counted.Clear();
         _rewards.Clear();
         RewardMoney = 0;
+        _resultRows.Clear();
+        _resultPending = false;
+        _resultPage = _resultFrames = _battleFrames = 0;
         _drumAngle = 3 * MathF.PI / 2;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
@@ -654,6 +679,8 @@ public sealed class BattleSession
         _active = false;
         _shows.Clear();
         _showFrames = 0;
+        _resultPending = false;
+        _resultPage = 0;
         _overlay?.Hide();
         Withdraw();
     }
@@ -791,6 +818,15 @@ public sealed class BattleSession
                 int levels = _state?.Vitals(member.CharacterId).AwardProgress(share.Experience, share.Tech, share.Ether, share.Skill, _state.Units) ?? 0;
                 _rewards.Add((member.CharacterId, share, levels));
             }
+            foreach (var member in _party)
+            {
+                if (member.CharacterId <= 0 || _state == null) continue;
+                var v = _state.Vitals(member.CharacterId);
+                var gain = _rewards.FirstOrDefault(r => r.Character == member.CharacterId).Gain;
+                _resultRows.Add(new ResultRow(member.CharacterId, v.Level, Math.Max(1, member.Hp), v.MaxHp, member.Ep, v.MaxEp, v.ToNextLevel(_state.Units), v.Exp, v.TechPoints, v.EtherPoints, v.SkillPoints, gain));
+            }
+            _clearFrames = _battleFrames;
+            _resultPending = true;
             End(BattleOutcome.Victory);
             return;
         }
@@ -1050,6 +1086,8 @@ public sealed class BattleSession
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
+        foreach (string name in new[] { "result_fill_light", "result_fill_dark", "result_letters", "result_digits", "result_circle" }) yield return name;
+        for (int face = 0; face < 6; face++) yield return $"result_face_{face}";
         yield return FontPicture;
     }
 
@@ -1101,6 +1139,12 @@ public sealed class BattleSession
             }
         }
         _statusQuads.Clear();
+        if (_resultPage > 0)
+        {
+            ResultScreen();
+            ShowStatus(field);
+            return;
+        }
         var active = ActivePartyMember();
         // The map opens (menuMapHSet 0, half-height 64) while a party member's command is being chosen and folds to 20
         // once it runs and through the enemies' turns (menuMapHSet 1); menuATBObj moves it 8 a frame. The commands, the
@@ -1259,12 +1303,194 @@ public sealed class BattleSession
             if (critical) Put("battle_damage_crit", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 43, 14);
         }
         MessageWindow();
+        ShowStatus(field);
+    }
+
+    /// <summary>Hands the field the quads drawn this frame, and the pictures it has not been given yet.</summary>
+    private void ShowStatus(IPortableFieldPresentation field)
+    {
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _statusQuads)
             if (quad.TextureName.Length > 0 && !_statusGiven.Contains(quad.TextureName) && _statusImages.TryGetValue(quad.TextureName, out var image))
                 (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = image;
         field.ShowScreenQuads("battle_status", _statusQuads, fresh, System.Numerics.Vector2.Zero);
         if (fresh != null) _statusGiven.UnionWith(fresh.Keys);
+    }
+
+    /// <summary>The frames the result screen takes to come up out of black.</summary>
+    private const int ResultFade = 30;
+
+    /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>
+    private static readonly (int X, int Width)[] Capitals =
+    {
+        (0, 10), (10, 10), (20, 10), (30, 10), (40, 9), (49, 9), (58, 10), (68, 10), (78, 6), (84, 8), (92, 10), (102, 9), (111, 13),
+        (124, 12), (136, 10), (146, 9), (155, 10), (165, 10), (175, 10), (185, 10), (195, 10), (205, 10), (215, 13), (228, 10), (238, 10), (248, 11),
+    };
+    private static readonly (int X, int Width)[] SmallCapitals =
+    {
+        (0, 8), (8, 8), (16, 8), (24, 8), (32, 7), (39, 7), (46, 8), (54, 8), (62, 5), (67, 6), (73, 8), (81, 7), (88, 10),
+        (98, 9), (107, 8), (115, 8), (123, 8), (131, 8), (139, 8), (147, 7), (154, 8), (162, 9), (171, 11), (182, 9), (191, 8), (199, 8),
+    };
+
+    /// <summary>
+    /// Draws the battle's result screen (tskSeisanStatus) in the 512-by-448 frame. The party's window stands 480 by 28
+    /// at 16, 33 under its title, with the clear time and the purse and what the battle added to it; each member's
+    /// window is 480 by 99 at 16, 88 + 116·n (its WindowDXSet: width 0x1e0, height 0x63), the portrait at its left,
+    /// the name and level along its top, HP, EP, the experience still wanted and the experience on the left and the
+    /// T, E and S points on the right. The figures count from what the member had to what it has (SeisanNumberCount).
+    /// The second page lists the items won. Places within the windows are measured from the longplay.
+    /// </summary>
+    private void ResultScreen()
+    {
+        const float Across = 320f / 512f, Down = 224f / 448f;
+        var white = System.Numerics.Vector4.One;
+        void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null) =>
+            _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
+        // The battle's scene first goes to black (SeisanFadeMain), then the screen comes up out of it.
+        if (_resultFrames < ResultFade)
+        {
+            Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, _resultFrames / (float)ResultFade));
+            return;
+        }
+        void Fill(bool dark, float x, float y, float width, float height)
+        {
+            // The striped fill is cropped, not stretched, so its stripes keep their pitch.
+            for (float top = y; top < y + height; top += 128)
+            {
+                float rows = Math.Min(128, y + height - top);
+                Quad(dark ? "result_fill_dark" : "result_fill_light", x, top, width, rows, dark ? new System.Numerics.Vector4(0.55f, 0.55f, 0.55f, 1f) : new System.Numerics.Vector4(0.62f, 0.62f, 0.62f, 1f), new System.Numerics.Vector4(0f, 0f, width / 128f > 1f ? 1f : width / 128f, rows / 128f));
+            }
+        }
+        void Edge(float x, float y, float width, float height)
+        {
+            var light = new System.Numerics.Vector4(0.62f, 0.62f, 0.64f, 1f);
+            Quad("", x, y, width, 1, light); Quad("", x, y + height - 1, width, 1, light);
+            Quad("", x, y, 1, height, light); Quad("", x + width - 1, y, 1, height, light);
+        }
+        float Letters(string text, float x, float y)
+        {
+            foreach (char character in text)
+            {
+                if (character is >= 'A' and <= 'Z')
+                {
+                    var (gx, gw) = Capitals[character - 'A'];
+                    Quad("result_letters", x, y, gw, 16, white, new System.Numerics.Vector4(gx / 259f, 0f, gw / 259f, 16 / 27f));
+                    x += gw;
+                }
+                else if (character is >= 'a' and <= 'z')
+                {
+                    var (gx, gw) = SmallCapitals[character - 'a'];
+                    Quad("result_letters", x, y + 5, gw, 11, white, new System.Numerics.Vector4(gx / 259f, 16 / 27f, gw / 259f, 11 / 27f));
+                    x += gw;
+                }
+                else if (character == '.') { Quad("", x + 1, y + 13, 2, 2, new System.Numerics.Vector4(0.85f, 0.85f, 0.85f, 1f)); x += 4; }
+                else x += 7;
+            }
+            return x;
+        }
+        float Figures(string text, float x, float y, bool large = false, int spacing = 0)
+        {
+            foreach (char character in text)
+            {
+                (int gx, int gy, int gw, int gh) = character switch
+                {
+                    >= '0' and <= '9' when large => (11 * (character - '0'), 16, 11, 16),
+                    >= '0' and <= '9' => (10 * (character - '0'), 32, 10, 13),
+                    ':' => (100, 32, 10, 13),
+                    '/' => (112, 32, 7, 13),
+                    '+' => (0, 0, 11, 16),
+                    '-' => (11, 0, 11, 16),
+                    '(' => (33, 0, 11, 16),
+                    ')' => (44, 0, 11, 16),
+                    _ => (-1, 0, 6, 0),
+                };
+                if (gx >= 0) Quad("result_digits", x, gh == 16 && !large ? y - 2 : y, gw, gh, white, new System.Numerics.Vector4(gx / 124f, gy / 45f, gw / 124f, gh / 45f));
+                x += gw + spacing;
+            }
+            return x;
+        }
+        void Name(string text, float x, float y)
+        {
+            if (_catalog == null || !_statusImages.TryGetValue(FontPicture, out var atlas)) return;
+            var font = _catalog.SystemFont;
+            var lines = MessageLayout.Layout(text, font, 400, 1);
+            if (lines.Count == 0) return;
+            foreach (var placed in lines[0].Glyphs)
+            {
+                var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
+                Quad(FontPicture, x + placed.X, y, sw, sh, white, new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height));
+            }
+        }
+        static string Pad(int value, int digits) => Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1).ToString(new string('0', digits), System.Globalization.CultureInfo.InvariantCulture);
+
+        // SeisanInit copies the battle's last frame (endPrintDirectFrameCopy) and draws it darkened behind the windows
+        // (endBackTexDraw): the scene still standing behind the screen, darkened, takes its place.
+        Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0.05f, 0.05f, 0.06f, 0.96f));
+        var title = new System.Numerics.Vector4(0.02f, 0.16f, 0.24f, 1f);
+        // The party's window: the clear time and the purse.
+        Quad("", 64, 16, 432, 17, title);
+        Letters("Party", 24, 18);
+        Fill(false, 16, 33, 480, 28);
+        Edge(16, 33, 480, 28);
+        float at = Letters("Clear Time", 18, 39) + 6;
+        int seconds = _clearFrames / 60;
+        at = Figures($"{Pad(seconds / 3600, 2)}:{Pad(seconds / 60 % 60, 2)}:{Pad(seconds % 60, 2)}", at, 41, spacing: 1) + 6;
+        at = Letters("Money", at, 39) + 6;
+        float count = Math.Clamp((_resultFrames - 2 * ResultFade - 15) / 30f, 0f, 1f);
+        int purse = _state?.Gold ?? 0;
+        at = Figures(Pad(purse, 9), at, 41, spacing: 1) + 4;
+        Figures($"(+{Pad(RewardMoney, 9)})", at, 41, spacing: 1);
+        if (_resultPage == 1)
+        {
+            for (int index = 0; index < _resultRows.Count && index < 3; index++)
+            {
+                var row = _resultRows[index];
+                float y = 88 + 116 * index;
+                int Shown(int total) => (int)MathF.Round(total * count);
+                Quad("", 64, y - 16, 432, 16, title);
+                Letters("Combatant", 24, y - 15);
+                Fill(false, 16, y, 480, 99);
+                Fill(true, 17, y + 2, 15, 22); Fill(true, 17, y + 26, 15, 32); Fill(true, 17, y + 60, 15, 37);
+                Fill(true, 96, y + 2, 399, 22);
+                Fill(true, 96, y + 60, 222, 37);
+                Edge(16, y, 480, 99);
+                Quad("", 318, y + 25, 1, 72, new System.Numerics.Vector4(0.62f, 0.62f, 0.64f, 1f));
+                int face = row.Character switch { 3 => 0, 2 => 1, _ => -1 };
+                if (face >= 0) Quad($"result_face_{face}", 32, y + 2, 64, 93, white);
+                Name(GameState.CharacterName(row.Character), 97, y + 1);
+                Letters("Lv", 203, y + 5);
+                Figures(Pad(row.Level, 2), 228, y + 5, large: true);
+                // The figures sit 2 below their labels; what the battle added stands in brackets from x 237.
+                Letters("Hp", 112, y + 31);
+                Figures($"{Pad(row.Hp, 4)}/{Pad(row.MaxHp, 4)}", 138, y + 33);
+                Figures("(-----)", 237, y + 33);
+                Letters("Ep", 112, y + 45);
+                Figures($"{Pad(row.Ep, 2)}/{Pad(row.MaxEp, 2)}", 157, y + 47);
+                Figures("(---)", 237, y + 47);
+                Letters("Nextlv", 103, y + 62);
+                Figures(Pad(row.Next + row.Gain.Experience - Shown(row.Gain.Experience), 6), 162, y + 64);
+                Figures($"(-{Pad(Shown(row.Gain.Experience), 5)})", 237, y + 64);
+                Letters("Exp", 128, y + 77);
+                at = Figures(Pad(row.Experience - row.Gain.Experience + Shown(row.Gain.Experience), 7), 162, y + 79);
+                Figures($"(+{Pad(Shown(row.Gain.Experience), 5)})", at, y + 79);
+                foreach (var (label, total, gain, line) in new[] { ("T.Pts", row.Tech, row.Gain.Tech, 0), ("E.Pts", row.Ether, row.Gain.Ether, 1), ("S.Pts", row.Skill, row.Gain.Skill, 2) })
+                {
+                    Letters(label, 322, y + 28 + 17 * line);
+                    string added = Shown(gain) > 0 ? $"(+{Pad(Shown(gain), 4)})" : "(-----)";
+                    Figures(Pad(total - gain + Shown(gain), 4), 368, y + 31 + 17 * line);
+                    Figures(added, 418, y + 31 + 17 * line);
+                }
+            }
+        }
+        else
+        {
+            Fill(false, 112, 128, 288, 28);
+            Edge(112, 128, 288, 28);
+            Name("No items.", 228, 131);
+        }
+        Quad("result_circle", 386, 422, 16, 17, white);
+        Name(_resultPage == 1 ? ": Next" : ": End", 406, 420);
+        if (_resultFrames < 2 * ResultFade) Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, 2f - _resultFrames / (float)ResultFade));
     }
 
     /// <summary>

@@ -366,7 +366,12 @@ public sealed class GameSession : IDisposable
             case GameStage.Field:
                 if (_host.SettingsOpen) return false;
                 // An ended battle's last action is still playing: the field waits for it.
-                if (_battleFinish != null) return true;
+                if (_battleFinish != null)
+                {
+                    // The won battle's result screen takes the circle.
+                    if (action == GameAction.Circle) Battle.Confirm();
+                    return true;
+                }
                 if (Battle.Active)
                 {
                     // A battle message that waits for the button takes it first.

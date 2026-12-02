@@ -145,6 +145,28 @@ public partial class GameplayRender : Node
             if (title.Session.Battle.Active && after >= before) throw new InvalidOperationException("The tutorial's Drone should have taken its turn.");
             await Capture(Path.Combine(outDir, "saga-live-3b-enemy-turn.png"), "EnemyTurn");
 
+            // 7. Win the battle: its last action plays out, then the result screen comes up out of black and counts.
+            for (int turn = 0; turn < 80 && title.Session.Battle.Active; turn++)
+            {
+                for (int wait = 0; wait < 600 && title.Session.Battle.Active && (title.Session.Battle.Busy || title.Session.Battle.Message is { Waiting: true }); wait++)
+                {
+                    title.Session.Battle.Confirm();
+                    await Frames(1);
+                }
+                if (title.Session.Battle.Active) title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+            }
+            for (int wait = 0; wait < 900 && title.Session.Battle.ResultPage == 0; wait++) await Frames(1);
+            if (title.Session.Battle.ResultPage != 1) throw new InvalidOperationException("The won battle should show its result screen.");
+            await Frames(120);
+            await Capture(Path.Combine(outDir, "saga-live-3c-results.png"), "Results");
+            title.Session.Battle.Confirm();
+            await Frames(10);
+            if (title.Session.Battle.ResultPage != 2) throw new InvalidOperationException("The circle should turn the result screen to its items.");
+            await Capture(Path.Combine(outDir, "saga-live-3d-items.png"), "ResultItems");
+            title.Session.Battle.Confirm();
+            for (int wait = 0; wait < 120 && title.Session.Battle.Busy; wait++) await Frames(1);
+            if (title.Session.Battle.Busy) throw new InvalidOperationException("The result screen should close from its last page.");
+
 
             // Clean up temp save
             if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));

@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 30;
+    public const int Schema = 31;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -230,6 +230,12 @@ public sealed class RetailInstallation
                 files["battle/think_maps"] = "battle/think_maps.txt";
                 // The field's radar: the panel and the two bars that frame it, as GameRadarDraw draws them.
                 foreach (var (name, picture) in RadarPictures(new RetailSheet(data.Read(RadarSheet), _host.Graphics), _host.Graphics))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                // The battle's result screen: the menu sheet's windows, lettering and portraits.
+                foreach (var (name, picture) in ResultPictures(new RetailSheet(data.Read(MenuSheet), _host.Graphics), _host.Graphics))
                 {
                     _host.SavePng(picture, Path.Combine(stage, name + ".png"));
                     files[name] = name + ".png";
@@ -841,6 +847,42 @@ public sealed class RetailInstallation
         yield return ("radar_panel", Cut(panel, 0, 0, 128, 128));
         yield return ("radar_bar_left", Cut(bars, 128, 0, 8, Side));
         yield return ("radar_bar_right", Cut(bars, 136, 0, 8, Side));
+    }
+
+    /// <summary>The menus' sheet: windows, lettering, digits, buttons and the party's portraits.</summary>
+    public const string MenuSheet = "endou/menu01.xtx";
+
+    /// <summary>
+    /// The pictures of the battle's result screen (tskSeisanStatus), cut from the menus' sheet as the menus draw it. The
+    /// sheet is one rectangle that endPrintWinTexLoad uploads at block 0x3c00, read as 8-bit texels 1024 by 256 in a
+    /// buffer 16 wide (endPrintInfoSet's TEX0 0x2000000629343c00). Each sprite table at 0x36cd18 names its palette with
+    /// the word beside it, the block shifted up six: 0xfde00 (byte 0x37800 of the sheet) is the light one and 0xfdb00
+    /// (0x36c00) the grey one the lettering is drawn in. The window's striped fill is 128 by 128 at 0, 0; the letters,
+    /// capitals 16 tall at y 0 and small capitals 11 tall at y 16, run from texel 253; the signs + − ( ) are 11 by 16
+    /// from 88, 211, the large digits 11 by 16 from 88, 227 and the small 10 by 13 from 88, 243 with the colon after
+    /// them; the circle button is 22 by 24 at 0, 208. The portraits are 64 by 93 from 512 across, coloured by the
+    /// palette at byte 0x38c00.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> ResultPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        const int Width = 1024, Height = 256;
+        RasterImage Decode(int clut) => sheet.DecodePsmt8(layout, 0, 16, Width, Height, clut) ?? throw new InvalidDataException("The menus' sheet does not match the retail disc.");
+        var light = Decode(0x37800);
+        var grey = Decode(0x36c00);
+        var faces = Decode(0x38c00);
+        RasterImage Cut(RasterImage all, int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Width + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        yield return ("result_fill_light", Cut(light, 0, 0, 128, 128));
+        yield return ("result_fill_dark", Cut(grey, 0, 0, 128, 128));
+        yield return ("result_letters", Cut(grey, 253, 0, 259, 27));
+        yield return ("result_digits", Cut(grey, 88, 211, 124, 45));
+        yield return ("result_circle", Cut(light, 0, 208, 22, 24));
+        for (int face = 0; face < 6; face++) yield return ($"result_face_{face}", Cut(faces, 512 + 64 * face, 0, 64, 93));
     }
 
     /// <summary>The battle overlay's status sheet.</summary>
