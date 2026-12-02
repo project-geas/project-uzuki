@@ -717,8 +717,10 @@ public sealed class BattleSession
         // The attack order (menuStockObjDraw): the coming turns' faces in four slots over the map's middle, 16, 41, 66 and
         // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
         // 64 frames); the target's face stands 4 higher.
+        // The stock holds half the units still fighting, rounded up, and never more than four (actStockMaxGet).
+        int fighting = _party.Count(p => p.Alive) + _enemies.Count(e => e.Alive);
         int slot = 0;
-        foreach (var fighter in UpcomingTurns().Take(4))
+        foreach (var fighter in UpcomingTurns().Take(Math.Min(4, (fighting + 1) / 2)))
         {
             int faceX = 376 + 16 + 25 * slot, faceY = 300 + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
             string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
