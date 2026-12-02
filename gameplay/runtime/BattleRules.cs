@@ -37,6 +37,12 @@ public sealed class BattleCombatant
     /// </summary>
     public int Place { get; set; }
 
+    /// <summary>
+    /// The enemy's kind as the battle's map shows it beside its portrait and HP: 0 mechanical (M), 1 Gnosis (G),
+    /// 2 biological (B), from its unit record's flags.
+    /// </summary>
+    public int Kind { get; set; }
+
     public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
     {
         CharacterId = characterId;

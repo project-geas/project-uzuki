@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 23;
+    public const int Schema = 24;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -895,6 +895,24 @@ public sealed class RetailInstallation
                     Buffer.BlockCopy(atlas.Pixels, ((top + y) * Width + Map + (x < 12 ? x : 23 - x)) * 4, marker, (y * 24 + x) * 4, 4);
             yield return (name, new RasterImage(24, 10, RasterFormat.Rgba8, marker));
         }
+
+        // The units on the map (menuMapItemDispSub): a 16-by-16 triangle at texels 192, 62 of the map's slot, which
+        // menuATBEnvPalSet(1) colours with the palette at slot 7 (the status palette, byte 0x2e400).
+        yield return ("battle_map_unit", Cut(stat, Map + 192, 62, 16, 16));
+        // The target's sign beside its HP over the map (menuTgtLineDisp): 16 by 16 at texels 240, 48 of the map's slot,
+        // or 224, 48 or 240, 32 for the targets whose flags name another kind.
+        yield return ("battle_map_kind_0", Cut(stat, Map + 240, 48, 16, 16));
+        yield return ("battle_map_kind_1", Cut(stat, Map + 224, 48, 16, 16));
+        yield return ("battle_map_kind_2", Cut(stat, Map + 240, 32, 16, 16));
+        // The attack order over the map (menuStockObjDraw), in the same slot and palette: a character's face is the 20 by 24
+        // cell faceUVGet finds three to a row from texel 64, 21 apart and 25 down; an enemy's is its kind's, at 234 (M),
+        // 213 (G) or 192 (B) of the top row. The acting slot's frame is 28 by 33 at 216, 64; the others' 25 by 29 at 192, 32.
+        for (int id = 0; id < 12; id++) yield return ($"battle_order_face_{id}", Cut(stat, Map + 64 + id % 3 * 21, id / 3 * 25, 20, 24));
+        yield return ("battle_order_kind_0", Cut(stat, Map + 234, 0, 20, 24));
+        yield return ("battle_order_kind_1", Cut(stat, Map + 213, 0, 20, 24));
+        yield return ("battle_order_kind_2", Cut(stat, Map + 192, 0, 20, 24));
+        yield return ("battle_order_glow", Cut(stat, Map + 216, 64, 28, 33));
+        yield return ("battle_order_frame", Cut(stat, Map + 192, 32, 25, 29));
 
         // menuFontPut's letters: the character its table (at 0xa46af8, pointed to from 0xa3f7d8) holds at index i is the
         // 10-by-18 cell i of a 25-wide grid from texel 512 (menuFontEnvMake's slot 11, block 0x3880), coloured with the

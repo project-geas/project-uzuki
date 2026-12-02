@@ -21,6 +21,8 @@ public sealed class BattleSession
     private readonly IUIOverlay? _overlay;
     private readonly List<BattleCombatant> _party = new();
     private readonly List<BattleCombatant> _enemies = new();
+    /// <summary>The battle places (posTbl): each place's distance toward the enemies and its depth across.</summary>
+    private (float X, float Z)[]? _places;
     private BattleTrigger _encounter;
     private GameState? _state;
     private int _placeId;
@@ -36,6 +38,7 @@ public sealed class BattleSession
     public BattleSession(IUIOverlay? overlay = null, RetailCatalog? catalog = null)
     {
         _catalog = catalog;
+        _places = catalog?.BattlePlaces();
         _overlay = overlay;
         if (_overlay != null) _overlay.ActionPressed += OnAction;
     }
@@ -296,7 +299,8 @@ public sealed class BattleSession
             {
                 if (units.Numbered(member.Unit) is not { } unit) continue;
                 string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
-                _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit) { Place = member.Place });
+                _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
+                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0 });
             }
             if (_enemies.Count > 0) enemyName = _enemies[0].Name;
         }
@@ -507,6 +511,18 @@ public sealed class BattleSession
         }
     }
 
+    /// <summary>The turns to come, from the acting member on: the party's in order, then the enemies', round after round.</summary>
+    private IEnumerable<BattleCombatant> UpcomingTurns()
+    {
+        if (!_party.Any(p => p.Alive)) yield break;
+        for (int index = Math.Max(0, _turnIndex); index < _party.Count; index++) if (_party[index].Alive) yield return _party[index];
+        while (true)
+        {
+            foreach (var enemy in _enemies) if (enemy.Alive) yield return enemy;
+            foreach (var member in _party) if (member.Alive) yield return member;
+        }
+    }
+
     private BattleCombatant? ActivePartyMember() =>
         _turnIndex >= 0 && _turnIndex < _party.Count && _party[_turnIndex].Alive
             ? _party[_turnIndex]
@@ -587,7 +603,8 @@ public sealed class BattleSession
         foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow" }) yield return name;
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
-        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under" }) yield return name;
+        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
+        for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
     }
 
@@ -663,12 +680,78 @@ public sealed class BattleSession
         }
         // The battle map (menuMapDisp), which menuStatDispCreate places at 376 across and brings up to 300; its markers
         // sit 52 across, over the map and 129 below its top, tinted from 0xa46890 (blue, pink) by the side chosen.
-        Put("battle_map", 376, 300, 127, 140);
+        // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44), about 0.63, on the PS2's encoded colours. The
+        // screen blends in linear light, where that alpha leaves the light battle floor showing through; at 0.85 the map
+        // takes the deep blue the longplay shows.
+        Put("battle_map", 376, 300, 127, 140, new System.Numerics.Vector4(1f, 1f, 1f, 1.35f));
         Put("battle_map_over", 376 + 52, 300, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
         Put("battle_map_under", 376 + 52, 300 + 129, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
+        // The units on the map (menuMapItemDisp): each side's living units as triangles at their battle places, the
+        // place's depth across and its distance down. The party's (side 0) stand in the lower half, from 76 below the map's
+        // top, 128/12 across and 8 down for each unit of the place; the enemies' (side 1) in the upper half, 128/14 across
+        // and 4 up for each unit, the triangle turned over. They are green (0xa468b0) while nothing ails them.
+        var target = CurrentTarget();
+        (int X, int Y)? targetDot = null;
+        if (_places != null)
+        {
+            var green = new System.Numerics.Vector4(0f, 1f, 0f, 1f);
+            foreach (var member in _party)
+            {
+                if (!member.Alive || Math.Abs(member.Place) >= _places.Length) continue;
+                var (px, pz) = _places[Math.Abs(member.Place)];
+                Put("battle_map_unit", 376 + (int)(-pz * 128f / 12f + 64f - 8f), 300 + 76 + (int)(px * 64f * 0.125f - 8f), 16, 16, green);
+            }
+            foreach (var enemy in _enemies)
+            {
+                int place = Math.Abs(enemy.Place);
+                // The back row's places fold onto the three nearest the party's line.
+                place = place == 0x23 ? 0x1c : place is 0x20 or 0x22 ? 0x1e : place is 0x1f or 0x21 ? 0x1d : place;
+                if (!enemy.Alive || place >= _places.Length) continue;
+                var (px, pz) = _places[place];
+                int dotX = 376 + (int)(-pz * 128f / 14f + 64f - 8f), dotY = 300 + (int)(64f - px * 64f * 0.0625f - 8f);
+                _statusQuads.Add(new PortableScreenQuad("battle_map_unit", new System.Numerics.Vector2(dotX * Across, dotY * Down),
+                    new System.Numerics.Vector2(16 * Across, 16 * Down), Tint: green, FlipV: true));
+                if (ReferenceEquals(enemy, target)) targetDot = (dotX, dotY);
+            }
+        }
+        // The attack order (menuStockObjDraw): the coming turns' faces in four slots over the map's middle, 16, 41, 66 and
+        // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
+        // 64 frames); the target's face stands 4 higher.
+        int slot = 0;
+        foreach (var fighter in UpcomingTurns().Take(4))
+        {
+            int faceX = 376 + 16 + 25 * slot, faceY = 300 + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
+            string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
+            Put(face, faceX, faceY, 20, 24);
+            if (slot == 0)
+            {
+                int wave = _statusFrame * 2 & 0x7f;
+                float grey = (0x80 + (wave < 0x40 ? wave : 0x7f - wave)) / 128f;
+                Put("battle_order_glow", faceX - 4, faceY - 4, 28, 32, new System.Numerics.Vector4(grey, grey, grey, 1f));
+            }
+            else Put("battle_order_frame", faceX - 2, faceY - 2, 24, 28);
+            slot++;
+        }
+        // The line to the target (menuTgtLineDisp, menuSelLine): from 128 across and 4 above the map's top, 58 to the left,
+        // then down to the middle of the target's triangle, a pixel wide, in green while the target can be reached.
+        // Over the map from 72 across and 18 above it stand the target's HP in the small digits and its kind's sign.
+        if (targetDot is { } dot && target != null)
+        {
+            var line = new System.Numerics.Vector4(0f, 1f, 0.5f, 1f);
+            void Pixel(float x, float y, float width, float height) =>
+                _statusQuads.Add(new PortableScreenQuad("", new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: line));
+            int fromX = 376 + 0x80 - 0x3a, fromY = 300 - 4, toX = dot.X + 8, toY = dot.Y + 8;
+            Pixel(fromX, fromY, 0x3a, 1f / Down);
+            int steps = Math.Max(Math.Abs(toX - fromX), Math.Abs(toY - fromY));
+            for (int step = 0; step <= steps; step++)
+                // Each step is one pixel of the screen the HUD is drawn on, which is coarser than the PS2's.
+                Pixel(fromX + (toX - fromX) * step / (float)Math.Max(1, steps), fromY + (toY - fromY) * step / (float)Math.Max(1, steps), 1f / Across, 1f / Down);
+            Number(target.Hp, 4, true, 376 + 0x48, 300 - 0x12);
+            Put($"battle_map_kind_{target.Kind}", 376 + 0x70, 300 - 0x12, 16, 16);
+        }
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
-        if (CurrentTarget() is { } target)
+        if (target != null)
         {
             Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, 0.75f), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
