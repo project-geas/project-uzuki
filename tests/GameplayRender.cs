@@ -116,6 +116,10 @@ public partial class GameplayRender : Node
             // SCE010B00 sets the location to 36 (the tutorial's battle map) before it jumps to the battle's stage.
             title.Field.State.SetLocation(36);
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
+            // The longplay's cameras hold the wide view through Shion's first turn: the battle opens on event 4's
+            // pan (a roll under 50 of 100), and event 3, for her special technique, keeps the view on 80 or more of
+            // 160. The dice roll at a share of their range that gives these.
+            title.Session.Battle.Dice = new ShareDice(0.3);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             await Frames(6);
             if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9001 did not start BattleEncounter.");
@@ -137,12 +141,14 @@ public partial class GameplayRender : Node
             // As in the longplay (924 s), Shion turns to Drone F and fires Firecracker, her second command.
             for (int turn = 0; turn < title.Session.Battle.Enemies.Count && title.Session.Battle.Enemies[title.Session.Battle.TargetIndex].Name != "Drone F"; turn++)
                 title.Session.Battle.CycleTarget();
+            title.Session.Battle.Dice = new ShareDice(0.6);
             title.Session.Battle.ExecuteAction(BattleActionKind.Tech);
             // The attack is shown through its technique's camera (the battle map's camera event 2).
             await Frames(60);
             if (!title.Session.Battle.Busy) throw new InvalidOperationException("The battle should still be showing Shion's attack.");
             await Capture(Path.Combine(outDir, "saga-live-3a-attack.png"), "Attack");
             for (int wait = 0; wait < 600 && title.Session.Battle.Busy; wait++) await Frames(1);
+            title.Session.Battle.Dice = Random.Shared;
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             await Frames(30);
             int after = title.Session.Battle.Party.Sum(member => member.Hp);
@@ -236,5 +242,12 @@ public partial class GameplayRender : Node
         image.SavePng(path);
         GD.Print($"GAMEPLAY_CAPTURE [{label}]: {image.GetWidth()}x{image.GetHeight()} sampled_lit={lit} file={path}");
         if (lit == 0) throw new InvalidOperationException($"{label} capture was completely black.");
+    }
+
+    /// <summary>Dice that always roll the same share of their range.</summary>
+    private sealed class ShareDice(double share) : Random
+    {
+        public override int Next(int maxValue) => (int)(maxValue * share);
+        public override int Next(int minValue, int maxValue) => minValue + (int)((maxValue - minValue) * share);
     }
 }

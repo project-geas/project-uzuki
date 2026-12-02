@@ -845,7 +845,7 @@ public sealed class FieldMapState
         return new System.Numerics.Vector2(point.X / (2f * middle.X) * 512f, point.Y / (2f * middle.Y) * 448f);
     }
 
-    public void SetBattleView(Vector3 eye, Vector3 target)
+    public void SetBattleView(Vector3 eye, Vector3 target, float field)
     {
         if (_portableField == null) return;
         var (centre, toward) = BattleFrame();
@@ -855,6 +855,7 @@ public sealed class FieldMapState
         _portableField.CameraScriptMode = true;
         _portableField.CameraEye = World(eye);
         _portableField.CameraTarget = World(target);
+        _portableField.SetCameraPerspective(field, 0.2f, _cameraFar);
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
 

@@ -74,6 +74,12 @@ public sealed class BattleSession
 
     private readonly RetailCatalog? _catalog;
 
+    /// <summary>
+    /// The battle's dice: the think programs' RRRND, which also chooses the cameras' close shots, and the rolls of
+    /// damage, critical strikes and waiting.
+    /// </summary>
+    public Random Dice { get; set; } = Random.Shared;
+
     public BattleSession(IUIOverlay? overlay = null, RetailCatalog? catalog = null)
     {
         _catalog = catalog;
@@ -95,7 +101,7 @@ public sealed class BattleSession
         private readonly short[] _registers = new short[64];
         public SceneScript Script { get; }
 
-        public ThinkContext(byte[] image, string flows, Dictionary<string, Action<SceneScript, NativeCall>?> natives)
+        public ThinkContext(byte[] image, string flows, Dictionary<string, Action<SceneScript, NativeCall>?> natives, BattleSession battle)
         {
             _image = image;
             natives[Installation.ThinkTranslation.ValueCall] = (_, call) => call.Int = Value(call.Ints[0]);
@@ -112,7 +118,7 @@ public sealed class BattleSession
             natives["think/R_XOR(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) ^ Value(call.Ints[1]));
             natives["think/R_NOT(I)V"] = (_, call) => Set(call.Ints[0], ~Value(call.Ints[0]));
             natives["think/R_NEG(I)V"] = (_, call) => Set(call.Ints[0], -Value(call.Ints[0]));
-            natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], Random.Shared.Next(Math.Max(1, Value(call.Ints[1]))));
+            natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], battle.Dice.Next(Math.Max(1, Value(call.Ints[1]))));
             using var document = JsonDocument.Parse(flows);
             Script = new SceneScript(document.RootElement, natives);
         }
@@ -160,8 +166,26 @@ public sealed class BattleSession
     private Vector3 _target, _eye, _targetFrom, _eyeFrom, _targetTo, _eyeTo;
     private int _targetFrames, _targetElapsed, _eyeFrames, _eyeElapsed;
 
-    /// <summary>The battle camera's eye and target in battle space, or null while the battle map's program has set none.</summary>
-    public (Vector3 Eye, Vector3 Target)? View { get; private set; }
+    /// <summary>
+    /// The battle camera's eye and target in battle space, and its vertical field of view in degrees; null while the
+    /// battle map's program has set none.
+    /// </summary>
+    public (Vector3 Eye, Vector3 Target, float Field)? View { get; private set; }
+
+    /// <summary>
+    /// The camera's angle of view as CAM_PERS sets it (cmdCamPers keeps a tenth of its operand; MCamSet reads 0 as
+    /// 40 degrees). The angle spans the PS2's screen across, 640 wide by 448 high, so the view's height takes
+    /// 448/640 of it: the longplay's battle views match this, not the angle taken upright.
+    /// </summary>
+    private float _perspective;
+    private float VerticalField
+    {
+        get
+        {
+            float across = (_perspective > 0 ? _perspective : 40f) * MathF.PI / 180f;
+            return 2f * MathF.Atan(MathF.Tan(across / 2f) * 448f / 640f) * 180f / MathF.PI;
+        }
+    }
 
     /// <summary>
     /// The battle's own script: the monster set's code, which the tutorial battles use to show their messages.
@@ -453,7 +477,7 @@ public sealed class BattleSession
         if (Message != null) _messageTyped++;
         if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
         if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Vector3.Lerp(_eyeFrom, _eyeTo, ++_eyeElapsed / (float)_eyeFrames);
-        if (_camera != null) View = (_eye, _target);
+        if (_camera != null) View = (_eye, _target, VerticalField);
         if (!_active && !Busy) Withdraw();
     }
 
@@ -507,6 +531,7 @@ public sealed class BattleSession
         _setProgram = null;
         _minds.Clear();
         View = null;
+        _perspective = 0f;
         Message = null;
         _cameraMode = 0;
         _targetFrames = _eyeFrames = 0;
@@ -580,6 +605,7 @@ public sealed class BattleSession
                     float turn = b.Angle + context.Value(call.Ints[2]) * MathF.PI / 180f;
                     Put(b.At + length * new Vector3(MathF.Sin(turn) * MathF.Cos(rise), MathF.Sin(rise), MathF.Cos(turn) * MathF.Cos(rise)));
                 },
+                ["think/CAM_PERS(I)V"] = (_, call) => _perspective = context!.Value(call.Ints[0]) * 0.1f,
                 // CAM_LOCK holds the camera where it is now, in the point the mode names.
                 ["think/CAM_LOCK()V"] = (_, _) => Put(_cameraMode is 1 or -2 ? _target : _eye),
                 ["think/CAM_MOVE_STOP()V"] = (_, _) => { _targetFrames = 0; _eyeFrames = 0; },
@@ -603,7 +629,7 @@ public sealed class BattleSession
                 },
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
             };
-            context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives);
+            context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives, this);
             _camera = context;
         }
         int file = _catalog.MonsterSetsFile(map);
@@ -612,7 +638,7 @@ public sealed class BattleSession
             byte[] image = System.IO.File.ReadAllBytes(thinkPath);
             string flows = System.IO.File.ReadAllText(thinkFlows);
             ThinkContext? context = null;
-            context = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => context!));
+            context = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => context!), this);
             _setProgram = context;
             context.Script.InvokeHandler($"set{set}", null);
             // Each enemy thinks with its own registers from its member's code (thinkUnitPtrGetReg names the unit).
@@ -631,7 +657,7 @@ public sealed class BattleSession
                     mind.Set(0x8013, mind.Half(table + 4 + 4 * pick));
                 };
                 natives["think/THINKSET()V"] = (_, _) => _decision = (mind!.Value(0x8011), mind.Value(0x8012), mind.Value(0x8013));
-                mind = new ThinkContext((byte[])image.Clone(), flows, natives);
+                mind = new ThinkContext((byte[])image.Clone(), flows, natives, this);
                 _minds[enemy] = (mind, $"set{set}.member{enemy.Member}");
             }
         }
@@ -959,7 +985,7 @@ public sealed class BattleSession
         }
 
         _eventSlot = _eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0;
-        int roll = Random.Shared.Next(100);
+        int roll = Dice.Next(100);
         _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
         if (!extraTurn)
         {
@@ -1006,12 +1032,12 @@ public sealed class BattleSession
             ? 5 * from.EtherAttack * power / 20 - 4 * (to.EtherDefense + target.Equipment.EtherDefence)
             : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
         if (damage < 0) return 0;
-        damage += Random.Shared.Next(damage / 10 + 3);
+        damage += Dice.Next(damage / 10 + 3);
         // calcCrit: a plain technique strikes critically one time in ten, five in ten in the critical event slot, or
         // eight in ten once the user has struck critically this turn (the HI-CRITICAL), for three halves of the damage;
         // calcTurnEnd clears the streak.
         int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
-        if (!units.Special(technique) && Random.Shared.Next(100) + 1 <= chance)
+        if (!units.Special(technique) && Dice.Next(100) + 1 <= chance)
         {
             damage = damage * 3 / 2;
             attacker.CriticalStreak = true;
@@ -1051,7 +1077,7 @@ public sealed class BattleSession
             foreach (var fighter in fighting)
             {
                 if (fighter.Stocked) continue;
-                fighter.Wait = Math.Max(0, fighter.Wait - (Random.Shared.Next(101) < 30 ? 2 : 1));
+                fighter.Wait = Math.Max(0, fighter.Wait - (Dice.Next(101) < 30 ? 2 : 1));
                 if (fighter.Wait > 0) continue;
                 fighter.Stocked = true;
                 _stock.Add(fighter);
