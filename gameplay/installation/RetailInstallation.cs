@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 33;
+    public const int Schema = 34;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -1005,10 +1005,12 @@ public sealed class RetailInstallation
         for (int y = 0; y < 140; y++)
         {
             if (y >= 64 && y < 76) continue;
-            int v = y < 64 ? 1 + y : 64 - (y - 76);
+            // A quarter's sprite spans texels 1 to 64 over 64 pixels, which the GS samples at the pixels' middles: the
+            // 63 texels from 1 are spread over the 64 rows and columns, and texel 64 is never reached.
+            int v = 1 + (y < 64 ? y : 139 - y) * 63 / 64;
             for (int x = 0; x < 127; x++)
             {
-                int u = x < 64 ? 1 + x : 64 - (x - 63);
+                int u = 1 + (x < 64 ? x : 126 - x) * 63 / 64;
                 Buffer.BlockCopy(atlas.Pixels, (Math.Min(v, 63) * Width + Map + Math.Min(u, 63)) * 4, map, (y * 127 + x) * 4, 4);
             }
         }
