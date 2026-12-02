@@ -212,6 +212,10 @@ public sealed class BattleSession
     private float? _bannerX;
     private const float BannerFrom = 576f, BannerTo = 376f, BannerY = 310f;
 
+    /// <summary>The battle map's half-height (menuMapDisp's 0xa5a2f8): 64 open, 20 folded.</summary>
+    private int _mapHeight = MapOpen;
+    private const int MapOpen = 64, MapFolded = 20;
+
     /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
     public bool Busy => _showFrames > 0 || _shows.Count > 0;
 
@@ -316,6 +320,7 @@ public sealed class BattleSession
         _showFrames = 0;
         _motions.Clear();
         _bannerX = null;
+        _mapHeight = MapOpen;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
@@ -993,6 +998,12 @@ public sealed class BattleSession
         }
         _statusQuads.Clear();
         var active = ActivePartyMember();
+        // The map opens (menuMapHSet 0, half-height 64) while a party member's command is being chosen and folds to 20
+        // once it runs and through the enemies' turns (menuMapHSet 1); menuATBObj moves it 8 a frame. The commands, the
+        // target's name and line and the units on the map show only while a command is being chosen.
+        bool choosing = !Busy && _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]);
+        _mapHeight = Math.Clamp(_mapHeight + Math.Sign((choosing ? MapOpen : MapFolded) - _mapHeight) * 8, MapFolded, MapOpen);
+        bool mapOpen = _mapHeight == MapOpen;
         int swing = _statusFrame * 2 & 0xff;
         float glow = ((swing < 0x80 ? swing : 0xff - swing) + 10) / 128f;
         for (int index = 0; index < _party.Count; index++)
@@ -1020,16 +1031,23 @@ public sealed class BattleSession
         // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44), about 0.63, on the PS2's encoded colours. The
         // screen blends in linear light, where that alpha leaves the light battle floor showing through; at 0.85 the map
         // takes the deep blue the longplay shows.
-        Put("battle_map", 376, 300, 127, 140, new System.Numerics.Vector4(1f, 1f, 1f, 1.35f));
-        Put("battle_map_over", 376 + 52, 300, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
-        Put("battle_map_under", 376 + 52, 300 + 129, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
+        // Each half is its outer rows, as tall as the map's half-height, drawn against the middle: the upper ending 64 below
+        // the map's top, the lower starting 76 below it (the quarters menuMapDisp mirrors from the same texels).
+        var mapTint = new System.Numerics.Vector4(1f, 1f, 1f, 1.35f);
+        float half = _mapHeight / 140f;
+        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (300 + 64 - _mapHeight) * Down),
+            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 0f, 1f, half), Tint: mapTint));
+        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (300 + 76) * Down),
+            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 1f - half, 1f, half), Tint: mapTint));
+        Put("battle_map_over", 376 + 52, 300 + 64 - _mapHeight, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
+        Put("battle_map_under", 376 + 52, 300 + 65 + _mapHeight, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
         // The units on the map (menuMapItemDisp): each side's living units as triangles at their battle places, the
         // place's depth across and its distance down. The party's (side 0) stand in the lower half, from 76 below the map's
         // top, 128/12 across and 8 down for each unit of the place; the enemies' (side 1) in the upper half, 128/14 across
         // and 4 up for each unit, the triangle turned over. They are green (0xa468b0) while nothing ails them.
         var target = CurrentTarget();
         (int X, int Y)? targetDot = null;
-        if (_places != null)
+        if (_places != null && mapOpen)
         {
             var green = new System.Numerics.Vector4(0f, 1f, 0f, 1f);
             foreach (var member in _party)
@@ -1072,7 +1090,7 @@ public sealed class BattleSession
         // The line to the target (menuTgtLineDisp, menuSelLine): from 128 across and 4 above the map's top, 58 to the left,
         // then down to the middle of the target's triangle, a pixel wide, in green while the target can be reached.
         // Over the map from 72 across and 18 above it stand the target's HP in the small digits and its kind's sign.
-        if (targetDot is { } dot && target != null)
+        if (targetDot is { } dot && target != null && mapOpen)
         {
             var line = new System.Numerics.Vector4(0f, 1f, 0.5f, 1f);
             void Pixel(float x, float y, float width, float height) =>
@@ -1088,7 +1106,7 @@ public sealed class BattleSession
         }
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
-        if (target != null)
+        if (target != null && mapOpen)
         {
             Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, 0.75f), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
@@ -1099,7 +1117,7 @@ public sealed class BattleSession
                 letter += 10;
             }
         }
-        if (active != null) Commands(active, Put);
+        if (active != null && mapOpen) Commands(active, Put);
         if (_bannerX is { } bannerX)
         {
             Put("battle_crit_plate", bannerX, BannerY, 132, 24);
