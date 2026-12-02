@@ -251,7 +251,11 @@ public sealed class RetailEffect
     /// (sresDataMapping): a picture the effect's own file does not hold is looked up in the bank of its list, and
     /// kept under its whole reference.
     /// </param>
-    public static RetailEffect Read(byte[] data, string name, IReadOnlyDictionary<int, byte[]>? banks = null)
+    /// <param name="variant">
+    /// Which of the effects a shared file holds: a script that opens on a list of scheduler records runs the record
+    /// at this place in the list (the retail's effects 2600 to 2611 all run def001.esd, the first its record 0).
+    /// </param>
+    public static RetailEffect Read(byte[] data, string name, IReadOnlyDictionary<int, byte[]>? banks = null, int variant = 0)
     {
         ushort[] words = Array.Empty<ushort>();
         var pictures = new Dictionary<int, (int Width, int Height, int Bits, byte[] Data)>();
@@ -272,7 +276,7 @@ public sealed class RetailEffect
                     break;
             }
         }
-        var slots = ReadSlots(words);
+        var slots = ReadSlots(words, variant);
         var banked = new Dictionary<int, (Dictionary<int, (int Width, int Height, int Bits, byte[] Data)> Pictures, Dictionary<int, byte[]> Colours)>();
         // The pictures the particles wear are the ones the script names by a reference to the file of the effect, or
         // to a bank the battle loads.
@@ -327,7 +331,7 @@ public sealed class RetailEffect
     /// The slots of the effect: the scheduler record names them, and each of them names the lines it makes.
     /// </summary>
     /// <param name="words">The table of words of the script.</param>
-    private static IReadOnlyList<Slot> ReadSlots(ushort[] words)
+    private static IReadOnlyList<Slot> ReadSlots(ushort[] words, int variant)
     {
         var slots = new List<Slot>();
         if (words.Length < 10) return slots;
@@ -335,7 +339,8 @@ public sealed class RetailEffect
         int record = opcode switch
         {
             Effect => words[9],
-            Effect2 => words[10],
+            // The list's length, then its records.
+            Effect2 => variant < words[9] && 10 + variant < words.Length ? words[10 + variant] : -1,
             Effect3 => words[10],
             _ => -1,
         };

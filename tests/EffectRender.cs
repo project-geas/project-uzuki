@@ -74,7 +74,8 @@ public partial class EffectRender : Node
                 {
                     Texture = texture,
                     PixelSize = 0.1f,
-                    Position = new Vector3((blend - 1) * 1.2f, 1.6f, 0),
+                    // Below the effect, whose smoke rises over the top of the picture.
+                    Position = new Vector3((blend - 1) * 1.2f, -1.6f, 0),
                     MaterialOverride = field.PictureMaterial(texture, name),
                 };
                 field.AddChild(sprite);

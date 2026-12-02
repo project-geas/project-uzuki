@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 34;
+    public const int Schema = 36;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -428,6 +428,9 @@ public sealed class RetailInstallation
                     // Each technique plays an effect of the same table the scripts name theirs from (scenarioEffCall).
                     for (int technique = 1; technique <= units.TechniqueCount; technique++)
                         if (units.Effect(technique) > 0) effects.Add(units.Effect(technique));
+                    // The effects a unit leaves the battle in (sefCnvDeathEffectNo): def004 to def012 and the bosses' own.
+                    for (int death = 2603; death < 2612; death++) effects.Add(death);
+                    for (int boss = 151; boss <= 186; boss++) effects.Add(Wol.Games.Saga.Runtime.BattleSession.BossDeathEffect(boss));
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";
@@ -776,12 +779,18 @@ public sealed class RetailInstallation
             string name = System.Text.Encoding.Latin1.GetString(table, number * 16, 16).TrimEnd('\0');
             if (name.Length == 0) continue;
             names[number.ToString(System.Globalization.CultureInfo.InvariantCulture)] = name;
-            // The file of the effect: the disc holds it beside the other effects, under the name of the table.
-            string member = $"simajiri/esd/{name}.esd";
+            // The file of the effect: the disc holds it beside the other effects, under the name of the table. A run
+            // of effects can share the first one's file, each the record of its place in the run (srsGetEffect2Idx):
+            // 2600 to 2611 (def001), 2612 to 2620 (exef001), 2626 to 2629, 2630 to 2636 and 2651 to 2660.
+            int variant = 0;
+            foreach (var (first, count) in new[] { (0xa28, 12), (0xa34, 9), (0xa42, 4), (0xa46, 7), (0xa5b, 10) })
+                if (number >= first && number < first + count) variant = number - first;
+            string source = variant == 0 ? name : System.Text.Encoding.Latin1.GetString(table, (number - variant) * 16, 16).TrimEnd('\0');
+            string member = $"simajiri/esd/{source}.esd";
             if (!data.Contains(member)) continue;
             var banks = new Dictionary<int, byte[]> { [1] = defaults };
-            if (owners.TryGetValue(name + ".esd", out var owner)) banks[2] = data.Read(owner);
-            var effect = RetailEffect.Read(data.Read(member), name, banks);
+            if (owners.TryGetValue(source + ".esd", out var owner)) banks[2] = data.Read(owner);
+            var effect = RetailEffect.Read(data.Read(member), name, banks, variant);
             Directory.CreateDirectory(Path.Combine(stage, "effect", name));
             foreach (var picture in effect.Pictures)
             {

@@ -122,7 +122,8 @@ public sealed class EffectSimulation
 
     private uint Draw()
     {
-        _random += 0x3039;
+        // The retail's generator (sefRandf and its kin): times 0x41c64e6d, plus 0x3039.
+        _random = _random * 0x41c64e6du + 0x3039;
         return (_random >> 16) & 0x7fff;
     }
 
@@ -148,24 +149,68 @@ public sealed class EffectSimulation
         {
             _tick++;
             // The retail counts the places of an effect in hundredths of a unit, as it counts the speeds of its particles.
-            Vector3 position = Placed(Line.Position, new Vector3(Line.Position.Value(_tick, 0), Line.Position.Value(_tick, 1), Line.Position.Value(_tick, 2)) * EffectDefinition.Hundredth);
-            Vector3 target = Placed(Line.Target, new Vector3(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2)) * EffectDefinition.Hundredth);
+            Vector3 at = new(Line.Position.Value(_tick, 0), Line.Position.Value(_tick, 1), Line.Position.Value(_tick, 2));
+            Vector3 aim = new(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2));
+            Vector3 position = Placed(Line.Position, at * EffectDefinition.Hundredth);
+            Vector3 target = Placed(Line.Target, aim * EffectDefinition.Hundredth);
             Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
-            // A direction that names a unit or a point on one sends the particles away from it.
-            if (Line.Direction.Prefix.Count > 0 && Line.Direction.Prefix[0] >= 0x100 && Sim.Anchor?.Invoke(Line.Direction.Prefix[0]) is { } toward)
-                direction = position - toward.Translation;
+            // A direction that names a unit or a point on one sends each particle away from it, from where it is born.
+            Vector3? away = Line.Direction.Prefix.Count > 0 && Line.Direction.Prefix[0] >= 0x100 && Sim.Anchor?.Invoke(Line.Direction.Prefix[0]) is { } toward
+                ? toward.Translation : null;
             float speed = Line.Speed.Value(_tick) * 0.01f;
             int made = (int)Line.Particles.Value(_tick);
             int interval = (int)Line.Interval.Value(_tick);
             // A line makes its particles from its start to its end; those it made live out their lives after it.
             if ((_end < 0 || _tick <= _end) && interval > 0 && _counter % interval == 0 && made > 0)
-                for (int i = 0; i < made; i++) Make(position, target, direction, speed);
+                for (int i = 0; i < made; i++)
+                {
+                    // Each particle is born, and aimed, somewhere in its line's volumes.
+                    Vector3 born = Placed(Line.Position, (at + Spread(Line.Volume)) * EffectDefinition.Hundredth);
+                    Vector3 aimed = Placed(Line.Target, (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth);
+                    Make(born, aimed, away is { } from ? born - from : direction, speed);
+                }
             _counter++;
             if (_counter > 0x3ff) _counter = 1;
             for (int i = _particles.Count - 1; i >= 0; i--)
                 if (!_particles[i].Tick(output)) _particles.RemoveAt(i);
             if (_end >= 0 && _tick > _end && (Line.Count == 0 || _particles.Count == 0)) return false;
             return true;
+        }
+
+        /// <summary>
+        /// A point in a volume (sefGetOfsRange), by the shape its track's first prefix names and the sizes it keys now:
+        /// 0 anywhere in a ball, 1 on a sphere, 2 in a box, 3 and 4 in its upper and lower half, 5 on a ring tilted by
+        /// its second and third sizes, 6 in a disc as high as its second size.
+        /// </summary>
+        private Vector3 Spread(EffectDefinition.Track volume)
+        {
+            if (volume.Keys.Count == 0) return Vector3.Zero;
+            float a = volume.Value(_tick, 0), b = volume.Value(_tick, 1), c = volume.Value(_tick, 2);
+            if (a == 0f && b == 0f && c == 0f) return Vector3.Zero;
+            float Unit() => Sim.Draw() / 32768f;
+            float Signed() => Unit() * 2f - 1f;
+            Vector3 Sphere()
+            {
+                var v = new Vector3(Signed(), Signed(), Signed());
+                return v.LengthSquared() < 0.000001f ? Vector3.UnitY : Vector3.Normalize(v);
+            }
+            Vector3 Circle(float radius)
+            {
+                float angle = Unit() * MathF.Tau;
+                return new Vector3(MathF.Cos(angle) * radius, 0f, MathF.Sin(angle) * radius);
+            }
+            int shape = volume.Prefix.Count > 0 ? volume.Prefix[0] : 0;
+            return shape switch
+            {
+                0 => Sphere() * (Unit() * a),
+                1 => Sphere() * a,
+                2 => new Vector3(Signed() * a, Signed() * b, Signed() * c) * 0.5f,
+                3 => new Vector3(Signed() * a * 0.5f, Unit() * b * 0.5f, Signed() * c * 0.5f),
+                4 => new Vector3(Signed() * a * 0.5f, -Unit() * b * 0.5f, Signed() * c * 0.5f),
+                5 => Vector3.Transform(Circle(a), Matrix4x4.CreateRotationX(b * MathF.PI / 180f) * Matrix4x4.CreateRotationZ(c * MathF.PI / 180f)),
+                6 => Circle(Unit() * a) + new Vector3(0f, Unit() * b, 0f),
+                _ => Vector3.Zero,
+            };
         }
 
         /// <summary>A track's point, counted from the place the track's first prefix names.</summary>
@@ -218,7 +263,14 @@ public sealed class EffectSimulation
             float red = line.Colour.Value(_age, 0) / 128f;
             float green = line.Colour.Value(_age, 1) / 128f;
             float blue = line.Colour.Value(_age, 2) / 128f;
-            float alpha = line.Alpha.Value(_age) / 255f;
+            // The GS counts alpha in 128ths (ALPHA's FIX), so a line keyed past 128 adds or takes away more than its
+            // colour: that much more colour, at full alpha. A mixed line is at most opaque.
+            float alpha = line.Alpha.Value(_age) / 128f;
+            if (alpha > 1f)
+            {
+                if (line.Blend is "add" or "subtract") { red *= alpha; green *= alpha; blue *= alpha; }
+                alpha = 1f;
+            }
             Vector3 offset = line.Size.Keys.Count > 0
                 ? new Vector3(line.Size.Value(_age, 0) * EffectDefinition.Hundredth * scale.X, line.Size.Value(_age, 1) * EffectDefinition.Hundredth * scale.Y, 0f)
                 : Vector3.Zero;

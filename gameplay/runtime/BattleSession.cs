@@ -288,6 +288,22 @@ public sealed class BattleSession
     /// <summary>The size class of battle unit <paramref name="number"/> (its parameter 13), by which an effect finds its middle.</summary>
     public int UnitSize(int number) => UnitParameter(number, 13);
 
+    /// <summary>
+    /// The effect a unit leaves the battle in (sefCnvDeathEffectNo): a boss (151 to 186) has its own; any other unit
+    /// takes def004 and on, three for each kind its flags (parameter 18) name, 0x2000 before 0x1000, and one of the
+    /// three by its size (sefGetSizeOffset: sizes 0 and 1 the first, 2 the second, 3 and 4 the third).
+    /// </summary>
+    private int DeathEffect(BattleCombatant unit)
+    {
+        if (unit.CharacterId is >= 151 and <= 186) return BossDeathEffect(unit.CharacterId);
+        int number = UnitNumber(unit), flags = UnitParameter(number, 18), size = UnitParameter(number, 13);
+        int kind = (flags & 0x2000) != 0 ? 1 : (flags & 0x1000) != 0 ? 2 : 0;
+        return 2603 + 3 * kind + (size is 2 ? 1 : size is 3 or 4 ? 2 : 0);
+    }
+
+    /// <summary>A boss's death effect, from the table at 0x410af0: three apart from 2683, but 184 to 186 share others'.</summary>
+    public static int BossDeathEffect(int boss) => boss switch { 184 => 2689, 185 => 2692, 186 => 2740, _ => 2683 + 3 * (boss - 151) };
+
     public IReadOnlyList<(int Effect, int Source, int Target)> TakeEffects()
     {
         var taken = _effectsStarted.ToArray();
@@ -383,7 +399,12 @@ public sealed class BattleSession
         if (kills)
         {
             var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
-            _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () => Play(target, 6)));
+            // An enemy falls in its death effect (battleExecDead's decoEffCall), which the longplay shows as it falls.
+            _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
+            {
+                Play(target, 6);
+                if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) _effectsStarted.Add((DeathEffect(target), falls, falls));
+            }));
         }
         // A kill in the points slot names its multiplier on the banner (battleExecDead).
         int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
