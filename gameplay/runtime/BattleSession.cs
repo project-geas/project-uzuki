@@ -198,6 +198,17 @@ public sealed class BattleSession
     /// </summary>
     private readonly List<(int Unit, int Motion, bool Loop)> _motions = new();
 
+    /// <summary>The units that have left the field, by their number, not yet handed over.</summary>
+    private readonly List<int> _departed = new();
+
+    /// <summary>Hands over the units that have left the field since the last call.</summary>
+    public IReadOnlyList<int> TakeDeparted()
+    {
+        var taken = _departed.ToArray();
+        _departed.Clear();
+        return taken;
+    }
+
     /// <summary>Hands over the motions the units are to start playing, oldest first.</summary>
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeMotions()
     {
@@ -272,12 +283,21 @@ public sealed class BattleSession
                 if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
             }));
         }
+        // A unit struck down falls in its pack's motion 6 (unitCmdDead) once the strikes have landed; an enemy then leaves
+        // the field (unitTelOut) as the camera turns away, while a fallen member stays where it lies.
+        bool kills = target.Hp - damage <= 0;
+        if (kills)
+        {
+            var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
+            _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () => Play(target, 6)));
+        }
         // A kill in the points slot names its multiplier on the banner (battleExecDead).
         int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
         _shows.Enqueue((1, actor, technique, null, 30, () =>
         {
             Play(actor, 1, loop: true);
-            Play(target, 1, loop: true);
+            if (!kills) Play(target, 1, loop: true);
+            else if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _departed.Add(gone);
             if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
         }));
     }
@@ -357,6 +377,7 @@ public sealed class BattleSession
         _shows.Clear();
         _showFrames = 0;
         _motions.Clear();
+        _departed.Clear();
         _bannerX = null;
         _mapHeight = MapOpen;
         _figures.Clear();

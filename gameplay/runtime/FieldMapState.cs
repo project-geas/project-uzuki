@@ -920,6 +920,13 @@ public sealed class FieldMapState
         PlayBattleMotion(_battleUnits.Count - 1, 1, loop: true);
     }
 
+    /// <summary>Takes a battle unit off the field (unitTelOut): it is no longer drawn.</summary>
+    public void RemoveBattleUnit(int unit)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
+        _portableField.SetActorVisible(held.Actor, false);
+    }
+
     /// <summary>
     /// Plays a battle unit's motion (unitMotSet): number <paramref name="motion"/> of its battle pack, from 1, when the
     /// pack's motion moves the unit's own skeleton.
