@@ -91,6 +91,14 @@ public sealed class BattleSession
             return (word ^ 0x4000) - 0x4000;
         }
 
+        /// <summary>The image's halfword at byte <paramref name="at"/>, where the program keeps its tables.</summary>
+        public int Half(int at) => at >= 0 && at + 2 <= _image.Length ? BitConverter.ToInt16(_image, at) : 0;
+
+        public void PutHalf(int at, int value)
+        {
+            if (at >= 0 && at + 2 <= _image.Length) BitConverter.TryWriteBytes(_image.AsSpan(at), (short)value);
+        }
+
         public void Set(int raw, int value)
         {
             int index = (raw & 0x3fff) % _registers.Length;
@@ -139,6 +147,7 @@ public sealed class BattleSession
         if (!_active) return;
         _camera?.Script.Advance();
         _setProgram?.Script.Advance();
+        foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
         if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
         if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Vector3.Lerp(_eyeFrom, _eyeTo, ++_eyeElapsed / (float)_eyeFrames);
@@ -186,6 +195,7 @@ public sealed class BattleSession
     {
         _camera = null;
         _setProgram = null;
+        _minds.Clear();
         View = null;
         Message = null;
         _cameraMode = 0;
@@ -232,31 +242,84 @@ public sealed class BattleSession
         int file = _catalog.MonsterSetsFile(map);
         if (file >= 0 && _catalog.InstalledPath($"battle/think/{file:000}") is { } thinkPath && _catalog.InstalledPath($"battle/think/{file:000}.flows") is { } thinkFlows)
         {
+            byte[] image = System.IO.File.ReadAllBytes(thinkPath);
+            string flows = System.IO.File.ReadAllText(thinkFlows);
             ThinkContext? context = null;
-            var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
-            {
-                ["think/MSGPOS(II)V"] = (_, call) => { _messageX = context!.Value(call.Ints[0]); _messageY = context.Value(call.Ints[1]); },
-                // MSG shows its text at MSGPOS: a message whose number is zero waits for the button, any other closes
-                // after that many frames.
-                ["think/MSG(Ljava/lang/String;I)V"] = (_, call) =>
-                {
-                    int frames = context!.Value(call.Ints[0]);
-                    // The window battleMsgPut opens (0x138 wide in its own measure) spans 590 across and 110 down on the
-                    // screen, as the longplay's tutorial battle shows it.
-                    var window = new FieldWindow { X = _messageX, Y = _messageY, Width = 590, Height = 110 };
-                    var lines = new List<string>(MessageLines(call.References[0] as string ?? ""));
-                    if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
-                    window.Print(lines);
-                    Message = window;
-                    _messageFrames = frames;
-                },
-                ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
-            };
-            context = new ThinkContext(System.IO.File.ReadAllBytes(thinkPath), System.IO.File.ReadAllText(thinkFlows), natives);
+            context = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => context!));
             _setProgram = context;
             context.Script.InvokeHandler($"set{set}", null);
+            // Each enemy thinks with its own registers from its member's code (thinkUnitPtrGetReg names the unit).
+            foreach (var enemy in _enemies)
+            {
+                if (enemy.Member < 0) continue;
+                ThinkContext? mind = null;
+                var natives = MessageNatives(() => mind!);
+                var fighter = enemy;
+                natives["think/ATKTBL(III)V"] = (_, call) => mind!.Set(call.Ints[0], AttackTable(mind, fighter, mind.Value(call.Ints[1]), mind.Value(call.Ints[2])));
+                natives["think/ATKSET(II)V"] = (_, call) =>
+                {
+                    int table = mind!.Value(call.Ints[0]), pick = mind.Value(call.Ints[1]);
+                    if (pick >= mind.Half(table)) pick = 0;
+                    mind.Set(0x8012, mind.Half(table + 2 + 4 * pick));
+                    mind.Set(0x8013, mind.Half(table + 4 + 4 * pick));
+                };
+                natives["think/THINKSET()V"] = (_, _) => _decision = (mind!.Value(0x8011), mind.Value(0x8012), mind.Value(0x8013));
+                mind = new ThinkContext((byte[])image.Clone(), flows, natives);
+                _minds[enemy] = (mind, $"set{set}.member{enemy.Member}");
+            }
         }
     }
+
+    /// <summary>The enemies' think programs and the handler each runs on its turn.</summary>
+    private readonly Dictionary<BattleCombatant, (ThinkContext Mind, string Handler)> _minds = new();
+
+    /// <summary>The command the last THINKSET made: r17 (zero: no action), r18 the technique slot, r19 the target's number.</summary>
+    private (int Command, int Slot, int Target)? _decision;
+
+    /// <summary>
+    /// ATKTBL: lists at <paramref name="table"/> every (technique slot, target) the unit can use, from its first
+    /// <paramref name="slots"/> technique slots and the living units on the other side, after their count.
+    /// </summary>
+    private int AttackTable(ThinkContext mind, BattleCombatant unit, int table, int slots)
+    {
+        int[] techniques = _state?.Units?.Techniques(unit.CharacterId) ?? Array.Empty<int>();
+        int count = 0;
+        for (int slot = 0; slot < Math.Min(slots, techniques.Length); slot++)
+        {
+            if (techniques[slot] == 0) continue;
+            foreach (var target in _party)
+            {
+                if (!target.Alive) continue;
+                mind.PutHalf(table + 2 + 4 * count, slot);
+                mind.PutHalf(table + 4 + 4 * count, target.CharacterId);
+                count++;
+            }
+        }
+        mind.PutHalf(table, count);
+        return count;
+    }
+
+    /// <summary>
+    /// The battle's messages (battleMsgPut): MSGPOS places the window, MSG shows its text there, closing it after its
+    /// number of frames or, when that is zero, at the button; WAIT_MSG waits while it shows.
+    /// </summary>
+    private Dictionary<string, Action<SceneScript, NativeCall>?> MessageNatives(Func<ThinkContext> context) => new(StringComparer.Ordinal)
+    {
+        ["think/MSGPOS(II)V"] = (_, call) => { _messageX = context().Value(call.Ints[0]); _messageY = context().Value(call.Ints[1]); },
+        ["think/MSG(Ljava/lang/String;I)V"] = (_, call) =>
+        {
+            int frames = context().Value(call.Ints[0]);
+            // The window battleMsgPut opens (0x138 wide in its own measure) spans 590 across and 110 down on the
+            // screen, as the longplay's tutorial battle shows it.
+            var window = new FieldWindow { X = _messageX, Y = _messageY, Width = 590, Height = 110 };
+            var lines = new List<string>(MessageLines(call.References[0] as string ?? ""));
+            if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
+            window.Print(lines);
+            Message = window;
+            _messageFrames = frames;
+        },
+        ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
+    };
     public int TargetIndex => _targetIndex;
     public BattleEventSlotKind CurrentEventSlot => (BattleEventSlotKind)(_slotTick % 5);
     public IReadOnlyList<BattleCombatant> Party => _party;
@@ -297,12 +360,13 @@ public sealed class BattleSession
         if (state.Units is { } units && _catalog?.MonsterSets(state.Location)?.Members(encounter.Group) is { Count: > 0 } members)
         {
             string[] names = _catalog.EnemyNames() ?? Array.Empty<string>();
-            foreach (var member in members)
+            for (int index = 0; index < members.Count; index++)
             {
+                var member = members[index];
                 if (units.Numbered(member.Unit) is not { } unit) continue;
                 string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
                 _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
-                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility });
+                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility, Member = index });
             }
             if (_enemies.Count > 0) enemyName = _enemies[0].Name;
         }
@@ -323,15 +387,15 @@ public sealed class BattleSession
         }
         _targetIndex = 0;
         _active = true;
+        // The battle map is the location's (the tutorial fights at 36, on map036); its camera program opens the battle
+        // with camera event 4, which ends behind the enemies looking back at the party.
+        LoadPrograms(state.Location, encounter.Group);
+        CameraEvent(4);
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
         _stock.Clear();
         _stockAt = 0;
         foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; }
         NextTurn(advance: false);
-        // The battle map is the location's (the tutorial fights at 36, on map036); its camera program opens the battle
-        // with camera event 4, which ends behind the enemies looking back at the party.
-        LoadPrograms(state.Location, encounter.Group);
-        CameraEvent(4);
         _header = forced ? $"BATTLE — {enemyName}" : $"ENCOUNTER — {enemyName}";
         _log = $"{enemyName} engages the party!";
         Refresh();
@@ -553,6 +617,16 @@ public sealed class BattleSession
     {
         var target = _party.FirstOrDefault(p => p.Alive);
         if (target == null) return;
+        // The enemy's own code chooses: a command of zero holds back (the tutorial's "Observing"), otherwise its slot's
+        // technique against the unit it names.
+        if (_minds.TryGetValue(enemy, out var thinking))
+        {
+            _decision = null;
+            thinking.Mind.Set(0x8011, 1);
+            thinking.Mind.Script.InvokeHandler(thinking.Handler, null);
+            if (_decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
+            if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
+        }
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
         int damage = target.Guarding ? Math.Max(1, raw / 2) : raw;
         target.Hp = Math.Max(0, target.Hp - damage);

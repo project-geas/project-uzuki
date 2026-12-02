@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Linq;
 using System.IO;
 using System.Threading.Tasks;
 using Godot;
@@ -128,8 +129,17 @@ public partial class GameplayRender : Node
             if (title.Session.Battle.Message?.Text.Contains("enemy in the middle", StringComparison.Ordinal) != true)
                 throw new InvalidOperationException($"The tutorial battle should show its third message, not: {title.Session.Battle.Message?.Text}");
             await Capture(Path.Combine(outDir, "saga-live-3-battle.png"), "Battle");
+            // Shion's and KOS-MOS's turns, then the stock's Drone takes its own: its think code picks a technique and a
+            // member of the party, so the party is hurt before the turn comes back.
+            int before = title.Session.Battle.Party.Sum(member => member.Hp);
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             await Frames(4);
+            title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+            await Frames(30);
+            int after = title.Session.Battle.Party.Sum(member => member.Hp);
+            GD.Print($"Battle: the party's HP went from {before} to {after}; the window shows: {title.Session.Battle.Message?.Text}");
+            if (title.Session.Battle.Active && after >= before) throw new InvalidOperationException("The tutorial's Drone should have taken its turn.");
+            await Capture(Path.Combine(outDir, "saga-live-3b-enemy-turn.png"), "EnemyTurn");
 
 
             // Clean up temp save

@@ -43,6 +43,9 @@ public sealed class BattleCombatant
     /// </summary>
     public int Kind { get; set; }
 
+    /// <summary>The enemy's place in its monster set's member list, whose think code (set{n}.member{m}) decides its turns.</summary>
+    public int Member { get; set; } = -1;
+
     /// <summary>The unit's agility (its record's byte 0x0e): the quicker, the shorter its wait between turns.</summary>
     public int Agility { get; set; } = 5;
 
