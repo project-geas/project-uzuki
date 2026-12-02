@@ -144,6 +144,9 @@ public partial class GameplayRender : Node
             GD.Print($"Battle: the party's HP went from {before} to {after}; the window shows: {title.Session.Battle.Message?.Text}");
             if (title.Session.Battle.Active && after >= before) throw new InvalidOperationException("The tutorial's Drone should have taken its turn.");
             await Capture(Path.Combine(outDir, "saga-live-3b-enemy-turn.png"), "EnemyTurn");
+            // Shion carries her case from the start (her weapon is not one the loader keeps hidden); KOS-MOS's arms wait.
+            if (title.Field.BattleWeaponsDrawn(0) != true || title.Field.BattleWeaponsDrawn(1) != false)
+                throw new InvalidOperationException($"Shion's case should be drawn and KOS-MOS's arms hidden: {title.Field.BattleWeaponsDrawn(0)} {title.Field.BattleWeaponsDrawn(1)}.");
 
             // 7. Win the battle: its last action plays out, then the result screen comes up out of black and counts.
             for (int turn = 0; turn < 80 && title.Session.Battle.Active; turn++)
@@ -164,6 +167,9 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-3c-victory-start.png"), "VictoryStart");
             await Frames(130);
             await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
+            // Shion's victory motion (36) puts her case away at its frame 35.
+            if (title.Field.BattleWeaponsDrawn(0) != false)
+                throw new InvalidOperationException("Shion's victory motion should have put her case away.");
             for (int wait = 0; wait < 900 && title.Session.Battle.ResultPage == 0; wait++) await Frames(1);
             if (title.Session.Battle.ResultPage != 1) throw new InvalidOperationException("The won battle should show its result screen.");
             await Frames(120);

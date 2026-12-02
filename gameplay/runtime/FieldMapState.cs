@@ -953,6 +953,13 @@ public sealed class FieldMapState
     /// <summary>The battle's weapons: each one's actor, the unit's actor holding it, and the joint it is held at.</summary>
     private readonly List<(string Actor, string Unit, int Joint)> _battleWeapons = new();
 
+    /// <summary>
+    /// Whether battle unit <paramref name="unit"/> (its number among the party and then the enemies) has its weapons drawn,
+    /// or null when it carries none.
+    /// </summary>
+    public bool? BattleWeaponsDrawn(int unit) =>
+        unit >= 0 && unit < _battleUnits.Count && _battleUnits[unit] is { } held && _weaponsDrawn.TryGetValue(held.Actor, out bool drawn) ? drawn : null;
+
     /// <summary>Whether each armed unit's weapons are drawn, by the unit's actor.</summary>
     private readonly Dictionary<string, bool> _weaponsDrawn = new(StringComparer.Ordinal);
 
@@ -1221,7 +1228,13 @@ public sealed class FieldMapState
     {
         _visible = visible;
         // Under an overlay the field stands still, but its window is still drawn: the battle shows its messages in it.
-        if (OverlayOpen) { DrawWindow(); return; }
+        // The battle's own units go on moving through their motions.
+        if (OverlayOpen)
+        {
+            DrawWindow();
+            if (_battleUnits.Count > 0) AdvanceRigs(delta);
+            return;
+        }
         if (Script != null)
         {
             try
