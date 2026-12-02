@@ -233,7 +233,7 @@ state.AddGold(200);
 state.AddItem(1, 1);
 state.Vitals(1).Hp = Math.Max(1, state.Vitals(1).MaxHp - 50);
 fieldMenuSession.OpenMenu(state, 210, "MC_VOK21");
-if (!fieldMenuSession.MenuOpen || uiOverlay.LastDocument == null || uiOverlay.LastDocument.Buttons.Count != 15)
+if (!fieldMenuSession.MenuOpen || uiOverlay.LastDocument == null || uiOverlay.LastDocument.Buttons.Count != 12)
     throw new InvalidOperationException("FieldMenuSession -> IUIOverlay contract failed.");
 if (!fieldMenuSession.HealOrRestore())
     throw new InvalidOperationException("FieldMenuSession.HealOrRestore failed.");

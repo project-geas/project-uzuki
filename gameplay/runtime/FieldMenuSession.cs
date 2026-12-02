@@ -37,6 +37,7 @@ public sealed class FieldMenuSession
     private int _activeSaveSlot = 1;
     private int _activeLoadSlot = 1;
     private string _status = "";
+    private bool _minigamesView;
 
     public FieldMenuSession(IUIOverlay? overlay = null)
     {
@@ -66,6 +67,7 @@ public sealed class FieldMenuSession
         _hasPlace = hasPlace;
         ShopOpen = false;
         MenuOpen = true;
+        _minigamesView = false;
         _status = "";
         RefreshMenu();
     }
@@ -279,6 +281,16 @@ public sealed class FieldMenuSession
                 _activeLoadSlot = _activeLoadSlot % 3 + 1;
                 RefreshMenu();
                 break;
+            case "minigames":
+                ConfirmSoundRequested?.Invoke();
+                _minigamesView = true;
+                RefreshMenu();
+                break;
+            case "menu_back":
+                ConfirmSoundRequested?.Invoke();
+                _minigamesView = false;
+                RefreshMenu();
+                break;
             case "poker":
             case "xenocard":
             case "arena":
@@ -308,25 +320,31 @@ public sealed class FieldMenuSession
             $"Place {_placeId} ({_mapName})  |  Gold: {_state.Gold} G\n" +
             $"{v.Name} Lv.{v.Level}  HP {v.Hp}/{v.MaxHp}  EP {v.Ep}/{v.MaxEp}  ATK {v.EffectiveAttack}  DEF {v.EffectiveDefense}\n" +
             $"EXP {v.Exp}/{v.Level * 100}  |  T.Pts {v.TechPoints}  E.Pts {v.EtherPoints}  S.Pts {v.SkillPoints}";
-        var buttons = new UIPanelButton[]
-        {
-            new("resume", "Resume", false, true),
-            new("heal", "Heal / Restore"),
-            new("leader", "Switch Leader"),
-            new("medica", "Ether: Medica (6 EP)"),
-            new("train", "Spend T/E/S Pts (20)"),
-            new("equip", "Equip Upgrade (100 G)"),
-            new("umn", "U.M.N. / EVS Return"),
-            new("save", $"Save Game (Slot {_activeSaveSlot})"),
-            new("load", $"Load Game (Slot {_activeLoadSlot})"),
-            new("poker", "Casino Poker"),
-            new("xenocard", "Xenocard"),
-            new("arena", "AGWS Arena"),
-            new("slots", "Casino Slots"),
-            new("settings", "Settings"),
-            new("title", "Return to Title"),
-        };
-        _overlay.Present(new UIPanelDocument("FIELD MENU", body, _status, buttons, Backdrop, 560f));
+        var buttons = _minigamesView
+            ? new UIPanelButton[]
+            {
+                new("poker", "Casino Poker", false, true),
+                new("xenocard", "Xenocard"),
+                new("arena", "AGWS Arena"),
+                new("slots", "Casino Slots"),
+                new("menu_back", "Back"),
+            }
+            : new UIPanelButton[]
+            {
+                new("resume", "Resume", false, true),
+                new("heal", "Heal"),
+                new("leader", "Leader"),
+                new("medica", "Medica"),
+                new("train", "Train"),
+                new("equip", "Equip"),
+                new("umn", "U.M.N."),
+                new("save", $"Save {_activeSaveSlot}"),
+                new("load", $"Load {_activeLoadSlot}"),
+                new("minigames", "Games"),
+                new("settings", "Settings"),
+                new("title", "Title"),
+            };
+        _overlay.Present(new UIPanelDocument(_minigamesView ? "MINIGAMES" : "FIELD MENU", body, _status, buttons, Backdrop, 960f));
     }
 
     private void RefreshShop()
