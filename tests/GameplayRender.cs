@@ -134,7 +134,10 @@ public partial class GameplayRender : Node
             // The player reads the tutorial's messages through before choosing, as the longplay does.
             for (int read = 0; read < 12 && title.Session.Battle.Message != null; read++) { title.Session.Battle.Confirm(); await Frames(30); }
             int before = title.Session.Battle.Party.Sum(member => member.Hp);
-            title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+            // As in the longplay (924 s), Shion turns to Drone F and fires Firecracker, her second command.
+            for (int turn = 0; turn < title.Session.Battle.Enemies.Count && title.Session.Battle.Enemies[title.Session.Battle.TargetIndex].Name != "Drone F"; turn++)
+                title.Session.Battle.CycleTarget();
+            title.Session.Battle.ExecuteAction(BattleActionKind.Tech);
             // The attack is shown through its technique's camera (the battle map's camera event 2).
             await Frames(60);
             if (!title.Session.Battle.Busy) throw new InvalidOperationException("The battle should still be showing Shion's attack.");

@@ -371,14 +371,10 @@ public sealed class BattleSession
         int length = timing is { } known ? Math.Max(2, known.Frames * 2) : 90;
         int[] hits = timing is { Hits.Length: > 0 } struck ? struck.Hits.Select(frame => Math.Clamp(frame * 2, 1, length)).Order().ToArray() : new[] { timing != null ? length : 40 };
         int at = hits[0];
-        // The technique's effect starts with its motion, on the unit it reaches (scenarioBatExecPhase30).
+        // The technique's effect (scenarioEffCall) bursts on the unit it reaches as the first strike lands: the
+        // longplay's Firecracker flashes and bursts on its Drone with the damage, 0.9 s into Shion's motion.
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () =>
-        {
-            Play(actor, motion);
-            if (effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
-                _effectsStarted.Add((effect, source, reached));
-        }));
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () => Play(actor, motion)));
         for (int hit = 0; hit < hits.Length; hit++)
         {
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
@@ -389,6 +385,8 @@ public sealed class BattleSession
             {
                 Play(target, 4);
                 if (!first) return;
+                if (effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                    _effectsStarted.Add((effect, source, reached));
                 if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
                 if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
             }));

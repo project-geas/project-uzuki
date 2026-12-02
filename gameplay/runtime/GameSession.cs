@@ -234,7 +234,7 @@ public sealed class GameSession : IDisposable
             Battle.Step();
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target);
             foreach (var (unit, motion, loop) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop);
-            foreach (var (effect, source, target) in Battle.TakeEffects()) _field.PlayBattleEffect(effect, source, target, Battle.UnitSize(source));
+            foreach (var (effect, source, target) in Battle.TakeEffects()) _field.PlayBattleEffect(effect, source, target, Battle.UnitSize(target));
             foreach (int unit in Battle.TakeDeparted()) _field.RemoveBattleUnit(unit);
         }
         // An ended battle is left once it has shown its last action.

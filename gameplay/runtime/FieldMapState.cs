@@ -1042,22 +1042,22 @@ public sealed class FieldMapState
     /// stands, turned the way battle unit <paramref name="source"/> faces (sefCreateEffect, as scenarioEffCall starts it
     /// with the user and the unit it reaches).
     /// </summary>
-    public void PlayBattleEffect(int number, int source, int target, int userSize)
+    public void PlayBattleEffect(int number, int source, int target, int targetSize)
     {
         if (_portableField == null || _catalog?.Effect(number) is not { } definition) return;
         if (target < 0 || target >= _battleUnits.Count || _battleUnits[target] is not { } reached) return;
         string? caster = source >= 0 && source < _battleUnits.Count && _battleUnits[source] is { } user ? user.Actor : null;
         string aimed = reached.Actor;
-        int size = userSize;
-        // The effect counts its points in the world (sefGetPoint): from the unit it reaches (0x100, and its points from
-        // 0x101), from the user (0x200, and its points from 0x201), or from the user's weapon (0x400). The longplay
-        // shows a technique's blast on the unit it reaches, with the user's own place the user. A point a track names
-        // on neither is the place of the unit it reaches.
+        int size = targetSize;
+        // The effect counts its points in the world (sefGetPoint): from the user (0x100, and its points from 0x101),
+        // from the unit it reaches (0x200, and its points from 0x201), or from the user's weapon (0x400). The longplay's
+        // Firecracker (c_so02) bursts on the Drone it reaches from 0x200 and smokes from Shion's case at 0x104. A point
+        // a track names on neither is the place of the unit it reaches.
         System.Numerics.Matrix4x4? Anchor(int mode)
         {
-            // 0x211 is the middle of the user, a higher point on a large one.
+            // 0x211 is the middle of the unit reached, a higher point on a large one.
             if (mode == 0x211) mode = size < 2 ? 0x210 : 0x20f;
-            string? actor = mode is >= 0x100 and < 0x200 ? aimed : mode is >= 0x200 and < 0x300 ? caster : mode >= 0x400 && mode < 0x800 ? caster : null;
+            string? actor = mode is >= 0x100 and < 0x200 ? caster : mode is >= 0x200 and < 0x300 ? aimed : mode >= 0x400 && mode < 0x800 ? caster : null;
             if (actor == null) return _portableField!.ActorWorldMatrix(aimed);
             var frame = _portableField!.ActorWorldMatrix(actor);
             int point = mode & 0xff;
