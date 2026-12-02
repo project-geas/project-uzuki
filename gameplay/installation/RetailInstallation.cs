@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 29;
+    public const int Schema = 30;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -943,6 +943,12 @@ public sealed class RetailInstallation
                     Buffer.BlockCopy(atlas.Pixels, ((top + y) * Width + Map + (x < 12 ? x : 23 - x)) * 4, marker, (y * 24 + x) * 4, 4);
             yield return (name, new RasterImage(24, 10, RasterFormat.Rgba8, marker));
         }
+        // The event slot's drum (menuEventTimerDisp): its frame, 24 by 78 at texels 128, 50 of the map's slot, and each
+        // slot's face, 18 by 45 from the tables at 0xa468c0 and 0xa468d0, coloured by menuATBEnvMake's palette slot 7
+        // (the status palette).
+        yield return ("battle_slot_frame", Cut(stat, Map + 128, 50, 24, 78));
+        int[] faceU = { 154, 174, 174, 154 }, faceV = { 48, 48, 1, 1 };
+        for (int slot = 0; slot < 4; slot++) yield return ($"battle_slot_{slot}", Cut(stat, Map + faceU[slot], faceV[slot], 18, 45));
 
         // The units on the map (menuMapItemDispSub): a 16-by-16 triangle at texels 192, 62 of the map's slot, which
         // menuATBEnvPalSet(1) colours with the palette at slot 7 (the status palette, byte 0x2e400).

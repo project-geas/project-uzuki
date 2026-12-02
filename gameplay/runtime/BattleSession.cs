@@ -36,6 +36,9 @@ public sealed class BattleSession
     /// and draws the points multiplier anew (menuTimeSet: ×2 when rnd(100) falls under 61, ×4 under 96, else ×10).
     /// </summary>
     private int _eventSlot = -1, _pointsTimes = 2;
+
+    /// <summary>The event slot drum's turn (0xa5a2ec), which menuATBObj moves toward the slot's quarter turn.</summary>
+    private float _drumAngle = 3 * MathF.PI / 2;
     private bool _active;
     private string _header = "";
     private string _log = "";
@@ -384,6 +387,7 @@ public sealed class BattleSession
         _mapHeight = MapOpen;
         _figures.Clear();
         _eventSlot = -1;
+        _drumAngle = 3 * MathF.PI / 2;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
@@ -1010,7 +1014,7 @@ public sealed class BattleSession
     {
         foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
         for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
-        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3" }) yield return name;
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3", "battle_slot_frame", "battle_slot_0", "battle_slot_1", "battle_slot_2", "battle_slot_3" }) yield return name;
         for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
@@ -1075,6 +1079,10 @@ public sealed class BattleSession
         bool choosing = !Busy && _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]);
         _mapHeight = Math.Clamp(_mapHeight + Math.Sign((choosing ? MapOpen : MapFolded) - _mapHeight) * 8, MapFolded, MapOpen);
         bool mapOpen = _mapHeight == MapOpen;
+        // The drum turns one way, 0.1396 a frame, toward the slot's quarter turn (menuTimeSet: slot × π/2, wrapped).
+        float drumTo = ((_eventSlot * MathF.PI / 2) % (2 * MathF.PI) + 2 * MathF.PI) % (2 * MathF.PI);
+        if (MathF.Abs(_drumAngle - drumTo) < 0.1396f) _drumAngle = drumTo;
+        else _drumAngle = (_drumAngle + 0.1396f) % (2 * MathF.PI);
         int swing = _statusFrame * 2 & 0xff;
         float glow = ((swing < 0x80 ? swing : 0xff - swing) + 10) / 128f;
         for (int index = 0; index < _party.Count; index++)
@@ -1102,6 +1110,18 @@ public sealed class BattleSession
         // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44), about 0.63, on the PS2's encoded colours. The
         // screen blends in linear light, where that alpha leaves the light battle floor showing through; at 0.85 the map
         // takes the deep blue the longplay shows.
+        // The event slot's drum (menuEventTimerDispSub): twelve faces 18 wide around a radius of 28, centred 13 left of
+        // the map and 101 below its top, three to a slot's face, turned about its axle by the drum's turn less π/4; only
+        // the faces turned toward the screen are drawn, and the frame over them. No slot and slot 3 both show the coin.
+        for (int face = 0; face < 12; face++)
+        {
+            float from = face * MathF.PI / 6 + _drumAngle - MathF.PI / 4, to = from + MathF.PI / 6;
+            float top = 28f * MathF.Sin(from), bottom = 28f * MathF.Sin(to);
+            if (bottom <= top || MathF.Cos((from + to) / 2) <= 0f) continue;
+            _statusQuads.Add(new PortableScreenQuad($"battle_slot_{face / 3}", new System.Numerics.Vector2((376 - 13 - 9) * Across, (300 + 101 + top) * Down),
+                new System.Numerics.Vector2(18 * Across, (bottom - top) * Down), UvRect: new System.Numerics.Vector4(0f, face % 3 / 3f, 1f, 1f / 3f)));
+        }
+        Put("battle_slot_frame", 376 - 24, 300 + 56, 24, 78);
         // Each half is its outer rows, as tall as the map's half-height, drawn against the middle: the upper ending 64 below
         // the map's top, the lower starting 76 below it (the quarters menuMapDisp mirrors from the same texels).
         var mapTint = new System.Numerics.Vector4(1f, 1f, 1f, 1.35f);
