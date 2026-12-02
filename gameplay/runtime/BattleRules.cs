@@ -31,6 +31,11 @@ public sealed class BattleCombatant
     public bool Guarding { get; set; }
     public bool Poisoned { get; set; }
     public bool Alive => Hp > 0;
+    /// <summary>
+    /// The row of the battle's place table the combatant stands at: an enemy's from its monster set, a party member's
+    /// from the formation, negative because the party stands at the row mirrored.
+    /// </summary>
+    public int Place { get; set; }
 
     public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
     {
@@ -41,7 +46,8 @@ public sealed class BattleCombatant
         MaxEp = ep;
         Ep = Math.Clamp(currentEp ?? ep, 0, ep);
         Ap = 4;
-        BoostGauge = 1;
+        // A battle starts with no boosts, as the longplay's battles do.
+        BoostGauge = 0;
         Attack = attack;
         Defense = defense;
     }

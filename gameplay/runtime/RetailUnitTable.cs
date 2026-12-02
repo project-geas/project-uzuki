@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.IO;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// The battle's table of units, <c>data\yamamoto\batdat.bin</c>: a count of sections and their offsets, the first of
+/// which holds a 52-byte record for every unit the battle creates. The battle overlay (OV01) reads a party member's
+/// record by the member's own number: <c>dataUnitInitGet(n)</c> is the record <c>n − 1</c>, so the first sixteen records
+/// are the characters (1 chaos, 2 KOS-MOS, 3 Shion, 5 Ziggy, 6 MOMO, 7 Jr., 10 Virgil), the next sixteen the AGWS and
+/// the rest the enemies. A record starts with the unit's hit points, ether points and four strengths, little-endian
+/// halfwords; the tutorial's Shion (80 HP, 14 EP) and KOS-MOS (120 HP, 20 EP) are the ones the longplay shows.
+/// </summary>
+public sealed class RetailUnitTable
+{
+    /// <summary>The table's place in the disc's archive.</summary>
+    public const string Member = "yamamoto/batdat.bin";
+
+    /// <summary>The size of one unit's record.</summary>
+    public const int RecordSize = 52;
+
+    /// <summary>The statistics a unit starts with.</summary>
+    public readonly record struct Unit(int Hp, int Ep, int Strength, int Vitality, int EtherAttack, int EtherDefense);
+
+    private readonly byte[] _data;
+    private readonly int _start, _count, _techniques, _techniqueEnd, _slots, _slotEnd;
+
+    /// <summary>The size of a technique's record.</summary>
+    public const int TechniqueSize = 24;
+
+    /// <summary>How many techniques each unit's slots name.</summary>
+    public const int TechniqueSlots = 6;
+
+    public RetailUnitTable(byte[] data)
+    {
+        if (data.Length < 16) throw new InvalidDataException("The battle's table is too short.");
+        int sections = BitConverter.ToInt32(data, 0);
+        if (sections < 2 || 4 + 4 * (sections + 1) > data.Length) throw new InvalidDataException("The battle's table names no sections.");
+        // The offsets follow the count; the unit records are the second offset's section and end where the third starts.
+        _start = BitConverter.ToInt32(data, 8);
+        int end = BitConverter.ToInt32(data, 12);
+        if (_start <= 0 || end <= _start || end > data.Length || (end - _start) % RecordSize != 0)
+            throw new InvalidDataException("The battle's table holds no unit records.");
+        _count = (end - _start) / RecordSize;
+        // The techniques are the third section, 24 bytes each and numbered from one (the overlay's dataTecGet); the
+        // fourth names each unit's six techniques, numbered as the units are (its keyCmd2tid reads them).
+        if (sections < 4 || 4 + 4 * 5 > data.Length) throw new InvalidDataException("The battle's table names no techniques.");
+        _techniques = end;
+        _techniqueEnd = _slots = BitConverter.ToInt32(data, 16);
+        _slotEnd = sections > 4 ? BitConverter.ToInt32(data, 20) : data.Length;
+        if (_slots < _techniques || _slotEnd < _slots || _slotEnd > data.Length)
+            throw new InvalidDataException("The battle's table holds no techniques.");
+        _data = data;
+    }
+
+    /// <summary>How many units the table holds.</summary>
+    public int Count => _count;
+
+    /// <summary>The unit the battle numbers <paramref name="number"/> (from one), or null when the table has none.</summary>
+    public Unit? Numbered(int number)
+    {
+        if (number < 1 || number > _count) return null;
+        int at = _start + (number - 1) * RecordSize;
+        int Half(int field) => BitConverter.ToUInt16(_data, at + field * 2);
+        if (Half(0) == 0) return null;
+        return new Unit(Half(0), Half(1), Half(2), Half(3), Half(4), Half(5));
+    }
+
+    /// <summary>The techniques unit <paramref name="number"/> holds in its six slots (zero where a slot is empty).</summary>
+    public int[] Techniques(int number)
+    {
+        var techniques = new int[TechniqueSlots];
+        int at = _slots + (number - 1) * TechniqueSlots * 2;
+        if (number < 1 || at + TechniqueSlots * 2 > _slotEnd) return techniques;
+        for (int slot = 0; slot < TechniqueSlots; slot++) techniques[slot] = BitConverter.ToInt16(_data, at + slot * 2);
+        return techniques;
+    }
+
+    /// <summary>
+    /// Whether technique <paramref name="technique"/> is a special one: its record's sixth byte, which the battle
+    /// overlay's menuKeyGuideHelp reads to draw its command bar pink instead of blue.
+    /// </summary>
+    public bool Special(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 5] != 0;
+    }
+}

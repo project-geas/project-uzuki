@@ -90,7 +90,26 @@ public partial class DefocusContracts : Node
             if (slot.Numbers[8] != 2 || slot.Numbers[9] != 2)
                 throw new InvalidOperationException("The fading wash does not grow along the picture's height.");
 
-            GD.Print("DEFOCUS_CONTRACTS_OK: the screen's effects hold the slots the scripts fill, the presets they name and the wash that fades");
+            // The depth of field: preset 1 softens what lies beyond its depth, preset 2 what lies nearer. A depth of the
+            // 24-bit buffer stands for a distance under the retail's default clip range (0.01 to 99000).
+            var focus = new DefocusState();
+            if (focus.DepthOfField() != null) throw new InvalidOperationException("A screen with no effect asks for depth of field.");
+            focus.Quick(0, 1, 116880, 1);
+            if (focus.DepthOfField() is not { } beyond || MathF.Abs(beyond.FarDistance - 1.4354f) > 0.001f || beyond.NearDistance != 0f || beyond.Amount <= 0f)
+                throw new InvalidOperationException("Preset 1 does not soften what lies beyond its depth.");
+            focus.Quick(0, 2, 16264, 4);
+            if (focus.DepthOfField() is not { } nearer || MathF.Abs(nearer.NearDistance - 10.3145f) > 0.01f || nearer.FarDistance != 0f)
+                throw new InvalidOperationException("Preset 2 does not soften what lies nearer than its depth.");
+            // Preset 2 leaves the colour of the preset before it in a window number of its copies, which is not a shift.
+            if (MathF.Abs(nearer.Amount - beyond.Amount * 4) > 1e-5f)
+                throw new InvalidOperationException("A colour left in a slot was read as a shift of the picture.");
+            focus.ClipNear = 0.1f; focus.ClipFar = 1000f;
+            if (focus.DepthOfField() is not { } clipped || clipped.NearDistance <= nearer.NearDistance)
+                throw new InvalidOperationException("The script's clip range does not place the depth.");
+            focus.Quick(0, 0, 0, 0);
+            if (focus.DepthOfField() != null) throw new InvalidOperationException("A cleared group keeps its depth of field.");
+
+            GD.Print("DEFOCUS_CONTRACTS_OK: the screen's effects hold the slots the scripts fill, the presets they name, the wash that fades and the depth of field");
             GetTree().Quit(0);
         }
         catch (Exception error)

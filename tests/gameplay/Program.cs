@@ -203,8 +203,49 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 18 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 23 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
+
+// 8. Verify think code translates into flows that run its control flow: a program of the overlay's own form (opcode,
+// operands; registers with bit 15) sets r1 to 2, branches on it, calls a subroutine that positions the camera, selects
+// through ONGO, waits three ticks and shows a message, then ends.
+{
+    var program = new List<ushort>();
+    void Code(params int[] words) { foreach (int word in words) program.Add((ushort)word); }
+    Code(7, 0x8001, 2);                // 0x00 RSET r1, 2
+    Code(4, 0x8001, 0, 2, 0x16);       // 0x06 BRA r1 EQ 2 -> 0x16
+    Code(0);                           // 0x10 EXIT (not taken)
+    Code(0, 0);                        // 0x12 padding
+    Code(2, 0x30);                     // 0x16 GOSUB 0x30
+    Code(5, 0x8001, 3, 0x2c, 0x2c, 0x3a); // 0x1a ONGO r1 of 3 -> 0x3a (index 2)
+    Code(0, 0, 0, 0, 0);               // 0x26..0x2e EXIT
+    Code(65, 10, 20, 30);              // 0x30 CAM_SET_POS 10 20 30   (subroutine)
+    Code(3);                           // 0x36 RETURN
+    Code(82, 3);                       // 0x3a WAIT_CNT 3
+    Code(33);                          // 0x3e MSG "Hi" 1
+    Code('H' | ('i' << 8), 0, 1);
+    Code(0);                           // EXIT
+    byte[] image = new byte[program.Count * 2];
+    for (int index = 0; index < program.Count; index++) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(index * 2), program[index]);
+    var flows = ThinkTranslation.Translate("probe", image, new[] { ("main", 0) });
+    var registers = new int[8];
+    var calls = new List<string>();
+    int Value(int raw) => (raw & 0x8000) != 0 ? registers[raw & 0x3fff] : ((raw & 0x7fff) ^ 0x4000) - 0x4000;
+    var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
+    {
+        [ThinkTranslation.ValueCall] = (_, call) => call.Int = Value(call.Ints[0]),
+        ["think/RSET(II)V"] = (_, call) => { calls.Add("rset"); registers[call.Ints[0] & 0x3fff] = Value(call.Ints[1]); },
+        ["think/CAM_SET_POS(III)V"] = (_, call) => calls.Add($"cam {call.Ints[0]} {call.Ints[1]} {call.Ints[2]}"),
+        ["think/MSG(Ljava/lang/String;I)V"] = (_, call) => calls.Add($"msg {call.References[0]} {call.Ints[0]}"),
+    };
+    using var document = JsonDocument.Parse(flows.ToJsonString());
+    var script = new SceneScript(document.RootElement, natives);
+    if (!script.InvokeHandler("main", null)) throw new InvalidOperationException("ThinkTranslation contract: the flow did not start.");
+    int ticks = 0;
+    while (calls.Count < 3 && ticks++ < 20) script.Advance();
+    if (string.Join("|", calls) != "rset|cam 10 20 30|msg Hi 1" || ticks != 3)
+        throw new InvalidOperationException($"ThinkTranslation contract failed: {string.Join("|", calls)} after {ticks} ticks.");
+}
 
 var testOverlay = new InMemoryScreenOverlay();
 defocus.Quick(0, 5, 12, 4);
@@ -231,7 +272,7 @@ pokerSession.Close();
 var fieldMenuSession = new FieldMenuSession(uiOverlay);
 state.AddGold(200);
 state.AddItem(1, 1);
-state.Vitals(1).Hp = Math.Max(1, state.Vitals(1).MaxHp - 50);
+state.Vitals(state.LeaderMember).Hp = Math.Max(1, state.Vitals(state.LeaderMember).MaxHp - 50);
 fieldMenuSession.OpenMenu(state, 210, "MC_VOK21");
 if (!fieldMenuSession.MenuOpen || uiOverlay.LastDocument == null || uiOverlay.LastDocument.Buttons.Count != 12)
     throw new InvalidOperationException("FieldMenuSession -> IUIOverlay contract failed.");

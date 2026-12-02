@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+using Wol.Engine.Imaging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -22,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 18;
+    public const int Schema = 23;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -138,6 +139,101 @@ public sealed class RetailInstallation
                 files["system_font_metrics"] = "system_font.json";
                 _host.SavePng(systemFont.PausePicture(executable), Path.Combine(stage, "pause_picture.png"));
                 files["pause_picture"] = "pause_picture.png";
+                // The battle's status panels, as the battle overlay draws them from its sheet.
+                byte[] battleOverlay = disc.ReadFile(BattleOverlay);
+                foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                Directory.CreateDirectory(Path.Combine(stage, "battle"));
+                File.WriteAllLines(Path.Combine(stage, "battle", "techniques.txt"), TechniqueNames(battleOverlay));
+                files["battle/techniques"] = "battle/techniques.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "enemies.txt"), EnemyNames(battleOverlay));
+                files["battle/enemies"] = "battle/enemies.txt";
+                // Where a battle's units stand: posTbl (0xa3dcf0, dataPosTblGet) holds 36 rows of 32 bytes, x, y, z and w as
+                // floats and the battle line as a halfword; the party stands at a row mirrored. And the character each
+                // unit is drawn with: cidChgTbl (0xa3e258, dataCidGet), a halfword for each of the 196 units, which the
+                // retail's model table names as a script's model id does (0x4501 enemy/fema/fema_001, 2 char/pc/kosmos).
+                var battlePlaces = new List<string>();
+                for (int row = 0; row < 36; row++)
+                {
+                    int at = OverlayOffset(battleOverlay, 0xa3dcf0 + row * 32);
+                    battlePlaces.Add(string.Join(' ', BitConverter.ToSingle(battleOverlay, at).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        BitConverter.ToSingle(battleOverlay, at + 8).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        BitConverter.ToInt16(battleOverlay, at + 16).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "places.txt"), battlePlaces);
+                files["battle/places"] = "battle/places.txt";
+                var battleNames = RetailNames.Read(executable);
+                var characters = new List<string>();
+                for (int unit = 0; unit < 196; unit++)
+                {
+                    string model = ModelOf(data, battleNames, BitConverter.ToUInt16(battleOverlay, OverlayOffset(battleOverlay, 0xa3e258 + unit * 2)));
+                    characters.Add(model.Length > 0 ? model[..^RetailNames.ModelExtension.Length] : "");
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "models.txt"), characters);
+                files["battle/models"] = "battle/models.txt";
+
+                // The battle maps' AI files, which hold each map's monster sets: thinkMapGet (0xa1ced8) finds the file
+                // whose number is the index of the battle map in its table at 0xa3e8e8 (100 words); file 0 serves the
+                // battles of maps the table does not name.
+                Directory.CreateDirectory(Path.Combine(stage, "battle", "think"));
+                var battleMaps = new List<string>();
+                for (int index = 0; index < 100; index++)
+                {
+                    int map = BitConverter.ToInt32(battleOverlay, OverlayOffset(battleOverlay, 0xa3e8e8 + index * 4));
+                    battleMaps.Add(map.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    string member = $"yamamoto/think/think{index:000}.bin";
+                    if (index != Wol.Games.Saga.Runtime.RetailMonsterSets.DefaultFile && map == 0) continue;
+                    var think = data.Read(member);
+                    _ = new Wol.Games.Saga.Runtime.RetailMonsterSets(think);
+                    File.WriteAllBytes(Path.Combine(stage, "battle", "think", $"{index:000}.bin"), think);
+                    files[$"battle/think/{index:000}"] = $"battle/think/{index:000}.bin";
+                    // The file's code, translated: each monster set's own code and each member's, as the battle starts them.
+                    var thinkEntries = new List<(string, int)>();
+                    int setTable = BitConverter.ToUInt16(think, 0);
+                    for (int set = 0; setTable + set * 10 + 10 <= think.Length && BitConverter.ToUInt16(think, setTable + set * 10) != 0; set++)
+                    {
+                        int at = setTable + set * 10;
+                        if (BitConverter.ToUInt16(think, at + 4) is var code and > 0) thinkEntries.Add(($"set{set}", code));
+                        for (int unit = BitConverter.ToUInt16(think, at), number = 0; unit + 8 <= think.Length && BitConverter.ToUInt16(think, unit) != 0; unit += 8, number++)
+                            if (BitConverter.ToUInt16(think, unit + 4) is var ai and > 0) thinkEntries.Add(($"set{set}.member{number}", ai));
+                    }
+                    File.WriteAllText(Path.Combine(stage, "battle", "think", $"{index:000}.json"), ThinkTranslation.Translate($"think{index:000}", think, thinkEntries).ToJsonString());
+                    files[$"battle/think/{index:000}.flows"] = $"battle/think/{index:000}.json";
+                }
+                // The battle maps' cameras: a battle map's third section (at the offset in its fifth word) is a think
+                // program whose head names a zero-ended list of camera sets, each a zero-ended list of (camera event,
+                // code offset) pairs, which camEventExec runs as the battle asks for each event.
+                Directory.CreateDirectory(Path.Combine(stage, "battle", "camera"));
+                for (int number = 0; number < 100; number++)
+                {
+                    string mapFile = $"yamamoto/map/map{number:000}.bin";
+                    if (!data.Contains(mapFile)) continue;
+                    byte[] map = data.Read(mapFile);
+                    if (map.Length < 0x14 || BitConverter.ToUInt32(map, 0) < 3) continue;
+                    int start = (int)BitConverter.ToUInt32(map, 0x10);
+                    if (start <= 0 || start >= map.Length) continue;
+                    byte[] camera = map[start..];
+                    var cameraEntries = new List<(string, int)>();
+                    int cameraSets = BitConverter.ToUInt16(camera, 0);
+                    for (int set = 0; cameraSets + set * 2 + 2 <= camera.Length && BitConverter.ToUInt16(camera, cameraSets + set * 2) is var list and > 0; set++)
+                        for (int pair = list; pair + 4 <= camera.Length && BitConverter.ToUInt16(camera, pair) is var cameraEvent and > 0; pair += 4)
+                            cameraEntries.Add(($"set{set}.event{cameraEvent}", BitConverter.ToUInt16(camera, pair + 2)));
+                    File.WriteAllBytes(Path.Combine(stage, "battle", "camera", $"{number:000}.bin"), camera);
+                    files[$"battle/camera/{number:000}"] = $"battle/camera/{number:000}.bin";
+                    File.WriteAllText(Path.Combine(stage, "battle", "camera", $"{number:000}.json"), ThinkTranslation.Translate($"camera{number:000}", camera, cameraEntries).ToJsonString());
+                    files[$"battle/camera/{number:000}.flows"] = $"battle/camera/{number:000}.json";
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "think_maps.txt"), battleMaps);
+                files["battle/think_maps"] = "battle/think_maps.txt";
+                // The field's radar: the panel and the two bars that frame it, as GameRadarDraw draws them.
+                foreach (var (name, picture) in RadarPictures(new RetailSheet(data.Read(RadarSheet), _host.Graphics), _host.Graphics))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
 
                 progress("Rendering the system sounds with the game's sound driver…");
                 byte[] libsd = disc.ReadFile("IOP/LIBSD.IRX"), ssd = disc.ReadFile("IOP/SSD.IRX");
@@ -302,6 +398,16 @@ public sealed class RetailInstallation
                     string motion = $"motion/{packName}.fpk";
                     File.WriteAllBytes(Path.Combine(stage, motion), ArxArchive.Extract(data.Read(member)));
                     files[$"motion/{packName}"] = motion;
+                }
+
+                // The battle's table: each character's starting statistics, the AGWS' and the enemies', as the battle
+                // overlay reads them. It is kept as the disc holds it and read by the game state.
+                {
+                    var table = data.Read(Wol.Games.Saga.Runtime.RetailUnitTable.Member);
+                    _ = new Wol.Games.Saga.Runtime.RetailUnitTable(table);
+                    Directory.CreateDirectory(Path.Combine(stage, "battle"));
+                    File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
+                    files["battle/units"] = "battle/batdat.bin";
                 }
 
                 progress("Converting the game's effects…");
@@ -678,4 +784,184 @@ public sealed class RetailInstallation
         foreach (string directory in Directory.GetDirectories(content))
             if (Path.GetFullPath(directory) != active) Directory.Delete(directory, true);
     }
+    /// <summary>The field radar's sheet: one 128-wide rectangle of 8-bit texels and their palettes.</summary>
+    public const string RadarSheet = "yajima/cf_rader00.xtx";
+
+    /// <summary>
+    /// The radar's pictures from its sheet, read as GameRadarDraw (0x252fc8) reads them: the sheet's texels are 8-bit
+    /// (a 1024-wide buffer), coloured by the palette at the sheet's byte 0x33800 (CT32 block 24 of page 25, the
+    /// 16-by-16 block at 96, 112 of the uploaded rectangle) for the panel and the next one, at 0x33c00, for the bars. The panel is texels 0..128 by 0..128; the bar on the
+    /// panel's left is texels 128..136 and the one on its right 136..144, each 144 lines tall.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> RadarPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        // The panel's palette (TEX0's CBP 0x3b38) and the bars' (0x3b3c), the next one in the sheet.
+        const int Side = 144, PanelClut = 0x33800, BarClut = 0x33c00;
+        var panel = sheet.DecodePsmt8(layout, 0, 16, Side, Side, PanelClut) ?? throw new InvalidDataException("The radar's sheet does not match the retail disc.");
+        var bars = sheet.DecodePsmt8(layout, 0, 16, Side, Side, BarClut) ?? throw new InvalidDataException("The radar's sheet does not match the retail disc.");
+        RasterImage Cut(RasterImage all, int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Side + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        yield return ("radar_panel", Cut(panel, 0, 0, 128, 128));
+        yield return ("radar_bar_left", Cut(bars, 128, 0, 8, Side));
+        yield return ("radar_bar_right", Cut(bars, 136, 0, 8, Side));
+    }
+
+    /// <summary>The battle overlay's status sheet.</summary>
+    public const string BattleHudSheet = "yamamoto/stat/stat.xtx";
+
+    /// <summary>The number of portraits the status sheet holds, six to a row.</summary>
+    public const int BattleHudFaces = 12;
+
+    /// <summary>
+    /// The pictures of the battle's status panels, cut from the status sheet as the battle overlay (OV01) draws them.
+    /// The sheet's texels are 8-bit, read in a 1024-wide buffer from the sheet's start (the overlay's texture slot 0,
+    /// block 0x3800, where the sheet is loaded). menuStatEnvMake colours the labels, digits and gauges with the palette
+    /// at slot 3 (block 0x3ae4: the sheet's byte 0x2e400); menuFaceEnvMake draws the portraits from slot 8 (block 0x3840,
+    /// 256 texels in) with the palette at slot 9 (block 0x3af0: byte 0x2f000). The rectangles are menuPlStatPut's,
+    /// menuNumPut's and menuApBarPut's: labels 18 by 12 at row 174, digits 12 by 16 at row 144 and 10 by 13 at row 160,
+    /// the slash at 122, 144, the AP arrows 24 by 16 at 0 and 24 of row 240, the boost gauge 60 by 16 at 48, 240,
+    /// portraits 40 by 80, six to a row, and the active member's glow, texels 200..256 by 160..241 of the portraits.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> BattleHudPictures(RetailSheet sheet, IPs2GraphicsLayout layout, byte[] overlay)
+    {
+        const int Width = 1024, Height = 256, StatClut = 0x2e400, FaceClut = 0x2f000, Faces = 256;
+        var stat = sheet.DecodePsmt8(layout, 0, 16, Width, Height, StatClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        var face = sheet.DecodePsmt8(layout, 0, 16, Width, Height, FaceClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        RasterImage Cut(RasterImage all, int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Width + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        string[] labels = { "hp", "ep", "ap", "bg" };
+        for (int index = 0; index < labels.Length; index++) yield return ($"battle_label_{labels[index]}", Cut(stat, index * 18, 174, 18, 12));
+        for (int digit = 0; digit < 10; digit++)
+        {
+            yield return ($"battle_digit_{digit}", Cut(stat, digit * 12, 144, 12, 16));
+            yield return ($"battle_small_{digit}", Cut(stat, digit * 10, 160, 10, 13));
+        }
+        yield return ("battle_slash", Cut(stat, 122, 144, 8, 16));
+        yield return ("battle_ap_on", Cut(stat, 0, 240, 24, 16));
+        yield return ("battle_ap_off", Cut(stat, 24, 240, 24, 16));
+        yield return ("battle_boost", Cut(stat, 48, 240, 60, 16));
+        for (int index = 0; index < BattleHudFaces; index++) yield return ($"battle_face_{index}", Cut(face, Faces + index % 6 * 40, index / 6 * 80, 40, 80));
+        yield return ("battle_glow", Cut(face, Faces + 200, 160, 56, 81));
+
+        // The command list (menuKeyGuideDisp): keyGideDisp's button plates, 24 by 24 from its table at 0xa3f720 (the
+        // square, triangle, cross and circle lit at row 192 and dim at 216); menuGuideFrameDisp's bar, one 56-by-11
+        // quarter at 132, 196 that it draws four times, mirrored across and down; and the strip at 76, 175 that names
+        // L1 and R1 under the list.
+        int[] plates = { 24, 48, 72, 0 };
+        for (int key = 0; key < 8; key++) yield return ($"battle_key_{key + 1}", Cut(stat, plates[key % 4], key < 4 ? 192 : 216, 24, 24));
+        var quarter = Cut(stat, 132, 196, 56, 11);
+        var bar = new byte[112 * 22 * 4];
+        for (int y = 0; y < 22; y++)
+            for (int x = 0; x < 112; x++)
+                Buffer.BlockCopy(quarter.Pixels, ((y < 11 ? y : 21 - y) * 56 + (x < 56 ? x : 111 - x)) * 4, bar, (y * 112 + x) * 4, 4);
+        yield return ("battle_bar", new RasterImage(112, 22, RasterFormat.Rgba8, bar));
+        yield return ("battle_guide", Cut(stat, 76, 175, 178, 11));
+
+        // The battle map (menuMapDisp): the sheet's second rectangle lands at block 0x38c0, the overlay's texture slot
+        // 4, which is texel 768 of the 1024-wide buffer; menuMapDisp's menuATBEnvPalSet(0) colours it with the palette at
+        // slot 5 (block 0x3af4: the sheet's byte 0x2f400). The frame
+        // is one quarter, texels 1..64 across and down, drawn four times: mirrored across 63 further on, and mirrored
+        // down 76 below the top, leaving a 12-pixel band between the halves. The markers over and under the map are
+        // 12-by-10 halves at 0, 64 and 0, 75, drawn twice mirrored across.
+        const int Map = 768, MapClut = 0x2f400;
+        var atlas = sheet.DecodePsmt8(layout, 0, 16, Width, Height, MapClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        var map = new byte[127 * 140 * 4];
+        for (int y = 0; y < 140; y++)
+        {
+            if (y >= 64 && y < 76) continue;
+            int v = y < 64 ? 1 + y : 64 - (y - 76);
+            for (int x = 0; x < 127; x++)
+            {
+                int u = x < 64 ? 1 + x : 64 - (x - 63);
+                Buffer.BlockCopy(atlas.Pixels, (Math.Min(v, 63) * Width + Map + Math.Min(u, 63)) * 4, map, (y * 127 + x) * 4, 4);
+            }
+        }
+        yield return ("battle_map", new RasterImage(127, 140, RasterFormat.Rgba8, map));
+        foreach (var (name, top) in new[] { ("battle_map_over", 64), ("battle_map_under", 75) })
+        {
+            var marker = new byte[24 * 10 * 4];
+            for (int y = 0; y < 10; y++)
+                for (int x = 0; x < 24; x++)
+                    Buffer.BlockCopy(atlas.Pixels, ((top + y) * Width + Map + (x < 12 ? x : 23 - x)) * 4, marker, (y * 24 + x) * 4, 4);
+            yield return (name, new RasterImage(24, 10, RasterFormat.Rgba8, marker));
+        }
+
+        // menuFontPut's letters: the character its table (at 0xa46af8, pointed to from 0xa3f7d8) holds at index i is the
+        // 10-by-18 cell i of a 25-wide grid from texel 512 (menuFontEnvMake's slot 11, block 0x3880), coloured with the
+        // palette at slot 12 (block 0x3ad0: the sheet's byte 0x2d000).
+        const int FontClut = 0x2d000;
+        var font = sheet.DecodePsmt8(layout, 0, 16, Width, Height, FontClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        int table = OverlayOffset(overlay, BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa3f7d8)));
+        var seen = new HashSet<int>();
+        for (int index = 0; index < 0xe6; index++)
+        {
+            int code = overlay[table + index];
+            if (code <= 0x20 || code >= 0x7f || !seen.Add(code)) continue;
+            yield return ($"battle_glyph_{code}", Cut(font, 512 + index % 25 * 10, index / 25 * 18, 10, 18));
+        }
+    }
+
+    /// <summary>The battle overlay: an ELF on the disc's root that holds the battle's code and its tables.</summary>
+    public const string BattleOverlay = "OV01.OVL";
+
+    /// <summary>Where the battle overlay's address <paramref name="address"/> lies in its file, by its program headers.</summary>
+    public static int OverlayOffset(byte[] overlay, int address)
+    {
+        if (overlay.Length < 0x34 || BitConverter.ToUInt32(overlay, 0) != 0x464c457f) throw new InvalidDataException("The battle overlay is not an ELF.");
+        int headers = BitConverter.ToInt32(overlay, 0x1c), size = BitConverter.ToUInt16(overlay, 0x2a), count = BitConverter.ToUInt16(overlay, 0x2c);
+        for (int index = 0; index < count; index++)
+        {
+            int at = headers + index * size;
+            int offset = BitConverter.ToInt32(overlay, at + 4), start = BitConverter.ToInt32(overlay, at + 8), length = BitConverter.ToInt32(overlay, at + 16);
+            if (address >= start && address < start + length) return offset + address - start;
+        }
+        throw new InvalidDataException("The battle overlay does not hold the address it is read at.");
+    }
+
+    /// <summary>
+    /// The enemies' names, line n − 1 naming unit n: the battle overlay's dataEnemyNameGet names units from 33 on by the
+    /// pointers at 0xa41c54 (one word each, from unit 0); lower numbers are the party's and their lines are empty.
+    /// Units from 187 on are not named there.
+    /// </summary>
+    public static IEnumerable<string> EnemyNames(byte[] overlay)
+    {
+        for (int unit = 1; unit < 187; unit++)
+        {
+            if (unit < 33) { yield return ""; continue; }
+            int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa41c54 + unit * 4));
+            if (pointer == 0) { yield return ""; continue; }
+            int at = OverlayOffset(overlay, pointer);
+            yield return System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at);
+        }
+    }
+
+    /// <summary>
+    /// The techniques' names, numbered from one as the battle's table numbers them: the battle overlay's
+    /// menuKeyGuideHelp names technique t below 45 from dataNrmNameGet (12-byte entries from 0xa41848) and the next 54
+    /// from dataSpcNameGet (from 0xa41a58); each entry's first word points to the name.
+    /// </summary>
+    public static IEnumerable<string> TechniqueNames(byte[] overlay)
+    {
+        string Name(int entry)
+        {
+            int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, entry));
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
+        }
+        for (int technique = 1; technique <= 44; technique++) yield return Name(0xa41848 + 12 * (technique - 1));
+        for (int technique = 45; technique <= 98; technique++) yield return Name(0xa41a58 + 12 * (technique - 45));
+    }
+
 }

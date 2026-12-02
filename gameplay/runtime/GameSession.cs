@@ -101,7 +101,7 @@ public sealed class GameSession : IDisposable
         _stage = stage;
         _field = field;
 
-        Battle = new BattleSession(battleOverlay);
+        Battle = new BattleSession(battleOverlay, catalog);
         Battle.Finished += OnBattleFinished;
 
         Poker = new PokerSession(pokerOverlay);
@@ -189,6 +189,9 @@ public sealed class GameSession : IDisposable
 
     public void Process(double delta)
     {
+        // The battle's status panels are drawn on the field the battle is fought on.
+        if (Battle.Active && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
+            Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null);
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.
         if (_movieShown > 0) _movieClock += Math.Min(delta, 0.1);
@@ -226,12 +229,22 @@ public sealed class GameSession : IDisposable
             Follow();
             return;
         }
+        if (Stage == GameStage.Field && Battle.Active)
+        {
+            Battle.Step();
+            if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target);
+            _field.ShowBattleMessage(Battle.Message);
+        }
         if (Stage == GameStage.Field && !Battle.Active && _field.PendingBattle is { } encounter)
         {
             _field.ClearPendingBattle();
             SetFieldOverlay(true);
             _field.SetBattleCamera(true);
             Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
+            if (_catalog.BattleModels() is { } battleModels)
+                _field.StandBattle(Battle.Party.Concat(Battle.Enemies)
+                    .Where(fighter => fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length)
+                    .Select(fighter => (battleModels[fighter.CharacterId], fighter.Place)));
             return;
         }
         if (Stage == GameStage.Field && !Battle.Active && !FieldMenu.ShopOpen && _field.PendingShop >= 0)
@@ -347,9 +360,12 @@ public sealed class GameSession : IDisposable
                 if (_host.SettingsOpen) return false;
                 if (Battle.Active)
                 {
-                    if (action == GameAction.Circle) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
+                    // A battle message that waits for the button takes it first.
+                    if (action is GameAction.Cross or GameAction.Circle && Battle.Confirm()) return true;
+                    // The command list's rows: the square for the first technique, the triangle for the second.
+                    if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
                     if (action == GameAction.Triangle) { Battle.ExecuteAction(BattleActionKind.Tech); return true; }
-                    if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Ether); return true; }
+                    if (action == GameAction.Circle) { Battle.ExecuteAction(BattleActionKind.Ether); return true; }
                     if (action == GameAction.Cross) { Battle.ExecuteAction(BattleActionKind.Guard); return true; }
                     if (action is GameAction.R1 or GameAction.L1) { Battle.CycleTarget(); return true; }
                     return false;
@@ -523,6 +539,9 @@ public sealed class GameSession : IDisposable
         _field.State.Bind(natives);
         natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) =>
         {
+            // The retail keeps the number as the game's location (which the battle fights on) whether or not a place
+            // goes with it; SCE010B00 sets 36, the tutorial's battle map, before it jumps to its battle.
+            _field.State.SetLocation(call.Ints[0]);
             if (_catalog.Place(call.Ints[0]) is null) return;
             if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
         };
@@ -581,6 +600,9 @@ public sealed class GameSession : IDisposable
         _field.State.Bind(natives);
         natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) =>
         {
+            // The retail keeps the number as the game's location (which the battle fights on) whether or not a place
+            // goes with it; SCE010B00 sets 36, the tutorial's battle map, before it jumps to its battle.
+            _field.State.SetLocation(call.Ints[0]);
             if (_catalog.Place(call.Ints[0]) is null) return;
             if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
         };
@@ -665,6 +687,8 @@ public sealed class GameSession : IDisposable
 
     private void OnBattleFinished(BattleOutcome outcome, BattleTrigger encounter, int placeId)
     {
+        _field.LeaveBattle();
+        _field.ShowBattleMessage(null);
         _field.SetBattleCamera(false);
         SetFieldOverlay(false);
         if (outcome == BattleOutcome.Defeat)

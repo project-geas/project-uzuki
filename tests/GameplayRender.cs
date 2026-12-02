@@ -112,13 +112,25 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-8-place260.png"), "Place260");
 
             // 6. Trigger Place 9001 Battle UI and capture
+            // SCE010B00 sets the location to 36 (the tutorial's battle map) before it jumps to the battle's stage.
+            title.Field.State.SetLocation(36);
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             await Frames(6);
             if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9001 did not start BattleEncounter.");
+            // The tutorial's opening: the camera's move (140 frames) and the heading (60 frames) play out, and the player
+            // goes on past the second message to the third, as the longplay's frame at 900 s shows it.
+            await Frames(240);
+            if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's second message should wait for the button.");
+            await Frames(30);
+            if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's third message should wait for the button.");
+            await Frames(30);
+            if (title.Session.Battle.Message?.Text.Contains("enemy in the middle", StringComparison.Ordinal) != true)
+                throw new InvalidOperationException($"The tutorial battle should show its third message, not: {title.Session.Battle.Message?.Text}");
             await Capture(Path.Combine(outDir, "saga-live-3-battle.png"), "Battle");
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             await Frames(4);
+
 
             // Clean up temp save
             if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));

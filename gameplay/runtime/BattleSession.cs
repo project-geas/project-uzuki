@@ -2,8 +2,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
+using System.Text.Json;
 using Wol.Engine.Imaging;
 using Wol.Engine.UI;
+using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -28,13 +31,227 @@ public sealed class BattleSession
     private string _header = "";
     private string _log = "";
 
-    public BattleSession(IUIOverlay? overlay = null)
+    private readonly RetailCatalog? _catalog;
+
+    public BattleSession(IUIOverlay? overlay = null, RetailCatalog? catalog = null)
     {
+        _catalog = catalog;
         _overlay = overlay;
         if (_overlay != null) _overlay.ActionPressed += OnAction;
     }
 
     public bool Active => _active;
+
+    /// <summary>
+    /// A running think program of the battle (ThinkTranslation): its image, whose head is a data area the program
+    /// reads and writes, its context's registers, and its flows. An operand is read as the overlay's cmdNum reads it: a
+    /// number, a register, or (bit 14) the image's halfword a register points at; values are 15-bit.
+    /// </summary>
+    private sealed class ThinkContext
+    {
+        private readonly byte[] _image;
+        private readonly short[] _registers = new short[64];
+        public SceneScript Script { get; }
+
+        public ThinkContext(byte[] image, string flows, Dictionary<string, Action<SceneScript, NativeCall>?> natives)
+        {
+            _image = image;
+            natives[Installation.ThinkTranslation.ValueCall] = (_, call) => call.Int = Value(call.Ints[0]);
+            natives["think/RSET(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[1]));
+            natives["think/RINC(I)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) + 1);
+            natives["think/RDEC(I)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) - 1);
+            natives["think/RADD(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) + Value(call.Ints[1]));
+            natives["think/RSUB(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) - Value(call.Ints[1]));
+            natives["think/RMUL(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) * Value(call.Ints[1]));
+            natives["think/RDIV(II)V"] = (_, call) => { int b = Value(call.Ints[1]); if (b != 0) Set(call.Ints[0], Value(call.Ints[0]) / b); };
+            natives["think/RMOD(II)V"] = (_, call) => { int b = Value(call.Ints[1]); if (b != 0) Set(call.Ints[0], Value(call.Ints[0]) % b); };
+            natives["think/R_AND(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) & Value(call.Ints[1]));
+            natives["think/R_OR(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) | Value(call.Ints[1]));
+            natives["think/R_XOR(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) ^ Value(call.Ints[1]));
+            natives["think/R_NOT(I)V"] = (_, call) => Set(call.Ints[0], ~Value(call.Ints[0]));
+            natives["think/R_NEG(I)V"] = (_, call) => Set(call.Ints[0], -Value(call.Ints[0]));
+            natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], Random.Shared.Next(Math.Max(1, Value(call.Ints[1]))));
+            using var document = JsonDocument.Parse(flows);
+            Script = new SceneScript(document.RootElement, natives);
+        }
+
+        public int Value(int raw)
+        {
+            if ((raw & 0x8000) == 0) return ((raw & 0x7fff) ^ 0x4000) - 0x4000;
+            int register = _registers[(raw & 0x3fff) % _registers.Length];
+            if ((raw & 0x4000) == 0) return register;
+            int at = register & ~1;
+            if (at < 0 || at + 2 > _image.Length) return 0;
+            int word = BitConverter.ToInt16(_image, at) & 0x7fff;
+            return (word ^ 0x4000) - 0x4000;
+        }
+
+        public void Set(int raw, int value)
+        {
+            int index = (raw & 0x3fff) % _registers.Length;
+            if ((raw & 0x4000) != 0)
+            {
+                int at = _registers[index] & ~1;
+                if (at >= 0 && at + 2 <= _image.Length) BitConverter.TryWriteBytes(_image.AsSpan(at), (short)(value & 0x7fff));
+                return;
+            }
+            _registers[index] = (short)(((value & 0x7fff) ^ 0x4000) - 0x4000);
+        }
+    }
+
+    /// <summary>
+    /// The battle's camera, as the battle map's camera program sets it: the point it looks at and the point it looks from,
+    /// in the battle's own space (x toward the enemies, y up, in field units), each moving toward a destination over a
+    /// number of frames.
+    /// </summary>
+    private ThinkContext? _camera;
+    /// <summary>Which point CAM_SET_POS sets: 1 the target, 0 the eye, −2 the target's destination, −1 the eye's.</summary>
+    private int _cameraMode;
+    private Vector3 _target, _eye, _targetFrom, _eyeFrom, _targetTo, _eyeTo;
+    private int _targetFrames, _targetElapsed, _eyeFrames, _eyeElapsed;
+
+    /// <summary>The battle camera's eye and target in battle space, or null while the battle map's program has set none.</summary>
+    public (Vector3 Eye, Vector3 Target)? View { get; private set; }
+
+    /// <summary>
+    /// The battle's own script: the monster set's code, which the tutorial battles use to show their messages.
+    /// </summary>
+    private ThinkContext? _setProgram;
+
+    /// <summary>The battle's message window (battleMsgPut: the executable's window at MSGPOS, 312 wide).</summary>
+    public FieldWindow? Message { get; private set; }
+    private int _messageX = 20, _messageY = 120, _messageFrames;
+
+    /// <summary>Starts a camera event of the battle map's program (camEventExec): its code for that event, in set 0.</summary>
+    public void CameraEvent(int number)
+    {
+        _camera?.Script.InvokeHandler($"set0.event{number}", null);
+    }
+
+    /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
+    public void Step()
+    {
+        if (!_active) return;
+        _camera?.Script.Advance();
+        _setProgram?.Script.Advance();
+        if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
+        if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
+        if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Vector3.Lerp(_eyeFrom, _eyeTo, ++_eyeElapsed / (float)_eyeFrames);
+        if (_camera != null) View = (_eye, _target);
+    }
+
+    /// <summary>The player confirms: a message that waits for the button goes on.</summary>
+    public bool Confirm()
+    {
+        if (Message is not { Waiting: true } window) return false;
+        window.Press(FieldWindow.ConfirmKey);
+        if (!window.Open) Message = null;
+        return true;
+    }
+
+    /// <summary>
+    /// The text of a battle message as the window shows it. The disc's text is EUC-JP: a pair of bytes from 0xa1 up is
+    /// one wide character, and the full-width space (0xa1 0xa1) that opens each line is the window's own margin.
+    /// </summary>
+    private static string[] MessageLines(string text)
+    {
+        var lines = new List<string>();
+        foreach (string line in text.Trim('\n').Split('\n'))
+        {
+            var built = new System.Text.StringBuilder();
+            for (int at = 0; at < line.Length; at++)
+            {
+                char c = line[at];
+                if (c >= 0xa1 && at + 1 < line.Length && line[at + 1] >= 0xa1)
+                {
+                    if (c == 0xa1 && line[at + 1] == 0xa1) { if (built.ToString().Trim().Length > 0) built.Append(' '); }
+                    at++;
+                    continue;
+                }
+                if (c < 0x20) continue;
+                built.Append(c);
+            }
+            lines.Add(built.ToString());
+        }
+        return lines.ToArray();
+    }
+
+    /// <summary>Loads the battle's programs: the map's camera and the monster set's own code.</summary>
+    private void LoadPrograms(int map, int set)
+    {
+        _camera = null;
+        _setProgram = null;
+        View = null;
+        Message = null;
+        _cameraMode = 0;
+        _targetFrames = _eyeFrames = 0;
+        if (_catalog == null) return;
+        if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
+        {
+            const float Unit = 0.01f;
+            ThinkContext? context = null;
+            Vector3 Point(NativeCall call) => new Vector3(context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2])) * Unit;
+            void Put(Vector3 point)
+            {
+                switch (_cameraMode)
+                {
+                    case 1: _target = point; _targetFrames = 0; break;
+                    case 0: _eye = point; _eyeFrames = 0; break;
+                    case -2: _targetTo = point; break;
+                    case -1: _eyeTo = point; break;
+                }
+            }
+            var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
+            {
+                ["think/CAM_REF_MODE()V"] = (_, _) => _cameraMode = 1,
+                ["think/CAM_CAM_MODE()V"] = (_, _) => _cameraMode = 0,
+                ["think/CAM_REF_MOVE_MODE()V"] = (_, _) => _cameraMode = -2,
+                ["think/CAM_CAM_MOVE_MODE()V"] = (_, _) => _cameraMode = -1,
+                ["think/CAM_SET_POS(III)V"] = (_, call) => Put(Point(call)),
+                // CAM_LOCK holds the camera where it is now, in the point the mode names.
+                ["think/CAM_LOCK()V"] = (_, _) => Put(_cameraMode is 1 or -2 ? _target : _eye),
+                ["think/CAM_MOVE_STOP()V"] = (_, _) => { _targetFrames = 0; _eyeFrames = 0; },
+                // CAM_MOVE's last operand chooses what moves (0: the point the move mode names), its third how many frames.
+                ["think/CAM_MOVE(IIIII)V"] = (_, call) =>
+                {
+                    int frames = Math.Max(1, context!.Value(call.Ints[2]));
+                    if (context.Value(call.Ints[4]) != 0) return;
+                    if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; }
+                    else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; }
+                },
+                ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
+            };
+            context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives);
+            _camera = context;
+        }
+        int file = _catalog.MonsterSetsFile(map);
+        if (file >= 0 && _catalog.InstalledPath($"battle/think/{file:000}") is { } thinkPath && _catalog.InstalledPath($"battle/think/{file:000}.flows") is { } thinkFlows)
+        {
+            ThinkContext? context = null;
+            var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
+            {
+                ["think/MSGPOS(II)V"] = (_, call) => { _messageX = context!.Value(call.Ints[0]); _messageY = context.Value(call.Ints[1]); },
+                // MSG shows its text at MSGPOS: a message whose number is zero waits for the button, any other closes
+                // after that many frames.
+                ["think/MSG(Ljava/lang/String;I)V"] = (_, call) =>
+                {
+                    int frames = context!.Value(call.Ints[0]);
+                    // The window battleMsgPut opens (0x138 wide in its own measure) spans 590 across and 110 down on the
+                    // screen, as the longplay's tutorial battle shows it.
+                    var window = new FieldWindow { X = _messageX, Y = _messageY, Width = 590, Height = 110 };
+                    var lines = new List<string>(MessageLines(call.References[0] as string ?? ""));
+                    if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
+                    window.Print(lines);
+                    Message = window;
+                    _messageFrames = frames;
+                },
+                ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
+            };
+            context = new ThinkContext(System.IO.File.ReadAllBytes(thinkPath), System.IO.File.ReadAllText(thinkFlows), natives);
+            _setProgram = context;
+            context.Script.InvokeHandler($"set{set}", null);
+        }
+    }
     public int TargetIndex => _targetIndex;
     public BattleEventSlotKind CurrentEventSlot => (BattleEventSlotKind)(_slotTick % 5);
     public IReadOnlyList<BattleCombatant> Party => _party;
@@ -56,19 +273,40 @@ public sealed class BattleSession
         var added = new HashSet<int>();
         foreach (var member in state.PartyMembers)
             if (member.Character > 0 && added.Add(member.Character))
-                _party.Add(BattleRules.MakePartyMember(state, member.Character));
+            {
+                var fighter = BattleRules.MakePartyMember(state, member.Character);
+                fighter.Place = -member.Position;
+                _party.Add(fighter);
+            }
         if (_party.Count == 0)
         {
-            int leader = state.Leader > 0 ? state.Leader : 1;
+            int leader = state.LeaderMember;
             _party.Add(BattleRules.MakePartyMember(state, leader));
             if (leader != 2) _party.Add(BattleRules.MakePartyMember(state, 2));
         }
 
         string enemyName = BattleRules.FormatEnemyName(encounter.Source.Model, encounter.Group);
         bool forced = (encounter.Mode & 8) != 0;
+        // The encounter's group is the battle's monster set on the battle map, which is the game's location
+        // (Runtime.setLocation; the tutorial's event sets 36): its enemies and their statistics are the disc's own.
+        if (state.Units is { } units && _catalog?.MonsterSets(state.Location)?.Members(encounter.Group) is { Count: > 0 } members)
+        {
+            string[] names = _catalog.EnemyNames() ?? Array.Empty<string>();
+            foreach (var member in members)
+            {
+                if (units.Numbered(member.Unit) is not { } unit) continue;
+                string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
+                _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit) { Place = member.Place });
+            }
+            if (_enemies.Count > 0) enemyName = _enemies[0].Name;
+        }
+        // Without the disc's sets (an installation that predates them), the battle makes up its enemy.
         int enemyHp = forced ? 120 + encounter.Group * 20 : 80 + encounter.Group * 10;
         int enemyAtk = forced ? 18 : 14;
-        if (!forced && encounter.Group >= 2)
+        if (_enemies.Count > 0)
+        {
+        }
+        else if (!forced && encounter.Group >= 2)
         {
             _enemies.Add(new BattleCombatant($"{enemyName} A", enemyHp, 20, enemyAtk, 6));
             _enemies.Add(new BattleCombatant($"{enemyName} B", Math.Max(40, enemyHp * 3 / 4), 20, enemyAtk - 2, 5));
@@ -79,6 +317,10 @@ public sealed class BattleSession
         }
         _targetIndex = 0;
         _active = true;
+        // The battle map is the location's (the tutorial fights at 36, on map036); its camera program opens the battle
+        // with camera event 4, which ends behind the enemies looking back at the party.
+        LoadPrograms(state.Location, encounter.Group);
+        CameraEvent(4);
         _header = forced ? $"BATTLE — {enemyName}" : $"ENCOUNTER — {enemyName}";
         _log = $"{enemyName} engages the party!";
         Refresh();
@@ -88,6 +330,7 @@ public sealed class BattleSession
     {
         _active = false;
         _overlay?.Hide();
+        Withdraw();
     }
 
     public void CycleTarget()
@@ -328,6 +571,168 @@ public sealed class BattleSession
         return false;
     }
 
+    /// <summary>The field the status panels were last drawn on, and whether it holds their pictures.</summary>
+    private IPortableFieldPresentation? _statusField;
+    private bool _statusPictures;
+    private int _statusFrame;
+    private readonly List<PortableScreenQuad> _statusQuads = new();
+    private readonly HashSet<char> _glyphs = new();
+    private static readonly System.Numerics.Vector4 DigitTint = new(2f, 2f, 2f, 1f);
+
+    /// <summary>The names of the status panels' pictures, as the installer saves them.</summary>
+    private static IEnumerable<string> StatusPictures()
+    {
+        foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
+        for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow" }) yield return name;
+        for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
+        for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
+        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under" }) yield return name;
+        for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
+    }
+
+    /// <summary>
+    /// Draws the party's status panels as the battle overlay's menuPlStatPut (0xa29cd0) draws them, in its frame of 512
+    /// by 448, on the field's window layer (320 by 224). Member n's panel stands at 172·n across and 16 down (it
+    /// slides in from −88 and rests there); from x = 172·n − 8: the active member's glow, 160 by 88 at x + 12, y − 12,
+    /// added in a strength that swings between 10 and 137 of 128 with the frame; the portrait, 40 by 80 at x + 16, y − 8
+    /// (the character's number less one picks it); the labels at x + 48 (HP at y, EP at y + 16, AP at y + 34, BG at
+    /// y + 50); HP in four large digits at x + 66 and the most in four small at x + 126, y + 2, after a slash at
+    /// x + 118, y + 2; EP the same in two digits at x + 90, y + 17 and x + 126, y + 19; six AP arrows 16 apart from
+    /// x + 66, y + 34, lit while points remain; the boost gauge at x + 68, y + 48 with its pink fill (255, 32, 128)
+    /// from x + 73, y + 54 to y + 58, and the boosts in one small digit at x + 130, y + 48.
+    /// </summary>
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed)
+    {
+        if (!_active) { Withdraw(); return; }
+        Dictionary<string, RasterImage>? pictures = null;
+        if (!ReferenceEquals(field, _statusField) || !_statusPictures)
+        {
+            _statusField = field;
+            pictures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+            foreach (string name in StatusPictures())
+            {
+                if (installed(name)) pictures[name] = loadImage(name);
+                else if (!name.StartsWith("battle_glyph_", StringComparison.Ordinal)) return;
+            }
+            _statusPictures = true;
+            _glyphs.Clear();
+            foreach (string name in pictures.Keys)
+                if (name.StartsWith("battle_glyph_", StringComparison.Ordinal)) _glyphs.Add((char)int.Parse(name["battle_glyph_".Length..]));
+            // The retail panels and command list take the place of the plain battle panel.
+            _overlay?.Hide();
+        }
+        _statusFrame++;
+        const float Across = 320f / 512f, Down = 224f / 448f;
+        void Put(string picture, float x, float y, float width, float height, System.Numerics.Vector4? tint = null, string blend = "mix")
+            => _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: tint, Blend: blend));
+        void Number(int value, int digits, bool small, float x, float y)
+        {
+            int width = small ? 10 : 12, height = small ? 13 : 16;
+            value = Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1);
+            for (int place = digits - 1, at = 0; place >= 0; place--, at++)
+            {
+                int digit = value / (int)Math.Pow(10, place) % 10;
+                // menuNumPut draws its digits with the vertex colour 0xff of the GS's 0x80, which doubles the texels.
+                Put(small ? $"battle_small_{digit}" : $"battle_digit_{digit}", x + at * width, y, width, height, DigitTint);
+            }
+        }
+        _statusQuads.Clear();
+        var active = ActivePartyMember();
+        int swing = _statusFrame * 2 & 0xff;
+        float glow = ((swing < 0x80 ? swing : 0xff - swing) + 10) / 128f;
+        for (int index = 0; index < _party.Count; index++)
+        {
+            var member = _party[index];
+            float x = 172 * index - 8, y = 16;
+            if (ReferenceEquals(member, active)) Put("battle_glow", x + 12, y - 12, 160, 88, new System.Numerics.Vector4(1f, 1f, 1f, glow), "add");
+            if (member.CharacterId >= 1 && member.CharacterId <= 12) Put($"battle_face_{member.CharacterId - 1}", x + 16, y - 8, 40, 80);
+            Put("battle_label_hp", x + 48, y, 18, 12);
+            Put("battle_label_ep", x + 48, y + 16, 18, 12);
+            Put("battle_label_ap", x + 48, y + 34, 18, 12);
+            Put("battle_label_bg", x + 48, y + 50, 18, 12);
+            Number(member.Hp, 4, false, x + 66, y);
+            Put("battle_slash", x + 118, y + 2, 8, 16);
+            Number(member.MaxHp, 4, true, x + 126, y + 2);
+            Number(member.Ep, 2, false, x + 90, y + 17);
+            Put("battle_slash", x + 118, y + 19, 8, 16);
+            Number(member.MaxEp, 2, true, x + 126, y + 19);
+            for (int arrow = 0; arrow < 6; arrow++) Put(arrow < member.Ap ? "battle_ap_on" : "battle_ap_off", x + 66 + 16 * arrow, y + 34, 24, 16);
+            Put("battle_boost", x + 68, y + 48, 60, 16);
+            Number(member.BoostGauge, 1, true, x + 130, y + 48);
+        }
+        // The battle map (menuMapDisp), which menuStatDispCreate places at 376 across and brings up to 300; its markers
+        // sit 52 across, over the map and 129 below its top, tinted from 0xa46890 (blue, pink) by the side chosen.
+        Put("battle_map", 376, 300, 127, 140);
+        Put("battle_map_over", 376 + 52, 300, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
+        Put("battle_map_under", 376 + 52, 300 + 129, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
+        // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
+        // on 16 letters from 2 across and 3 down.
+        if (CurrentTarget() is { } target)
+        {
+            Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, 0.75f), "mix");
+            Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
+            float letter = 8 + 2 + (16 - target.Name.Length) * 5;
+            foreach (char character in target.Name)
+            {
+                if (_glyphs.Contains(character)) Put($"battle_glyph_{(int)character}", letter, 92 + 3, 10, 18);
+                letter += 10;
+            }
+        }
+        if (active != null) Commands(active, Put);
+        field.ShowScreenQuads("battle_status", _statusQuads, pictures, System.Numerics.Vector2.Zero);
+    }
+
+    /// <summary>The colours menuGuideFrameDisp tints its bar with (0xa468f0): a technique, a special technique, a menu.</summary>
+    private static readonly System.Numerics.Vector4[] BarTints =
+    {
+        new(0x18 / 128f, 0x18 / 128f, 0x50 / 128f, 1f),
+        new(0x50 / 128f, 0x18 / 128f, 0x40 / 128f, 1f),
+        new(0x18 / 128f, 0x50 / 128f, 0x18 / 128f, 1f),
+    };
+
+    /// <summary>
+    /// Draws the active member's command list as the battle overlay's menuKeyGuideDisp (0xa2a660) draws it while the
+    /// member chooses: from 8, 292 of the frame (where menuStatDispCreate places it), one row per command, each row 4 further across and 28 further down.
+    /// A row is the button's plate (24 by 24), then menuKeyGuideHelp's bar 24 further across: 173 by 24, the darkened
+    /// ground (a quarter of what lies under it) with the bar added in its colour, blue for a technique, pink for a
+    /// special one and green for the menu; and the command's name over it, ten pixels a letter, centred on 17 letters
+    /// from 2 across and 3 down. The square and the triangle hold the member's first two techniques (keyCmd2tid reads
+    /// its slots), the cross opens the menu; the circle's command is not offered at the start of a battle. Under the
+    /// list, at 8, 424, the strip that names L1 and R1.
+    /// </summary>
+    private void Commands(BattleCombatant member, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
+    {
+        var techniques = _state?.Units?.Techniques(member.CharacterId) ?? new int[RetailUnitTable.TechniqueSlots];
+        string Named(int technique) => _state?.TechniqueNames is { } names && technique >= 1 && technique <= names.Length ? names[technique - 1] : "";
+        var rows = new List<(int Key, string Name, int Colour)>();
+        if (techniques[0] > 0) rows.Add((1, Named(techniques[0]), _state!.Units!.Special(techniques[0]) ? 1 : 0));
+        if (techniques[1] > 0) rows.Add((2, Named(techniques[1]), _state!.Units!.Special(techniques[1]) ? 1 : 0));
+        rows.Add((3, "Menu", 2));
+        float x = 8, y = 292;
+        foreach (var (key, name, colour) in rows)
+        {
+            put($"battle_key_{key}", x, y, 24, 24, null, "mix");
+            put("battle_bar", x + 24, y, 173, 24, new System.Numerics.Vector4(0f, 0f, 0f, 0.75f), "mix");
+            put("battle_bar", x + 24, y, 173, 24, BarTints[colour], "add");
+            float letter = x + 24 + 2 + (17 - name.Length) * 5;
+            foreach (char character in name)
+            {
+                if (_glyphs.Contains(character)) put($"battle_glyph_{(int)character}", letter, y + 3, 10, 18, null, "mix");
+                letter += 10;
+            }
+            x += 4;
+            y += 28;
+        }
+        put("battle_guide", 8, 424, 178, 11, null, "mix");
+    }
+
+    /// <summary>Takes the status panels off the field they were drawn on.</summary>
+    private void Withdraw()
+    {
+        _statusField?.HideScreenQuads("battle_status");
+    }
+
     private void End(BattleOutcome outcome)
     {
         if (_state != null && outcome != BattleOutcome.Defeat)
@@ -342,12 +747,13 @@ public sealed class BattleSession
         }
         _active = false;
         _overlay?.Hide();
+        Withdraw();
         Finished?.Invoke(outcome, _encounter, _placeId);
     }
 
     private void Refresh()
     {
-        if (_overlay == null || !_active) return;
+        if (_overlay == null || !_active || _statusPictures) return;
         var active = ActivePartyMember();
         var currentTarget = CurrentTarget();
         bool forced = (_encounter.Mode & 8) != 0;

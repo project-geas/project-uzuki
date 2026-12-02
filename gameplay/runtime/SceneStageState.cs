@@ -562,6 +562,7 @@ public sealed class SceneStageState
             float far = MathF.Max(call.Floats[1], near + 0.1f);
             _cameraNear = near;
             _cameraFar = far;
+            if (Defocus != null) { Defocus.ClipNear = call.Floats[0]; Defocus.ClipFar = call.Floats[1]; }
             _portableField.SetCameraPerspective(_activeCamera.Field, _cameraNear, _cameraFar);
         };
         natives["xeno/Camera.setFog(IFFFFIIII)V"] = (_, call) => SetFog(call);
@@ -1439,6 +1440,7 @@ public sealed class SceneStageState
         Look();
         // The screen's effects are carried on with the script that asks for them.
         if (Defocus != null && _overlay != null) Defocus.Present(_overlay);
+        Defocus?.Present(_portableField);
         AdvanceFade();
     }
 

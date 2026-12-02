@@ -178,20 +178,51 @@ public sealed class GameState
 
     private readonly Dictionary<int, CharacterVitals> _vitals = new();
 
-    /// <summary>Returns the authoritative vitals for <paramref name="characterId"/>, creating defaults if needed.</summary>
+    /// <summary>
+    /// The party's number for the character the leader names. The leader is numbered as the models are (1 Shion,
+    /// 2 KOS-MOS, 3 chaos, 4 MOMO, 5 Jr., 6 Ziggy), the party's members as the battle numbers them (see
+    /// <see cref="CharacterName"/>).
+    /// </summary>
+    public static int PartyNumber(int leader) => leader switch { 1 => 3, 2 => 2, 3 => 1, 4 => 6, 5 => 7, 6 => 5, _ => leader };
+
+    /// <summary>The leader's number for a member of the party, the other way from <see cref="PartyNumber"/>.</summary>
+    public static int LeaderNumber(int member) => member switch { 3 => 1, 2 => 2, 1 => 3, 6 => 4, 7 => 5, 5 => 6, _ => member };
+
+    /// <summary>The party's number for the character that leads the party (Shion when none is set).</summary>
+    public int LeaderMember => PartyNumber(Leader > 0 ? Leader : 1);
+
+    /// <summary>The battle's table of units the characters start from, once the installation is read.</summary>
+    public RetailUnitTable? Units { get; set; }
+
+    /// <summary>The battle's technique names, numbered from one (index 0 names technique 1).</summary>
+    public string[]? TechniqueNames { get; set; }
+
+    /// <summary>
+    /// The name of the character the battle numbers <paramref name="characterId"/>, as the battle overlay names its
+    /// characters' files (<c>pcPack</c>): the party's members are numbered so.
+    /// </summary>
+    public static string CharacterName(int characterId) => characterId switch
+    {
+        1 => "chaos",
+        2 => "KOS-MOS",
+        3 => "Shion",
+        5 => "Ziggy",
+        6 => "MOMO",
+        7 => "Jr.",
+        10 => "Virgil",
+        _ => $"Ally {characterId}",
+    };
+
+    /// <summary>
+    /// Returns the authoritative vitals for <paramref name="characterId"/>, numbered as the party's members are: a
+    /// character first met starts with the battle table's statistics for its number.
+    /// </summary>
     public CharacterVitals Vitals(int characterId)
     {
         if (_vitals.TryGetValue(characterId, out var existing)) return existing;
-        var created = characterId switch
-        {
-            1 => new CharacterVitals(1, "Shion", 190, 50, 22, 10),
-            2 => new CharacterVitals(2, "KOS-MOS", 260, 40, 28, 12),
-            3 => new CharacterVitals(3, "chaos", 185, 55, 21, 10),
-            4 => new CharacterVitals(4, "MOMO", 160, 65, 18, 9),
-            5 => new CharacterVitals(5, "Jr.", 210, 45, 24, 11),
-            6 => new CharacterVitals(6, "Ziggy", 280, 30, 26, 14),
-            _ => new CharacterVitals(characterId, $"Ally {characterId}", 190, 50, 22, 10),
-        };
+        var created = Units?.Numbered(characterId) is { } unit
+            ? new CharacterVitals(characterId, CharacterName(characterId), unit.Hp, unit.Ep, unit.Strength, unit.Vitality)
+            : new CharacterVitals(characterId, CharacterName(characterId), 190, 50, 22, 10);
         _vitals[characterId] = created;
         return created;
     }

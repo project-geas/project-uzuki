@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Wol.Engine.Audio;
@@ -223,6 +224,55 @@ public sealed class RetailCatalog : IDisposable
     }
 
     public byte[]? Skeleton(string name) => InstalledPath($"actor/{name}/skeleton") is { } path ? File.ReadAllBytes(path) : null;
+    /// <summary>The battle's table of starting statistics, as the disc holds it, or null when it is not installed.</summary>
+    /// <summary>The enemies' names, line n − 1 naming unit n, or null when the installation holds none.</summary>
+    public string[]? EnemyNames() => InstalledPath("battle/enemies") is { } path ? File.ReadAllLines(path) : null;
+
+    /// <summary>
+    /// Where the battle's places stand, by place number: x toward the enemies and z across, as the battle overlay's
+    /// table holds them; null when the installation holds none.
+    /// </summary>
+    public (float X, float Z)[]? BattlePlaces() => InstalledPath("battle/places") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(row => (
+            float.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture),
+            float.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture))).ToArray()
+        : null;
+
+    /// <summary>The model each battle unit is drawn with, by unit number (empty where none), or null when none is installed.</summary>
+    public string[]? BattleModels() => InstalledPath("battle/models") is { } path ? File.ReadAllLines(path) : null;
+
+    /// <summary>
+    /// The monster sets of the battles fought on map <paramref name="map"/>: the AI file the battle overlay's table
+    /// names for that map (its default file for map 0); null when the table does not name the map or none is installed.
+    /// </summary>
+    /// <summary>The number of the AI file the battles on map <paramref name="map"/> use, or −1 when the table names none.</summary>
+    public int MonsterSetsFile(int map)
+    {
+        if (map == 0) return RetailMonsterSets.DefaultFile;
+        if (InstalledPath("battle/think_maps") is not { } table) return -1;
+        string[] maps = File.ReadAllLines(table);
+        for (int index = 0; index < maps.Length; index++)
+            if (maps[index] == map.ToString(System.Globalization.CultureInfo.InvariantCulture)) return index;
+        return -1;
+    }
+
+    public RetailMonsterSets? MonsterSets(int map)
+    {
+        int file = map == 0 ? RetailMonsterSets.DefaultFile : -1;
+        if (InstalledPath("battle/think_maps") is { } table)
+        {
+            string[] maps = File.ReadAllLines(table);
+            for (int index = 0; index < maps.Length; index++)
+                if (map != 0 && maps[index] == map.ToString(System.Globalization.CultureInfo.InvariantCulture)) { file = index; break; }
+        }
+        if (file < 0) return null;
+        return InstalledPath($"battle/think/{file:000}") is { } path ? new RetailMonsterSets(File.ReadAllBytes(path)) : null;
+    }
+
+    /// <summary>The battle's technique names, numbered from one, or null when the installation holds none.</summary>
+    public string[]? TechniqueNames() => InstalledPath("battle/techniques") is { } path ? File.ReadAllLines(path) : null;
+
+    public RetailUnitTable? Units() => InstalledPath("battle/units") is { } path ? new RetailUnitTable(File.ReadAllBytes(path)) : null;
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public byte[]? StageCamera(string stage, string name) => InstalledPath($"camera/{stage}/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public string StageScript(string name) => File.ReadAllText(Asset($"script/{name}"));

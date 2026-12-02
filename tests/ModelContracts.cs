@@ -194,7 +194,11 @@ public partial class ModelContracts : Node
             if (mesh.GetSurfaceCount() != surfaces.Count) throw new InvalidOperationException($"The engine's mesh should hold {surfaces.Count} surfaces, not {mesh.GetSurfaceCount()}.");
             int engineTriangles = 0;
             for (int surface = 0; surface < mesh.GetSurfaceCount(); surface++) engineTriangles += (int)mesh.SurfaceGetArrayLen(surface) / 3;
-            if (engineTriangles != 3290) throw new InvalidOperationException($"The engine's mesh should hold the model's 3290 triangles, not {engineTriangles}.");
+            // The model's own 3290 triangles, and the pieces of those its repeating pictures are cut into.
+            int convertedTriangles = 0;
+            foreach (var part in surfaces) convertedTriangles += part.Vertices.Count / 3;
+            if (convertedTriangles < 3290 || engineTriangles != convertedTriangles)
+                throw new InvalidOperationException($"The engine's mesh should hold the model's {convertedTriangles} triangles (3290 and their cut pieces), not {engineTriangles}.");
             // The engine lights the character by the retail normals, not by the faces' own.
             var engineNormals = mesh.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Normal].AsVector3Array();
             if (engineNormals.Length < headPart.Normals.Count) throw new InvalidOperationException($"The engine's mesh should hold at least {headPart.Normals.Count} normals, not {engineNormals.Length}.");

@@ -248,6 +248,10 @@ public static class RetailModel
         foreach (var surface in list)
             if (surface.Bones.Count > 0 && surface.Bones.Count != surface.Vertices.Count * BoneLanes)
                 throw new InvalidDataException("A part of a model is bound to the joints and another is not.");
+        // A picture the engine draws does not repeat, so a surface whose picture repeats across it is cut where its
+        // coordinates cross from one copy of its window into the next, and each piece is drawn from the window itself.
+        foreach (var surface in list)
+            if (surface.WrapU || surface.WrapV) CutAtWindows(surface);
         return new Model(groups, list, samples, bindings, lowest);
     }
 
@@ -337,17 +341,6 @@ public static class RetailModel
             // The surface's own coordinates move into the place its window has in the packed picture.
             if (window >= 0)
             {
-                // A packed picture does not repeat: a triangle whose picture repeats across it is drawn with the one
-                // window its coordinates start in.
-                if (surface.WrapU || surface.WrapV)
-                    for (int vertex = 0; vertex + 2 < surface.Uv.Count; vertex += 3)
-                    {
-                        var start = new Vector2(
-                            surface.WrapU ? MathF.Floor(MathF.Min(surface.Uv[vertex].X, MathF.Min(surface.Uv[vertex + 1].X, surface.Uv[vertex + 2].X))) : 0f,
-                            surface.WrapV ? MathF.Floor(MathF.Min(surface.Uv[vertex].Y, MathF.Min(surface.Uv[vertex + 1].Y, surface.Uv[vertex + 2].Y))) : 0f);
-                        for (int corner = vertex; corner < vertex + 3; corner++)
-                            surface.Uv[corner] = Vector2.Clamp(surface.Uv[corner] - start, Vector2.Zero, Vector2.One);
-                    }
                 var place = places[window];
                 for (int vertex = 0; vertex < surface.Uv.Count; vertex++)
                 {
@@ -364,6 +357,85 @@ public static class RetailModel
         }
         pictures[packed.TextureName] = picture;
         return packed;
+    }
+
+    /// <summary>The most copies of its window one triangle is cut into; a triangle past it keeps its first copy.</summary>
+    private const int MaxWindowCopies = 1024;
+
+    /// <summary>
+    /// Cuts each triangle of a repeating surface along the lines where its coordinates cross whole windows, so each
+    /// piece lies within one copy of the window, and moves each piece's coordinates into the window itself (0 to 1).
+    /// The corners a cut makes take the position, normal, colour and weights in between, and the joints of the corner
+    /// they are cut from.
+    /// </summary>
+    private static void CutAtWindows(Surface surface)
+    {
+        int count = surface.Vertices.Count;
+        bool skinned = surface.Bones.Count == count * BoneLanes && surface.Weights.Count == count * BoneLanes;
+        var vertices = surface.Vertices.ToArray(); var uv = surface.Uv.ToArray(); var colors = surface.Colors.ToArray();
+        var normals = surface.Normals.ToArray(); var bones = surface.Bones.ToArray(); var weights = surface.Weights.ToArray();
+        surface.Vertices.Clear(); surface.Uv.Clear(); surface.Colors.Clear(); surface.Normals.Clear(); surface.Bones.Clear(); surface.Weights.Clear();
+        var piece = new List<(Vector3 Position, Vector2 Uv, Vector3 Normal, SurfaceColor Color, int Source, float[] Weights)>();
+        var cut = new List<(Vector3 Position, Vector2 Uv, Vector3 Normal, SurfaceColor Color, int Source, float[] Weights)>();
+        for (int first = 0; first + 2 < count; first += 3)
+        {
+            float minU = MathF.Min(uv[first].X, MathF.Min(uv[first + 1].X, uv[first + 2].X)), maxU = MathF.Max(uv[first].X, MathF.Max(uv[first + 1].X, uv[first + 2].X));
+            float minV = MathF.Min(uv[first].Y, MathF.Min(uv[first + 1].Y, uv[first + 2].Y)), maxV = MathF.Max(uv[first].Y, MathF.Max(uv[first + 1].Y, uv[first + 2].Y));
+            int u0 = surface.WrapU ? (int)MathF.Floor(minU) : 0, u1 = surface.WrapU ? Math.Max(u0 + 1, (int)MathF.Ceiling(maxU)) : 1;
+            int v0 = surface.WrapV ? (int)MathF.Floor(minV) : 0, v1 = surface.WrapV ? Math.Max(v0 + 1, (int)MathF.Ceiling(maxV)) : 1;
+            if ((long)(u1 - u0) * (v1 - v0) > MaxWindowCopies) { u1 = u0 + 1; v1 = v0 + 1; }
+            for (int cellU = u0; cellU < u1; cellU++)
+                for (int cellV = v0; cellV < v1; cellV++)
+                {
+                    piece.Clear();
+                    for (int corner = first; corner < first + 3; corner++)
+                    {
+                        var w = new float[BoneLanes];
+                        if (skinned) Array.Copy(weights, corner * BoneLanes, w, 0, BoneLanes);
+                        piece.Add((vertices[corner], uv[corner], normals.Length == count ? normals[corner] : Vector3.Zero, colors.Length == count ? colors[corner] : default, corner, w));
+                    }
+                    // The four sides of this copy of the window, each keeping the part of the piece on its inner side.
+                    for (int side = 0; side < 4 && piece.Count > 0; side++)
+                    {
+                        bool alongU = side < 2;
+                        if (alongU ? !surface.WrapU : !surface.WrapV) continue;
+                        float edge = side switch { 0 => cellU, 1 => cellU + 1, 2 => cellV, _ => cellV + 1 };
+                        float sign = side % 2 == 0 ? 1f : -1f;
+                        cut.Clear();
+                        for (int index = 0; index < piece.Count; index++)
+                        {
+                            var a = piece[index]; var b = piece[(index + 1) % piece.Count];
+                            float da = sign * ((alongU ? a.Uv.X : a.Uv.Y) - edge), db = sign * ((alongU ? b.Uv.X : b.Uv.Y) - edge);
+                            if (da >= 0) cut.Add(a);
+                            if (da >= 0 != db >= 0)
+                            {
+                                float t = da / (da - db);
+                                var w = new float[BoneLanes];
+                                for (int lane = 0; lane < BoneLanes; lane++) w[lane] = a.Weights[lane] + (b.Weights[lane] - a.Weights[lane]) * t;
+                                cut.Add((Vector3.Lerp(a.Position, b.Position, t), Vector2.Lerp(a.Uv, b.Uv, t), Vector3.Lerp(a.Normal, b.Normal, t),
+                                    new SurfaceColor(a.Color.R + (b.Color.R - a.Color.R) * t, a.Color.G + (b.Color.G - a.Color.G) * t, a.Color.B + (b.Color.B - a.Color.B) * t, a.Color.A + (b.Color.A - a.Color.A) * t),
+                                    t < 0.5f ? a.Source : b.Source, w));
+                            }
+                        }
+                        (piece, cut) = (cut, piece);
+                    }
+                    var shift = new Vector2(surface.WrapU ? cellU : 0, surface.WrapV ? cellV : 0);
+                    for (int fan = 1; fan + 1 < piece.Count; fan++)
+                        foreach (var corner in (ReadOnlySpan<int>)[0, fan, fan + 1])
+                        {
+                            var at = piece[corner];
+                            surface.Vertices.Add(at.Position);
+                            surface.Uv.Add(Vector2.Clamp(at.Uv - shift, Vector2.Zero, Vector2.One));
+                            if (normals.Length == count) surface.Normals.Add(at.Normal);
+                            if (colors.Length == count) surface.Colors.Add(at.Color);
+                            if (skinned)
+                            {
+                                for (int lane = 0; lane < BoneLanes; lane++) surface.Bones.Add(bones[at.Source * BoneLanes + lane]);
+                                surface.Weights.AddRange(at.Weights);
+                            }
+                        }
+                }
+        }
     }
 
     /// <summary>
@@ -1159,6 +1231,9 @@ public static class RetailModel
                 Uvs = uvs,
                 WrapU = src.WrapU,
                 WrapV = src.WrapV,
+                // The retail's textures hold one picture each and the PS2 draws from it at every distance, so the
+                // fences' thin wires stay drawn far off instead of fading into a mipmap.
+                Mipmapped = false,
                 FloatColours = floatColors,
                 Bones = bones,
                 Weights = weights,

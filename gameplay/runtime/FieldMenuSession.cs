@@ -110,7 +110,7 @@ public sealed class FieldMenuSession
     public bool HealOrRestore()
     {
         if (_state == null) return false;
-        int targetId = _state.Leader > 0 ? _state.Leader : 1;
+        int targetId = _state.LeaderMember;
         var v = _state.Vitals(targetId);
         if (v.Hp >= v.MaxHp)
         {
@@ -154,11 +154,11 @@ public sealed class FieldMenuSession
             RefreshMenu();
             return false;
         }
-        int current = _state.Leader > 0 ? _state.Leader : members[0];
+        int current = _state.Leader > 0 ? _state.LeaderMember : members[0];
         int nextIndex = (members.IndexOf(current) + 1) % members.Count;
-        _state.Leader = members[nextIndex];
+        _state.Leader = GameState.LeaderNumber(members[nextIndex]);
         ConfirmSoundRequested?.Invoke();
-        _status = $"Leader: {_state.Vitals(_state.Leader).Name}";
+        _status = $"Leader: {_state.Vitals(members[nextIndex]).Name}";
         RefreshMenu();
         return true;
     }
@@ -166,7 +166,7 @@ public sealed class FieldMenuSession
     public bool CastMedica()
     {
         if (_state == null) return false;
-        int leader = _state.Leader > 0 ? _state.Leader : 1;
+        int leader = _state.LeaderMember;
         var v = _state.Vitals(leader);
         if (v.Hp >= v.MaxHp) { _status = $"{v.Name} is already at full HP."; RefreshMenu(); return false; }
         if (v.Ep < 6) { _status = $"Need 6 EP to cast Medica (have {v.Ep} EP)."; RefreshMenu(); return false; }
@@ -181,7 +181,7 @@ public sealed class FieldMenuSession
     public bool SpendUpgradePoints()
     {
         if (_state == null) return false;
-        int leader = _state.Leader > 0 ? _state.Leader : 1;
+        int leader = _state.LeaderMember;
         var v = _state.Vitals(leader);
         if (v.SpendTechUpgrade()) { ConfirmSoundRequested?.Invoke(); _status = $"{v.Name} Tech Rank -> {v.TechRank} (ATK +2)!"; }
         else if (v.SpendEtherUpgrade()) { ConfirmSoundRequested?.Invoke(); _status = $"{v.Name} Max EP -> {v.MaxEp}!"; }
@@ -194,7 +194,7 @@ public sealed class FieldMenuSession
     public bool EquipUpgrade()
     {
         if (_state == null) return false;
-        int leader = _state.Leader > 0 ? _state.Leader : 1;
+        int leader = _state.LeaderMember;
         var v = _state.Vitals(leader);
         if (!_state.RemoveGold(100)) { _status = "Need 100 G for equipment upgrade."; RefreshMenu(); return false; }
         v.WeaponBonus += 4;
@@ -314,7 +314,7 @@ public sealed class FieldMenuSession
     private void RefreshMenu()
     {
         if (_overlay == null || !MenuOpen || _state == null) return;
-        int leaderId = _state.Leader > 0 ? _state.Leader : 1;
+        int leaderId = _state.LeaderMember;
         var v = _state.Vitals(leaderId);
         string body =
             $"Place {_placeId} ({_mapName})  |  Gold: {_state.Gold} G\n" +

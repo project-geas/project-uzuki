@@ -54,6 +54,19 @@ public sealed class FieldMapState
     /// </summary>
     private const float CameraPitch = 22.5f;
 
+    /// <summary>
+    /// How high above the player's feet the retail's following camera watches, with its eye lifted alike so the script's
+    /// pitch holds about that point. No script names it (the third number of every <c>setCFAnglePers</c> is zero); it is
+    /// measured from the longplay's tutorial room, where the party's feet and heads sit in the frame at 28 degrees.
+    /// </summary>
+    private const float FollowFocusHeight = 1.4f;
+
+    /// <summary>The retail's message window: translucent slate over the scene, unedged. Over the tutorial room's white
+    /// floor the longplay's window reads (72, 90, 118). The screen blends in linear light, where a translucent box over
+    /// white is much lighter than the PS2's blend makes it, so the fill is nearly opaque and a little darker than the
+    /// colour that shows.</summary>
+    private static readonly Rgba32 WindowFill = new(39, 68, 105, 245);
+
     private readonly List<Actor> _actors = new();
     private readonly List<int> _missing = new();
     /// <summary>The actors the stage script loaded, with the script's own object for each, so that where it stands is read when the script has finished.</summary>
@@ -275,6 +288,12 @@ public sealed class FieldMapState
     public FieldPlace? Place { get; private set; }
 
     private IPortableFieldPresentation? _portableField;
+
+    /// <summary>The scene the field is drawn on, while it is shown.</summary>
+    public IPortableFieldPresentation? Presentation => _portableField;
+
+    /// <summary>Reads an installed picture by its name, while the field is shown.</summary>
+    public Func<string, RasterImage>? ImageLoader => _loadImage;
     private readonly List<PortableBillboard> _billboardScratch = new();
     private int _effectCounter;
 
@@ -393,6 +412,7 @@ public sealed class FieldMapState
     {
         _loadImage = loadImage;
         _overlay = overlay;
+        _radarPictures = false;
         _audioProvider = audioProvider;
         RunPlace(catalog, place, entrance);
         var found = Place ?? throw new InvalidOperationException($"The place {place} is not installed.");
@@ -584,6 +604,7 @@ public sealed class FieldMapState
             if (_portableField != null)
             {
                 _portableField.SetCameraGeometry(12f, 40f, 0f, CameraPitch);
+                _portableField.SetCameraFocusHeight(FollowFocusHeight);
                 _portableField.FollowCamera(_playerId.ToString(), 0f);
                 ApplyFog(0);
             }
@@ -624,6 +645,7 @@ public sealed class FieldMapState
         float near = Math.Clamp(preset.Distance * 0.2f, 0.5f, 1.5f);
         _portableField.SetCameraPerspective(preset.Field, near, _cameraFar);
         _portableField.SetCameraGeometry(preset.Distance, preset.Field, DegToRad(preset.Azimuth), pitch);
+        _portableField.SetCameraFocusHeight(FollowFocusHeight);
         float ticks = !snap && _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
         _portableField.FollowCamera(_playerId.ToString(), ticks);
         // The camera watches the ground of the camera floor it belongs to, and stays within it (plus any setCFLock axis locks).
@@ -760,20 +782,8 @@ public sealed class FieldMapState
             ApplyCamera();
             return;
         }
-        Vector3 playerPos = _playerId >= 0 && _portableField.HasActor(_playerId.ToString())
-            ? _portableField.ActorPosition(_playerId.ToString())
-            : PlayerPosition?.Position ?? Vector3.Zero;
-        Vector3 enemyPos = playerPos + new Vector3(0f, 0f, -3.5f);
-        float bestDist = float.PositiveInfinity;
-        foreach (var (_, actor) in _loaded)
-        {
-            if (!actor.Enemy || actor.Gone || !actor.Visible) continue;
-            if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_portableField.HasActor(nodeId)) continue;
-            var pos = _portableField.ActorPosition(nodeId);
-            float d = Vector3.DistanceSquared(playerPos, pos);
-            if (d > 0.01f && d < bestDist) { bestDist = d; enemyPos = pos; }
-        }
-        Vector3 mid = (playerPos + enemyPos) * 0.5f + new Vector3(0f, 1.1f, 0f);
+        var (centre, _) = BattleFrame();
+        Vector3 mid = centre + new Vector3(0f, 1.1f, 0f);
         Vector3 eye = mid + new Vector3(3.6f, 1.5f, 4.4f);
         _scriptedCamera = true;
         _portableField.CameraScriptMode = true;
@@ -781,6 +791,119 @@ public sealed class FieldMapState
         _portableField.CameraTarget = mid;
         _portableField.SetCameraPerspective(42f, 0.2f, _cameraFar);
         _portableField.SetCameraTransform(eye, mid, Vector3.UnitY);
+    }
+
+    /// <summary>
+    /// Where the battle is fought on the field, and which way: the centre between the player and the enemy the party met,
+    /// and the direction from the player toward it. The retail fights on a battle map of its own (yamamoto/map/mapNNN.bin)
+    /// whose origin is the centre of its place table; the field stands in for it here.
+    /// </summary>
+    private (Vector3 Centre, Vector3 Toward) BattleFrame()
+    {
+        Vector3 playerPos = _playerId >= 0 && _portableField != null && _portableField.HasActor(_playerId.ToString())
+            ? _portableField.ActorPosition(_playerId.ToString())
+            : PlayerPosition?.Position ?? Vector3.Zero;
+        Vector3 enemyPos = playerPos + new Vector3(0f, 0f, -3.5f);
+        float bestDist = float.PositiveInfinity;
+        foreach (var (actor, nodeId) in _actorNodes)
+        {
+            if (!actor.Enemy || _portableField == null || !_portableField.HasActor(nodeId)) continue;
+            var pos = _portableField.ActorPosition(nodeId);
+            float d = Vector3.DistanceSquared(playerPos, pos);
+            if (d > 0.01f && d < bestDist) { bestDist = d; enemyPos = pos; }
+        }
+        var toward = new Vector3(enemyPos.X - playerPos.X, 0f, enemyPos.Z - playerPos.Z);
+        toward = toward.LengthSquared() > 1e-6f ? Vector3.Normalize(toward) : -Vector3.UnitZ;
+        return (new Vector3((playerPos.X + enemyPos.X) * 0.5f, playerPos.Y, (playerPos.Z + enemyPos.Z) * 0.5f), toward);
+    }
+
+    /// <summary>
+    /// Sets the battle's camera from a view in the battle's own space (x toward the enemies, y up, z across), as the
+    /// battle map's camera program places it.
+    /// </summary>
+    public void SetBattleView(Vector3 eye, Vector3 target)
+    {
+        if (_portableField == null) return;
+        var (centre, toward) = BattleFrame();
+        var across = new Vector3(toward.Z, 0f, -toward.X);
+        Vector3 World(Vector3 point) => centre + toward * point.X + Vector3.UnitY * point.Y + across * point.Z;
+        _scriptedCamera = true;
+        _portableField.CameraScriptMode = true;
+        _portableField.CameraEye = World(eye);
+        _portableField.CameraTarget = World(target);
+        _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
+    }
+
+    /// <summary>Shows the battle's message in the field's window, which the battle is drawn over; null takes it away.</summary>
+    public void ShowBattleMessage(FieldWindow? message) => Window = message;
+
+    /// <summary>The battle's own actors, which leave when it ends, and where the player stood before it.</summary>
+    private readonly List<string> _battleActors = new();
+    private System.Numerics.Matrix4x4? _playerBeforeBattle;
+    private Vector3 _playerPositionBeforeBattle;
+
+    /// <summary>
+    /// Stands the battle's units at their places, as the battle overlay's unitCreate does: each at the row of the place
+    /// table it names (x toward the enemies, z across; the party's rows mirrored), the party facing the enemies and the
+    /// enemies facing the party. The player's own actor is the party member drawn with the player's model.
+    /// </summary>
+    /// <param name="units">Each unit's model and place.</param>
+    public void StandBattle(IEnumerable<(string Model, int Place)> units)
+    {
+        if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
+        var (centre, toward) = BattleFrame();
+        var across = new Vector3(toward.Z, 0f, -toward.X);
+        string playerKey = _playerId.ToString();
+        foreach (var (model, place) in units)
+        {
+            if (model.Length == 0 || Math.Abs(place) >= places.Length) continue;
+            var (x, z) = places[Math.Abs(place)];
+            var at = centre + toward * (place < 0 ? -x : x) + across * z;
+            var facing = place < 0 ? toward : -toward;
+            var rot = RetailJoint.JointBasis.RotationY(MathF.Atan2(facing.X, facing.Z));
+            var basis = new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f);
+            if (place < 0 && Player?.Model == model && _playerId >= 0 && _portableField.HasActor(playerKey) && _playerBeforeBattle == null)
+            {
+                _playerBeforeBattle = _portableField.ActorWorldMatrix(playerKey);
+                _playerPositionBeforeBattle = _portableField.ActorPosition(playerKey);
+                _portableField.SetActorBasisTransform(playerKey, at, basis);
+                continue;
+            }
+            if (!_catalog.HasAsset($"actor/{model}")) continue;
+            var held = _catalog.Actor(model);
+            string prefix = $"actor/{model}/";
+            var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+            foreach (var surface in held.Surfaces)
+                if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
+                    textures[prefix + surface.TextureName] = _loadImage!($"actor/{model}/{surface.TextureName}");
+            if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix) }, textures)) continue;
+            string id = "battle" + _battleActors.Count;
+            if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) continue;
+            _battleActors.Add(id);
+            _portableField.SetActorBasisTransform(id, at, basis);
+            if (Skeleton(model) is { } skeleton)
+            {
+                var rig = new RetailRigState(skeleton);
+                _rigs[id] = rig;
+                _portableField.BindActorRig(id, rig.BuildPortableRest());
+                SyncRig(id, rig);
+            }
+        }
+    }
+
+    /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
+    public void LeaveBattle()
+    {
+        if (_portableField == null) return;
+        foreach (string id in _battleActors)
+        {
+            _rigs.Remove(id);
+            _portableField.RemoveActor(id);
+        }
+        _battleActors.Clear();
+        if (_playerBeforeBattle is { } before && _portableField.HasActor(_playerId.ToString()))
+            _portableField.SetActorBasisTransform(_playerId.ToString(), _playerPositionBeforeBattle, before);
+        _playerBeforeBattle = null;
     }
 
     private void ApplyFog(int camera)
@@ -946,7 +1069,8 @@ public sealed class FieldMapState
     public void Process(double delta, bool visible = true)
     {
         _visible = visible;
-        if (OverlayOpen) return;
+        // Under an overlay the field stands still, but its window is still drawn: the battle shows its messages in it.
+        if (OverlayOpen) { DrawWindow(); return; }
         if (Script != null)
         {
             try
@@ -969,6 +1093,7 @@ public sealed class FieldMapState
         AdvanceFade();
         // The screen's effects are carried on with the script that asks for them.
         if (_overlay != null) Defocus.Present(_overlay);
+        if (_portableField != null) Defocus.Present(_portableField);
         // The objects the player can break: one that is broken is taken away, and the script is told of it.
         Breakables();
         AdvanceDrill(delta);
@@ -978,7 +1103,6 @@ public sealed class FieldMapState
         UpdateRadar();
     }
 
-    private readonly List<OverlayCircle> _radarCircles = new();
     private IAudioHost? _audio;
 
     /// <summary>Whether the field minimap/radar HUD is shown (<c>Chr.dispRadar</c>).</summary>
@@ -1047,32 +1171,68 @@ public sealed class FieldMapState
         }
     }
 
+    /// <summary>Whether the radar's pictures are on the field the radar is drawn on.</summary>
+    private bool _radarPictures;
+
+    /// <summary>The radar's drawings, kept between frames.</summary>
+    private readonly List<PortableScreenQuad> _radarQuads = new();
+
+    /// <summary>
+    /// The radar as GameRadarDraw (0x252fc8) draws it, from GameStep's own place for it (352, 288) in a frame 512 wide
+    /// and 448 lines down: the 128-by-128 panel at 359.5, 295.4, the bars 8 wide either side of it from 287.4 to 431.4,
+    /// tinted grey (0x80, no change) at alpha 0x60 of 0x80. The window layer the radar is drawn in is 320 by 224.
+    /// The player's mark is DrawRadarPing's, at the panel's centre (423.5, 359.4).
+    /// </summary>
+    private static readonly Vector2 RadarFrame = new(512f, 448f), RadarLayer = new(320f, 224f);
+    private static readonly Vector2 RadarPanel = new(359.5f, 295.4f), RadarCentre = new(423.5f, 359.4f);
+    private const float RadarBarTop = 287.4f, RadarBarHeight = 144f, RadarBarWidth = 8f, RadarSide = 128f, RadarAlpha = 0x60 / 128f;
+    private const float RadarUnit = 4f;
+    private static readonly Vector2 RadarDots = new(425.5f, 360f);
+    private int _radarPulse;
+
+    private static System.Numerics.Vector2 RadarPoint(float x, float y) => new(x * RadarLayer.X / RadarFrame.X, y * RadarLayer.Y / RadarFrame.Y);
+
     private void UpdateRadar()
     {
-        if (_overlay == null) return;
-        if (!_visible || !RadarVisible || _portableField == null)
+        _overlay?.ClearCircles();
+        if (_portableField == null) return;
+        if (!_visible || !RadarVisible || _catalog == null || _loadImage == null)
         {
-            _overlay.ClearCircles();
+            _portableField.HideScreenQuads("radar");
             return;
         }
-        _radarCircles.Clear();
-        const float cx = 64f, cy = 64f, scale = 2.6f;
-        _radarCircles.Add(new OverlayCircle(cx, cy, 48f, new Rgba32(10, 20, 36, 140)));
+        Dictionary<string, RasterImage>? pictures = null;
+        if (!_radarPictures)
+        {
+            pictures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+            foreach (string name in new[] { "radar_panel", "radar_bar_left", "radar_bar_right" })
+                if (_catalog.InstalledPath(name) != null) pictures[name] = _loadImage(name);
+            if (pictures.Count < 3) return;
+            _radarPictures = true;
+        }
+        var tint = new System.Numerics.Vector4(1f, 1f, 1f, RadarAlpha);
+        _radarQuads.Clear();
+        _radarQuads.Add(new PortableScreenQuad("radar_panel", RadarPoint(RadarPanel.X, RadarPanel.Y), RadarPoint(RadarSide, RadarSide), Tint: tint));
+        _radarQuads.Add(new PortableScreenQuad("radar_bar_left", RadarPoint(RadarPanel.X - RadarBarWidth, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
+        _radarQuads.Add(new PortableScreenQuad("radar_bar_right", RadarPoint(RadarPanel.X + RadarSide, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
+        // DrawRadarInfo (0x253520): every actor within 56 across and 48 down of the radar's centre (425.5, 360), at 4
+        // of the frame's pixels to a unit of the field; enemies pulse red (the red steps 16 a frame), the actors the
+        // game marks yellow and the rest green; the player is red, a size larger.
+        _radarPulse = (_radarPulse + 16) & 0xff;
         var origin = CurrentPlayerPosition();
         foreach (var (_, actor) in _loaded)
         {
             if (actor.Gone || !actor.Visible) continue;
             var pos = WorldPosition(actor);
-            float dx = (pos.X - origin.X) * scale, dz = (pos.Z - origin.Z) * scale;
-            if (dx * dx + dz * dz > 44f * 44f) continue;
-            Rgba32 colour = actor.Enemy && actor.GetArgument(BattleGroupSlot, 2) >= 0 ? new Rgba32(255, 64, 64, 255)
-                : actor.TalkHandler.Length > 0 ? new Rgba32(76, 217, 255, 255)
-                : actor.Breakable ? new Rgba32(255, 199, 51, 255)
-                : new Rgba32(178, 178, 178, 128);
-            _radarCircles.Add(new OverlayCircle(cx + dx, cy + dz, 3f, colour));
+            float dx = (pos.X - origin.X) * RadarUnit, dz = (pos.Z - origin.Z) * RadarUnit;
+            if (MathF.Abs(dx) > 56f || MathF.Abs(dz) > 48f) continue;
+            var colour = actor.Enemy ? new System.Numerics.Vector4(_radarPulse / 255f, 0f, 0f, 1f)
+                : actor.TalkHandler.Length > 0 || actor.Breakable ? new System.Numerics.Vector4(1f, 1f, 0f, 1f)
+                : new System.Numerics.Vector4(0f, 1f, 0f, 1f);
+            _radarQuads.Add(new PortableScreenQuad("", RadarPoint(RadarDots.X + dx - 2f, RadarDots.Y + dz - 2f), RadarPoint(4f, 4f), Tint: colour));
         }
-        _radarCircles.Add(new OverlayCircle(cx, cy, 4f, new Rgba32(255, 255, 255, 255)));
-        _overlay.SetCircles(_radarCircles);
+        _radarQuads.Add(new PortableScreenQuad("", RadarPoint(RadarDots.X - 3f, RadarDots.Y - 3f), RadarPoint(6f, 6f), Tint: new System.Numerics.Vector4(1f, 0f, 0f, 1f)));
+        _portableField.ShowScreenQuads("radar", _radarQuads, pictures, System.Numerics.Vector2.Zero);
     }
 
     private void PlaySoundEffect(int id, int volume)
@@ -1316,14 +1476,15 @@ public sealed class FieldMapState
             // from 36, 350 (the longplay's tutorial windows span 36 to 616 across and 350 to 432 down).
             var location = window.X > 0 || window.Y > 0 ? new Vector2(window.X, window.Y) : DefaultWindowLocation;
             Vector2? pos = location / 2f;
-            Vector2? size = new Vector2(
+            // A window with a size of its own (the battle's messages) keeps it.
+            Vector2? size = window.Width > 0 && window.Height > 0 ? new Vector2(window.Width, window.Height) / 2f : new Vector2(
                 MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
                 MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 40f));
             var markerSize = size.Value;
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
             string text = window.Text.Trim('\r', '\n');
             string body = window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text;
-            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker));
+            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill));
             _windowOpen = true;
         }
         else if (_windowOpen)
@@ -1343,7 +1504,8 @@ public sealed class FieldMapState
                 new Vector2(160f, 16f + 12f * menu.Items.Count),
                 HighlightLine: menu.Cursor,
                 ShowPortrait: false,
-                Wrap: false));
+                Wrap: false,
+                Fill: WindowFill));
             _menuOpen = true;
         }
         else if (_menuOpen)
@@ -1588,7 +1750,8 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Checks for forced <c>JumpBattle</c> stages (bit 0x08 at argument offset 108, e.g. ST9001..ST9026) or player
-    /// contact with a visible field enemy (<c>xeno/Enepc</c>) carrying a battle group id (&gt;= 0) at argument offset 80.
+    /// contact with a visible field enemy (<c>xeno/Enepc</c>) carrying battle groups (&gt;= 0) in its eight halfwords from argument offset 80; as the retail's
+    /// Check_Encount, the battle takes one of them at random.
     /// </summary>
     public void CheckEncounters(Vector3? from = null)
     {
@@ -1600,6 +1763,8 @@ public sealed class FieldMapState
             int group = actor.GetArgument(BattleGroupSlot, 2);
             if (group < 0) continue;
             int mode = actor.GetArgument(BattleModeSlot, 2);
+            var groups = Enumerable.Range(0, 8).Select(slot => actor.GetArgument(BattleGroupSlot + slot * 2, 2)).Where(set => set >= 0).ToArray();
+            if (groups.Length > 1) group = groups[Random.Shared.Next(groups.Length)];
             if (!actor.Visible && (mode & JumpBattleFlag) != 0)
             {
                 PendingBattle = new BattleTrigger(group, mode, actor);
@@ -1629,6 +1794,8 @@ public sealed class FieldMapState
         var found = catalog.Place(place) ?? throw new InvalidOperationException($"The place {place} is not installed.");
         Place = found;
         _catalog = catalog;
+        State.Units ??= catalog.Units();
+        State.TechniqueNames ??= catalog.TechniqueNames();
         _entrance = entrance;
         // The screen's own effects are there before the place's script runs, for the script asks for them as it goes.
         Defocus = new DefocusState();
@@ -2165,6 +2332,7 @@ public sealed class FieldMapState
             {
                 _cameraNear = MathF.Max(call.Floats[0], 0.001f);
                 _cameraFar = MathF.Max(call.Floats[1], _cameraNear + 0.1f);
+                Defocus.ClipNear = call.Floats[0]; Defocus.ClipFar = call.Floats[1];
                 _portableField?.SetCameraPerspective(_cameraFov, _cameraNear, _cameraFar);
             },
             ["xeno/Camera.setMode(I)V"] = (_, call) => _cameraMode = call.Ints[0],

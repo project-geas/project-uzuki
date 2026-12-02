@@ -99,6 +99,12 @@ public partial class FieldContracts : Node
             // The party the script sets: the members it names.
             if (field.State.PartyMembers[0].Character != 3 || field.State.PartyMembers[1].Character != 2 || field.State.PartyMembers[2].Character != 0)
                 throw new InvalidOperationException($"The place 210 should have set the party's members to 3, 2 and 0, not {field.State.PartyMembers[0].Character}, {field.State.PartyMembers[1].Character} and {field.State.PartyMembers[2].Character}.");
+            // The members are numbered as the battle numbers its characters, and start with the battle table's
+            // statistics: the tutorial's Shion and KOS-MOS, as the longplay's battle shows them.
+            var shion = field.State.Vitals(3);
+            var kosmosVitals = field.State.Vitals(2);
+            if (shion.Name != "Shion" || shion.MaxHp != 80 || shion.MaxEp != 14 || kosmosVitals.Name != "KOS-MOS" || kosmosVitals.MaxHp != 120 || kosmosVitals.MaxEp != 20)
+                throw new InvalidOperationException($"The party should start as Shion 80/14 and KOS-MOS 120/20, not {shion.Name} {shion.MaxHp}/{shion.MaxEp} and {kosmosVitals.Name} {kosmosVitals.MaxHp}/{kosmosVitals.MaxEp}.");
             // The party the script names by its own numbers reads back what it wrote.
             if (field.State.PartyData(0x01010000) != 3 || field.State.PartyData(0x01010004) != 2 || field.State.PartyData(0x01010008) != 0)
                 throw new InvalidOperationException("The place 210 should have set the party's members by the retail's own numbers.");
@@ -267,6 +273,18 @@ public partial class FieldContracts : Node
             if (field.Camera != followed)
                 throw new InvalidOperationException($"The camera should follow the player into the camera {followed}, not {field.Camera}.");
 
+            // Every battle program the installation holds (the AI files' code, the battle maps' cameras) is a set of
+            // flows the scene runner compiles.
+            int thinkFlows = 0;
+            foreach (string kind in new[] { "think", "camera" })
+                for (int number = 0; number < 100; number++)
+                    if (content.Catalog.InstalledPath($"battle/{kind}/{number:000}.flows") is { } flowsPath)
+                    {
+                        using var flowDocument = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(flowsPath));
+                        thinkFlows += new SceneScript(flowDocument.RootElement).Flows.Count;
+                    }
+            if (thinkFlows == 0) throw new InvalidOperationException("The installation should hold the battle's translated think code.");
+            GD.Print($"FIELD_CONTRACTS_OK: {thinkFlows} flows of the battle's think code compile");
             GD.Print($"FIELD_CONTRACTS_OK: the place 210 holds {placed} actors, placed where the script puts them");
             GD.Print($"FIELD_CONTRACTS_OK: the {places} places of the field run their stage scripts and place {actors} actors");
             GD.Print($"FIELD_CONTRACTS_OK: {players} places put the player on one of the map's points");
