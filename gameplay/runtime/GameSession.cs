@@ -190,7 +190,7 @@ public sealed class GameSession : IDisposable
     public void Process(double delta)
     {
         // The battle's status panels are drawn on the field the battle is fought on.
-        if (Battle.Active && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
+        if ((Battle.Active || Battle.Busy) && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
             Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15));
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.
@@ -229,14 +229,20 @@ public sealed class GameSession : IDisposable
             Follow();
             return;
         }
-        if (Stage == GameStage.Field && Battle.Active)
+        if (Stage == GameStage.Field && (Battle.Active || Battle.Busy))
         {
             Battle.Step();
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target);
             foreach (var (unit, motion, loop) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop);
             foreach (int unit in Battle.TakeDeparted()) _field.RemoveBattleUnit(unit);
         }
-        if (Stage == GameStage.Field && !Battle.Active && _field.PendingBattle is { } encounter)
+        // An ended battle is left once it has shown its last action.
+        if (_battleFinish is { } finished && !Battle.Busy)
+        {
+            _battleFinish = null;
+            LeaveBattle(finished.Outcome, finished.Encounter, finished.PlaceId);
+        }
+        if (Stage == GameStage.Field && !Battle.Active && _battleFinish == null && _field.PendingBattle is { } encounter)
         {
             _field.ClearPendingBattle();
             SetFieldOverlay(true);
@@ -359,6 +365,8 @@ public sealed class GameSession : IDisposable
 
             case GameStage.Field:
                 if (_host.SettingsOpen) return false;
+                // An ended battle's last action is still playing: the field waits for it.
+                if (_battleFinish != null) return true;
                 if (Battle.Active)
                 {
                     // A battle message that waits for the button takes it first.
@@ -688,7 +696,15 @@ public sealed class GameSession : IDisposable
         FieldMenu.OpenShop(_field.State, shopId);
     }
 
+    /// <summary>How the battle ended, kept until it has shown its last action.</summary>
+    private (BattleOutcome Outcome, BattleTrigger Encounter, int PlaceId)? _battleFinish;
+
     private void OnBattleFinished(BattleOutcome outcome, BattleTrigger encounter, int placeId)
+    {
+        _battleFinish = (outcome, encounter, placeId);
+    }
+
+    private void LeaveBattle(BattleOutcome outcome, BattleTrigger encounter, int placeId)
     {
         _field.LeaveBattle();
         _field.SetBattleCamera(false);

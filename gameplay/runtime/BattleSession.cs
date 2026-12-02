@@ -303,9 +303,10 @@ public sealed class BattleSession
     }
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
+    /// <remarks>An ended battle still plays out the actions it was showing, and withdraws its screen when they are done.</remarks>
     public void Step()
     {
-        if (!_active) return;
+        if (!_active && !Busy) return;
         if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
         if ((_statusFrame & 1) == 0)
             for (int index = _figures.Count - 1; index >= 0; index--)
@@ -326,6 +327,7 @@ public sealed class BattleSession
         if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
         if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Vector3.Lerp(_eyeFrom, _eyeTo, ++_eyeElapsed / (float)_eyeFrames);
         if (_camera != null) View = (_eye, _target);
+        if (!_active && !Busy) Withdraw();
     }
 
     /// <summary>The player confirms: a message that waits for the button goes on.</summary>
@@ -628,6 +630,8 @@ public sealed class BattleSession
     public void Cancel()
     {
         _active = false;
+        _shows.Clear();
+        _showFrames = 0;
         _overlay?.Hide();
         Withdraw();
     }
@@ -1029,7 +1033,7 @@ public sealed class BattleSession
     /// </summary>
     public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null)
     {
-        if (!_active) { Withdraw(); return; }
+        if (!_active && !Busy) { Withdraw(); return; }
         if (!ReferenceEquals(field, _statusField) || !_statusPictures)
         {
             _statusField = field;
@@ -1320,7 +1324,7 @@ public sealed class BattleSession
         }
         _active = false;
         _overlay?.Hide();
-        Withdraw();
+        if (!Busy) Withdraw();
         Finished?.Invoke(outcome, _encounter, _placeId);
     }
 
