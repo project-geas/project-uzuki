@@ -46,6 +46,12 @@ public sealed class BattleCombatant
     /// <summary>The enemy's place in its monster set's member list, whose think code (set{n}.member{m}) decides its turns.</summary>
     public int Member { get; set; } = -1;
 
+    /// <summary>The unit's record in the battle's table, which the retail damage reads, or null for a made-up unit.</summary>
+    public RetailUnitTable.Unit? Record { get; set; }
+
+    /// <summary>What the unit's equipment adds to its attack, defence and ether defence (nothing for an enemy).</summary>
+    public (int Attack, int Defence, int EtherDefence) Equipment { get; set; }
+
     /// <summary>The unit's agility (its record's byte 0x0e): the quicker, the shorter its wait between turns.</summary>
     public int Agility { get; set; } = 5;
 

@@ -343,7 +343,12 @@ public sealed class BattleSession
             {
                 var fighter = BattleRules.MakePartyMember(state, member.Character);
                 fighter.Place = -member.Position;
-                if (state.Units?.Numbered(member.Character) is { } record) fighter.Agility = record.Agility;
+                if (state.Units?.Numbered(member.Character) is { } record)
+                {
+                    fighter.Agility = record.Agility;
+                    fighter.Record = record;
+                    fighter.Equipment = state.Units.Equipment(member.Character);
+                }
                 _party.Add(fighter);
             }
         if (_party.Count == 0)
@@ -366,7 +371,7 @@ public sealed class BattleSession
                 if (units.Numbered(member.Unit) is not { } unit) continue;
                 string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
                 _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
-                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility, Member = index });
+                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility, Member = index, Record = unit });
             }
             if (_enemies.Count > 0) enemyName = _enemies[0].Name;
         }
@@ -443,7 +448,9 @@ public sealed class BattleSession
         {
             case BattleActionKind.Attack:
             {
-                int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                // The command list's first row is the member's first technique slot.
+                int damage = RetailDamage(actor, target, Technique(actor, 0))
+                    ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.Ap = Math.Min(6, actor.Ap + (slot == BattleEventSlotKind.Skill ? 4 : 2));
                 if (slot == BattleEventSlotKind.Boost) actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
@@ -456,7 +463,8 @@ public sealed class BattleSession
                 actor.Ap -= 4;
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
-                int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
+                int damage = RetailDamage(actor, target, Technique(actor, 1))
+                    ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -553,13 +561,41 @@ public sealed class BattleSession
         }
     }
 
+    /// <summary>
+    /// The HP damage of technique <paramref name="technique"/> (calcDmg), or null when either unit or the technique is not
+    /// the disc's. A plain technique strikes with 4 × (strength + weapon) × power / 20 − 3 × (vitality + armour); a
+    /// special one (its record's sixth byte) with 5 × ether attack × power / 20 − 4 × (ether defence + accessories'),
+    /// never below zero, and rnd(damage / 10 + 2) is added to what gets through. A guarding target takes a fifth less.
+    /// The states, criticals and the line's place that calcDmg goes on to weigh are not yet taken into account.
+    /// </summary>
+    private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
+    {
+        if (_state?.Units is not { } units || attacker.Record is not { } from || target.Record is not { } to) return null;
+        int power = units.Power(technique);
+        if (power <= 0) return null;
+        int damage = units.Special(technique)
+            ? 5 * from.EtherAttack * power / 20 - 4 * (to.EtherDefense + target.Equipment.EtherDefence)
+            : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
+        if (damage < 0) return 0;
+        damage += Random.Shared.Next(damage / 10 + 3);
+        if (target.Guarding) damage -= damage * 20 / 100;
+        return damage;
+    }
+
+    /// <summary>The technique in the unit's slot <paramref name="slot"/>, or zero.</summary>
+    private int Technique(BattleCombatant unit, int slot)
+    {
+        int[] techniques = _state?.Units?.Techniques(unit.CharacterId) ?? Array.Empty<int>();
+        return slot >= 0 && slot < techniques.Length ? techniques[slot] : 0;
+    }
+
     /// <summary>The battle's units in the order of its unit table: the party's, then the enemies'.</summary>
     private IEnumerable<BattleCombatant> Fighters() => _party.Concat(_enemies);
 
     /// <summary>
     /// Makes the action stock (actStockMaxGet, actStockMake): it holds half the units still fighting, rounded up and at
     /// most four. Pass after pass over the unit table, each unit not yet in it counts its wait down (calcWctDec: one,
-    /// or two three times in ten) and joins it when the wait is spent.
+    /// or two when rnd(100), which runs 0 to 100, falls under 30) and joins it when the wait is spent.
     /// </summary>
     private void MakeStock()
     {
@@ -571,7 +607,7 @@ public sealed class BattleSession
             foreach (var fighter in fighting)
             {
                 if (fighter.Stocked) continue;
-                fighter.Wait = Math.Max(0, fighter.Wait - (Random.Shared.Next(100) < 30 ? 2 : 1));
+                fighter.Wait = Math.Max(0, fighter.Wait - (Random.Shared.Next(101) < 30 ? 2 : 1));
                 if (fighter.Wait > 0) continue;
                 fighter.Stocked = true;
                 _stock.Add(fighter);
@@ -628,7 +664,7 @@ public sealed class BattleSession
             if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         }
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
-        int damage = target.Guarding ? Math.Max(1, raw / 2) : raw;
+        int damage = RetailDamage(enemy, target, Technique(enemy, _decision?.Slot ?? 0)) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
         target.Hp = Math.Max(0, target.Hp - damage);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }

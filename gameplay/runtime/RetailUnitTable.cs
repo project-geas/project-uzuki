@@ -80,6 +80,48 @@ public sealed class RetailUnitTable
         return techniques;
     }
 
+    /// <summary>The power of technique <paramref name="technique"/>: its record's seventh byte (calcPowLevGet).</summary>
+    public int Power(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? _data[at + 6] : 0;
+    }
+
+    /// <summary>A battle section's offset: the table is loaded whole and its header names each section (word n of the file).</summary>
+    private int Section(int word) => 4 * word + 4 <= _data.Length && word <= BitConverter.ToInt32(_data, 0) ? BitConverter.ToInt32(_data, 4 * word) : 0;
+
+    /// <summary>
+    /// What character <paramref name="character"/>'s default equipment (dataDefEquipGet, the table's word 17, 32 bytes a
+    /// character: three weapons 6 bytes apart, three accessories from byte 0x12) adds to its attack and defences: the
+    /// first weapon's attack (its record's halfword 0, the table's word 7, 32 bytes a weapon), the weapons' physical
+    /// defence (halfword 0x1c, calcPhyDefGet) and the accessories' (byte 0x0c; the table's word 11, 16 bytes an
+    /// accessory) with their ether defence (byte 0x0d, calcMagDefGet).
+    /// </summary>
+    public (int Attack, int Defence, int EtherDefence) Equipment(int character)
+    {
+        int entries = Section(17), weapons = Section(7), accessories = Section(11);
+        int at = entries + (character - 1) * 32;
+        if (character < 1 || entries <= 0 || at + 32 > _data.Length) return default;
+        int attack = 0, defence = 0, ether = 0;
+        for (int slot = 0; slot < 3; slot++)
+        {
+            int weapon = BitConverter.ToInt16(_data, at + 6 * slot);
+            int record = weapons + (weapon - 1) * 32;
+            if (weapon <= 0 || weapons <= 0 || record + 32 > _data.Length) continue;
+            if (slot == 0) attack = BitConverter.ToInt16(_data, record);
+            defence += BitConverter.ToInt16(_data, record + 0x1c);
+        }
+        for (int slot = 0; slot < 3; slot++)
+        {
+            int accessory = BitConverter.ToInt16(_data, at + 0x12 + 2 * slot);
+            int record = accessories + (accessory - 1) * 16;
+            if (accessory <= 0 || accessories <= 0 || record + 16 > _data.Length) continue;
+            defence += _data[record + 0x0c];
+            ether += _data[record + 0x0d];
+        }
+        return (attack, defence, ether);
+    }
+
     /// <summary>
     /// Whether technique <paramref name="technique"/> is a special one: its record's sixth byte, which the battle
     /// overlay's menuKeyGuideHelp reads to draw its command bar pink instead of blue.
