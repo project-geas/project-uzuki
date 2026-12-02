@@ -230,6 +230,7 @@ public sealed class GameSession : IDisposable
         {
             _field.ClearPendingBattle();
             SetFieldOverlay(true);
+            _field.SetBattleCamera(true);
             Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
             return;
         }
@@ -664,6 +665,7 @@ public sealed class GameSession : IDisposable
 
     private void OnBattleFinished(BattleOutcome outcome, BattleTrigger encounter, int placeId)
     {
+        _field.SetBattleCamera(false);
         SetFieldOverlay(false);
         if (outcome == BattleOutcome.Defeat)
         {

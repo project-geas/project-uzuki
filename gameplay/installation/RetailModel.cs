@@ -1099,7 +1099,7 @@ public static class RetailModel
                 TextureName = src.TextureName,
                 Blend = "opaque",
                 Unlit = src.Unshaded,
-                Cull = "back",
+                Cull = src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "none" : "back",
                 Positions = positions,
                 Normals = normals,
                 Uvs = uvs,
