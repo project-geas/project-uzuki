@@ -153,7 +153,10 @@ public partial class GameplayRender : Node
                     title.Session.Battle.Confirm();
                     await Frames(1);
                 }
-                if (title.Session.Battle.Active) title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+                // As in the longplay (961 s), KOS-MOS deals the last blow: with one enemy left, Shion guards.
+                if (title.Session.Battle.Active)
+                    title.Session.Battle.ExecuteAction(title.Session.Battle.Enemies.Count(e => e.Alive) == 1 && title.Session.Battle.Acting?.CharacterId == 3
+                        ? BattleActionKind.Guard : BattleActionKind.Attack);
             }
             for (int wait = 0; wait < 900 && !title.Session.Battle.Victorious; wait++) await Frames(1);
             if (!title.Session.Battle.Victorious) throw new InvalidOperationException("The won battle's party should take its victory pose.");

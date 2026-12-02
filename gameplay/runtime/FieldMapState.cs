@@ -798,8 +798,13 @@ public sealed class FieldMapState
     /// and the direction from the player toward it. The retail fights on a battle map of its own (yamamoto/map/mapNNN.bin)
     /// whose origin is the centre of its place table; the field stands in for it here.
     /// </summary>
+    /// <remarks>
+    /// The frame is taken once, when the battle stands its units, and held until the battle ends: the battle moves the
+    /// player to its own place, and a frame taken from there would put every later camera view somewhere else.
+    /// </remarks>
     private (Vector3 Centre, Vector3 Toward) BattleFrame()
     {
+        if (_battleFrame is { } held) return held;
         Vector3 playerPos = _playerId >= 0 && _portableField != null && _portableField.HasActor(_playerId.ToString())
             ? _portableField.ActorPosition(_playerId.ToString())
             : PlayerPosition?.Position ?? Vector3.Zero;
@@ -851,6 +856,9 @@ public sealed class FieldMapState
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
 
+    /// <summary>Where the battle being fought stands on the field and which way it faces, while it is fought.</summary>
+    private (Vector3 Centre, Vector3 Toward)? _battleFrame;
+
     /// <summary>The battle's own actors, which leave when it ends, and where the player stood before it.</summary>
     private readonly List<string> _battleActors = new();
     private System.Numerics.Matrix4x4? _playerBeforeBattle;
@@ -868,7 +876,9 @@ public sealed class FieldMapState
     public void StandBattle(IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
     {
         if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
+        _battleFrame = null;
         var (centre, toward) = BattleFrame();
+        _battleFrame = (centre, toward);
         var across = new Vector3(toward.Z, 0f, -toward.X);
         string playerKey = _playerId.ToString();
         _battleUnits.Clear();
@@ -1033,6 +1043,7 @@ public sealed class FieldMapState
         _weaponsDrawn.Clear();
         _weaponCues.Clear();
         _battleModels.Clear();
+        _battleFrame = null;
         // The player stands in the field's own idle again.
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
             && _rigs.TryGetValue(_playerId.ToString(), out var playerRig) && RetailJoint.SkeletonMatches(idle.Name, playerRig.Skeleton))

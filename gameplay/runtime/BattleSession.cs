@@ -539,6 +539,15 @@ public sealed class BattleSession
                     else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; }
                 },
                 ["think/UNITPARA_GET(III)V"] = (_, call) => context!.Set(call.Ints[0], UnitParameter(context.Value(call.Ints[2]), call.Ints[1])),
+                // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
+                // the side as unitTblGet numbers it: 0 the party's three places, 1 the enemies' five, 2 all eight.
+                ["think/PARTYSIZE_GET(II)V"] = (_, call) =>
+                {
+                    int side = context!.Value(call.Ints[1]), largest = 0;
+                    for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
+                        if (UnitOf(number) != null) largest = Math.Max(largest, UnitParameter(number, 13));
+                    context.Set(call.Ints[0], largest);
+                },
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
             };
             context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives);
@@ -634,6 +643,9 @@ public sealed class BattleSession
     public int TargetIndex => _targetIndex;
     public BattleEventSlotKind CurrentEventSlot => _eventSlot switch { 1 => BattleEventSlotKind.Critical, 2 => BattleEventSlotKind.Boost, 3 => BattleEventSlotKind.PointsX2, _ => BattleEventSlotKind.None };
     public IReadOnlyList<BattleCombatant> Party => _party;
+
+    /// <summary>The party member the next action is taken by.</summary>
+    public BattleCombatant? Acting => ActivePartyMember();
     public IReadOnlyList<BattleCombatant> Enemies => _enemies;
     public BattleTrigger CurrentEncounter => _encounter;
     public int PlaceId => _placeId;
