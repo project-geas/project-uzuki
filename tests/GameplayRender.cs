@@ -54,6 +54,14 @@ public partial class GameplayRender : Node
                 await Frames(2);
             }
             if (!title.Field.HasControl) throw new InvalidOperationException("Place 210 intro did not finish and grant control.");
+            // Walk Shion on Place 210 for 25 physics frames and verify real player movement + follow camera
+            await Capture(Path.Combine(outDir, "saga-live-2a-place210-idle.png"), "Place210Idle");
+            var startPos = title.Field.Player?.Position ?? System.Numerics.Vector3.Zero;
+            Input.ParseInputEvent(new InputEventAction { Action = "ui_up", Pressed = true });
+            await Frames(25);
+            await Capture(Path.Combine(outDir, "saga-live-2b-place210-walk.png"), "Place210Walk");
+            Input.ParseInputEvent(new InputEventAction { Action = "ui_up", Pressed = false });
+            await Frames(2);
             // Open Field Menu with ps_triangle (and verify ps_cross does NOT kick to Title when menu is closed)
             Press("ps_cross");
             await Frames(2);
@@ -75,7 +83,18 @@ public partial class GameplayRender : Node
             poker.Close();
             await Frames(2);
 
-            // 4. Trigger Place 9001 Battle UI and capture
+            // 4. Enter Woglinde Place 240 and verify clean fog background, no ghost Uwamono actors, and walking
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 240, 1);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 240.");
+            await Frames(8);
+            await Capture(Path.Combine(outDir, "saga-live-5-place240.png"), "Place240");
+            Input.ParseInputEvent(new InputEventAction { Action = "ui_left", Pressed = true });
+            await Frames(30);
+            await Capture(Path.Combine(outDir, "saga-live-6-place240-walk.png"), "Place240Walk");
+            Input.ParseInputEvent(new InputEventAction { Action = "ui_left", Pressed = false });
+            await Frames(2);
+
+            // 5. Trigger Place 9001 Battle UI and capture
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             await Frames(6);

@@ -626,14 +626,14 @@ public sealed class FieldMapState
             float maxDensity = _fogMaxDensity.TryGetValue(camera, out var d) ? d : 1f;
             if (maxDensity <= 0.001f)
             {
-                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
                 return;
             }
             float effectiveFar = fog.Near + (fog.Far - fog.Near) / Math.Clamp(maxDensity, 0.05f, 1f);
-            _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, effectiveFar);
+            _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, effectiveFar, affectBackground: false);
         }
         else
-            _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+            _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
     }
 
     /// <summary>
@@ -2309,8 +2309,9 @@ public sealed class FieldMapState
         if (!peer.Class.Is("xeno/Uwamono")) return;
         int id = SceneScript.Field(peer, "id") is int number ? number : 0;
         // The retail's own objects name models the disc holds no model of: the trigger it keeps for itself, the doors
-        // and the crane. They are there all the same, and there is nothing of them to draw.
-        string? model = _catalog?.Model(id);
+        // and the crane. Small ids (< 0x5000) are script-local object/trigger ids, not model ids (which collide with
+        // char/pc/* in models.json); only object-range ids (>= 0x5000, obj/*) carry a drawn map-object model.
+        string? model = id >= 0x5000 ? _catalog?.Model(id) : null;
         var actor = new FieldActor { Model = model ?? "", ModelId = id, Serial = _cast.Count + 1, Breakable = true };
         _cast[peer] = actor;
         _loaded.Add((peer, actor));
