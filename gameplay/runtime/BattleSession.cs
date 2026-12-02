@@ -1619,8 +1619,8 @@ public sealed class BattleSession
     /// <summary>
     /// Draws the battle's message window: the window where MSGPOS put it, and its text through eMessage in the game's
     /// own font, at the font's widths from 3 across and 3 down of the window's corner, a line every 24. The window is
-    /// the WindowDX box, whose dark lines the HUD's coarser screen cannot hold; it is filled with their mean, as the
-    /// longplay's tutorial window shows it over the floor.
+    /// the WindowDX box, whose lines take turns on the 224-line screen, dark and light, as the longplay's tutorial
+    /// window shows them over the floor (34, 51, 82 and 46, 63, 94).
     /// </summary>
     private void MessageWindow()
     {
@@ -1628,7 +1628,12 @@ public sealed class BattleSession
         const float Across = 320f / 512f, Down = 224f / 448f;
         void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null) =>
             _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
-        Quad("", window.X, window.Y, window.Width, window.Height, new System.Numerics.Vector4(51 / 255f, 70 / 255f, 102 / 255f, 0.97f));
+        // The screen blends in linear light, where the floor through the window lifts its dark lines; they are laid
+        // darker by the floor's share.
+        Quad("", window.X, window.Y, window.Width, window.Height, new System.Numerics.Vector4(18 / 255f, 41 / 255f, 77 / 255f, 0.97f));
+        // A line of the screen is two of the frame's, so the light lines start on an even one.
+        for (float line = MathF.Ceiling(window.Y / 2f) * 2f + 2f; line + 2 <= window.Y + window.Height; line += 4)
+            Quad("", window.X, line, window.Width, 2, new System.Numerics.Vector4(46 / 255f, 63 / 255f, 94 / 255f, 0.97f));
         var font = _catalog.SystemFont;
         var lines = MessageLayout.Layout(window.Text.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
         var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);

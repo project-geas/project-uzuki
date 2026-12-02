@@ -169,9 +169,10 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-3c-victory-start.png"), "VictoryStart");
             await Frames(130);
             await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
-            // Shion's victory motion (36) puts her case away at its frame 35.
-            if (title.Field.BattleWeaponsDrawn(0) != false)
-                throw new InvalidOperationException("Shion's victory motion should have put her case away.");
+            // Shion's victory motion (36) puts her case away at its frame 35; a fallen Shion takes no pose.
+            var shion = title.Session.Battle.Party[0];
+            if (shion.Alive && title.Field.BattleWeaponsDrawn(0) != false)
+                throw new InvalidOperationException($"Shion's victory motion should have put her case away (HP {shion.Hp}, drawn {title.Field.BattleWeaponsDrawn(0)}).");
             for (int wait = 0; wait < 900 && title.Session.Battle.ResultPage == 0; wait++) await Frames(1);
             if (title.Session.Battle.ResultPage != 1) throw new InvalidOperationException("The won battle should show its result screen.");
             await Frames(120);
