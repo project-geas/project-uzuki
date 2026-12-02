@@ -61,6 +61,9 @@ public sealed class BattleCombatant
     /// <summary>Whether the unit holds a turn in the action stock it has not taken yet (flag 0x10).</summary>
     public bool Stocked { get; set; }
 
+    /// <summary>Whether the unit has struck critically this turn (its flag 0x2000), which raises its next chance.</summary>
+    public bool CriticalStreak { get; set; }
+
     /// <summary>What the techniques of the unit's turn add to its next wait, in agility steps (calcUP's 0x3e).</summary>
     public int Delay { get; set; }
 

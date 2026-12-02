@@ -208,6 +208,10 @@ public sealed class BattleSession
     }
     private int _showFrames;
 
+    /// <summary>Where the HI-CRITICAL banner stands across while it shows (menuCritObj moves it from 576 to 376, y 310).</summary>
+    private float? _bannerX;
+    private const float BannerFrom = 576f, BannerTo = 376f, BannerY = 310f;
+
     /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
     public bool Busy => _showFrames > 0 || _shows.Count > 0;
 
@@ -220,17 +224,20 @@ public sealed class BattleSession
     {
         bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
+        bool critical = Critical;
         // The user plays the technique's motion; the target is struck (unitCmdDmg's motion 4) part of the way through;
         // both stand again (unitMotStandSet) when the camera turns away.
         _shows.Enqueue((special ? 3 : 2, actor, technique, target, 40, () => Play(actor, motion)));
-        _shows.Enqueue((0, null, 0, null, 50, () => Play(target, 4)));
-        _shows.Enqueue((1, actor, technique, null, 30, () => { Play(actor, 1, loop: true); Play(target, 1, loop: true); }));
+        // A critical strike slides the HI-CRITICAL banner in as it lands (menuCritDispOn) until the camera turns away.
+        _shows.Enqueue((0, null, 0, null, 50, () => { Play(target, 4); if (critical) _bannerX = BannerFrom; }));
+        _shows.Enqueue((1, actor, technique, null, 30, () => { Play(actor, 1, loop: true); Play(target, 1, loop: true); _bannerX = null; }));
     }
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
     public void Step()
     {
         if (!_active) return;
+        if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
         if (_showFrames > 0) _showFrames--;
         else if (_shows.TryDequeue(out var show))
         {
@@ -297,6 +304,7 @@ public sealed class BattleSession
         _shows.Clear();
         _showFrames = 0;
         _motions.Clear();
+        _bannerX = null;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
@@ -706,8 +714,12 @@ public sealed class BattleSession
     /// never below zero, and rnd(damage / 10 + 2) is added to what gets through. A guarding target takes a fifth less.
     /// The states, criticals and the line's place that calcDmg goes on to weigh are not yet taken into account.
     /// </summary>
+    /// <summary>Whether the last strike was critical.</summary>
+    public bool Critical { get; private set; }
+
     private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
     {
+        Critical = false;
         if (_state?.Units is not { } units || attacker.Record is not { } from || target.Record is not { } to) return null;
         int power = units.Power(technique);
         if (power <= 0) return null;
@@ -716,6 +728,14 @@ public sealed class BattleSession
             : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
         if (damage < 0) return 0;
         damage += Random.Shared.Next(damage / 10 + 3);
+        // calcCrit: a plain technique strikes critically one time in ten, or eight in ten once the user has struck
+        // critically this turn (the HI-CRITICAL), for three halves of the damage; calcTurnEnd clears the streak.
+        if (!units.Special(technique) && Random.Shared.Next(100) + 1 <= (attacker.CriticalStreak ? 80 : 10))
+        {
+            damage = damage * 3 / 2;
+            attacker.CriticalStreak = true;
+            Critical = true;
+        }
         if (target.Guarding) damage -= damage * 20 / 100;
         return damage;
     }
@@ -764,6 +784,7 @@ public sealed class BattleSession
         fighter.Stocked = false;
         fighter.Wait = fighter.FullWait;
         fighter.Delay = 0;
+        fighter.CriticalStreak = false;
         if (fighter.Alive && fighter.Poisoned)
         {
             int tick = Math.Max(1, fighter.MaxHp / 20);
@@ -903,7 +924,7 @@ public sealed class BattleSession
     {
         foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
         for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
-        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow" }) yield return name;
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi" }) yield return name;
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
@@ -1068,6 +1089,11 @@ public sealed class BattleSession
             }
         }
         if (active != null) Commands(active, Put);
+        if (_bannerX is { } bannerX)
+        {
+            Put("battle_crit_plate", bannerX, BannerY, 132, 24);
+            Put("battle_crit_hi", bannerX + 18, BannerY + 4, 97, 16);
+        }
         MessageWindow();
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _statusQuads)

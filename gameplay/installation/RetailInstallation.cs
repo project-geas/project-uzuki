@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 25;
+    public const int Schema = 26;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -873,6 +873,12 @@ public sealed class RetailInstallation
         yield return ("battle_boost", Cut(stat, 48, 240, 60, 16));
         for (int index = 0; index < BattleHudFaces; index++) yield return ($"battle_face_{index}", Cut(face, Faces + index % 6 * 40, index / 6 * 80, 40, 80));
         yield return ("battle_glow", Cut(face, Faces + 200, 160, 56, 81));
+
+        // The critical banner (menuCritObjDraw, with menuStatIconEnvMake's palette at slot 1: block 0x3ae0, the sheet's
+        // byte 0x2e000): its plate, 132 by 24 at 124, 0, and the words HI-CRITICAL, 97 by 16 at 155, 25.
+        var icons = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2e000) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        yield return ("battle_crit_plate", Cut(icons, 124, 0, 132, 24));
+        yield return ("battle_crit_hi", Cut(icons, 155, 25, 97, 16));
 
         // The command list (menuKeyGuideDisp): keyGideDisp's button plates, 24 by 24 from its table at 0xa3f720 (the
         // square, triangle, cross and circle lit at row 192 and dim at 216); menuGuideFrameDisp's bar, one 56-by-11
