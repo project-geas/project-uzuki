@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 28;
+    public const int Schema = 29;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -890,6 +890,10 @@ public sealed class RetailInstallation
         var icons = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2e000) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
         yield return ("battle_crit_plate", Cut(icons, 124, 0, 132, 24));
         yield return ("battle_crit_hi", Cut(icons, 155, 25, 97, 16));
+        // Its other form names the points slot's multiplier: POINT, 65 by 16 at 177, 42, and ×2, ×4 or ×10, 24 by 16 each
+        // from 177, 59.
+        yield return ("battle_points", Cut(icons, 177, 42, 65, 16));
+        for (int times = 1; times <= 3; times++) yield return ($"battle_points_{times}", Cut(icons, 177 + 24 * (times - 1), 59, 24, 16));
 
         // The damage figures (dmgNumPut, dmgMsgPut, in menuStatEnvMake's colours): digits 15 by 22 from row 106, and the
         // labels from 0xa46a70: CRIT 43 by 14 at 132, 209 and MISS at 132, 237.

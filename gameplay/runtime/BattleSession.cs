@@ -30,7 +30,12 @@ public sealed class BattleSession
     private readonly List<BattleCombatant> _stock = new();
     private int _stockAt;
     private int _targetIndex;
-    private int _slotTick;
+    /// <summary>
+    /// The event slot (menuTimeGet): 1 raises the critical chance, 2 is the boost slot, 3 multiplies the points of a
+    /// kill. menuStatDispCreate leaves it at no slot; each action moves it on (menuTimeNext), 0 to 3 and round again,
+    /// and draws the points multiplier anew (menuTimeSet: ×2 when rnd(100) falls under 61, ×4 under 96, else ×10).
+    /// </summary>
+    private int _eventSlot = -1, _pointsTimes = 2;
     private bool _active;
     private string _header = "";
     private string _log = "";
@@ -216,6 +221,9 @@ public sealed class BattleSession
     private float? _bannerX;
     private const float BannerFrom = 576f, BannerTo = 376f, BannerY = 310f;
 
+    /// <summary>What the banner names: 0 HI-CRITICAL, 1 to 3 the points multiplier ×2, ×4 or ×10.</summary>
+    private int _bannerKind;
+
     /// <summary>The battle map's half-height (menuMapDisp's 0xa5a2f8): 64 open, 20 folded.</summary>
     private int _mapHeight = MapOpen;
     private const int MapOpen = 64, MapFolded = 20;
@@ -260,11 +268,18 @@ public sealed class BattleSession
             {
                 Play(target, 4);
                 if (!first) return;
-                if (critical) _bannerX = BannerFrom;
+                if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
                 if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
             }));
         }
-        _shows.Enqueue((1, actor, technique, null, 30, () => { Play(actor, 1, loop: true); Play(target, 1, loop: true); _bannerX = null; }));
+        // A kill in the points slot names its multiplier on the banner (battleExecDead).
+        int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
+        _shows.Enqueue((1, actor, technique, null, 30, () =>
+        {
+            Play(actor, 1, loop: true);
+            Play(target, 1, loop: true);
+            if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
+        }));
     }
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
@@ -345,6 +360,7 @@ public sealed class BattleSession
         _bannerX = null;
         _mapHeight = MapOpen;
         _figures.Clear();
+        _eventSlot = -1;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
@@ -503,7 +519,7 @@ public sealed class BattleSession
         ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
     };
     public int TargetIndex => _targetIndex;
-    public BattleEventSlotKind CurrentEventSlot => (BattleEventSlotKind)(_slotTick % 5);
+    public BattleEventSlotKind CurrentEventSlot => _eventSlot switch { 1 => BattleEventSlotKind.Critical, 2 => BattleEventSlotKind.Boost, 3 => BattleEventSlotKind.PointsX2, _ => BattleEventSlotKind.None };
     public IReadOnlyList<BattleCombatant> Party => _party;
     public IReadOnlyList<BattleCombatant> Enemies => _enemies;
     public BattleTrigger CurrentEncounter => _encounter;
@@ -709,7 +725,7 @@ public sealed class BattleSession
         if (_enemies.All(e => !e.Alive))
         {
             int goldReward = 50 + _encounter.Group * 15;
-            int ptsMult = slot == BattleEventSlotKind.PointsX2 ? 2 : 1;
+            int ptsMult = slot == BattleEventSlotKind.PointsX2 ? _pointsTimes : 1;
             int expReward = (40 + _encounter.Group * 20) * ptsMult;
             int tPts = 12 * ptsMult, ePts = 10 * ptsMult, sPts = 8 * ptsMult;
             _state?.AddGold(goldReward);
@@ -721,7 +737,9 @@ public sealed class BattleSession
             return;
         }
 
-        _slotTick++;
+        _eventSlot = _eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0;
+        int roll = Random.Shared.Next(101);
+        _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
         if (!extraTurn)
         {
             TurnEnd(actor);
@@ -768,9 +786,11 @@ public sealed class BattleSession
             : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
         if (damage < 0) return 0;
         damage += Random.Shared.Next(damage / 10 + 3);
-        // calcCrit: a plain technique strikes critically one time in ten, or eight in ten once the user has struck
-        // critically this turn (the HI-CRITICAL), for three halves of the damage; calcTurnEnd clears the streak.
-        if (!units.Special(technique) && Random.Shared.Next(100) + 1 <= (attacker.CriticalStreak ? 80 : 10))
+        // calcCrit: a plain technique strikes critically one time in ten, five in ten in the critical event slot, or
+        // eight in ten once the user has struck critically this turn (the HI-CRITICAL), for three halves of the damage;
+        // calcTurnEnd clears the streak.
+        int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
+        if (!units.Special(technique) && Random.Shared.Next(100) + 1 <= chance)
         {
             damage = damage * 3 / 2;
             attacker.CriticalStreak = true;
@@ -848,7 +868,8 @@ public sealed class BattleSession
             var fighter = _stock[_stockAt];
             if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, null));
+            // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => _bannerX = null));
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
@@ -964,7 +985,7 @@ public sealed class BattleSession
     {
         foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
         for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
-        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss" }) yield return name;
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3" }) yield return name;
         for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
@@ -1146,7 +1167,12 @@ public sealed class BattleSession
         if (_bannerX is { } bannerX)
         {
             Put("battle_crit_plate", bannerX, BannerY, 132, 24);
-            Put("battle_crit_hi", bannerX + 18, BannerY + 4, 97, 16);
+            if (_bannerKind == 0) Put("battle_crit_hi", bannerX + 18, BannerY + 4, 97, 16);
+            else
+            {
+                Put("battle_points", bannerX + 18, BannerY + 4, 65, 16);
+                Put($"battle_points_{_bannerKind}", bannerX + 83, BannerY + 4, 24, 16);
+            }
         }
         // The damage figures (objDmgNumDraw): the digits centred 15 apart on the struck unit's bone 15, bouncing; a
         // critical one's label 18 to the left and 14 above, sliding in over its last 8 ticks.
