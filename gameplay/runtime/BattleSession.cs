@@ -135,6 +135,9 @@ public sealed class BattleSession
     public FieldWindow? Message { get; private set; }
     private int _messageX = 20, _messageY = 120, _messageFrames;
 
+    /// <summary>The frames the message has been showing: eMessage types it a letter (or space) every two frames.</summary>
+    private int _messageTyped;
+
     /// <summary>
     /// Starts a camera event of the battle map's program (camEventExec): its code for that event, in set 0, with the
     /// registers camEventExec fills first: r16 the acting unit's number, r18 the technique (or the event's own value),
@@ -239,6 +242,7 @@ public sealed class BattleSession
         _setProgram?.Script.Advance();
         foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
+        if (Message != null) _messageTyped++;
         if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
         if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Vector3.Lerp(_eyeFrom, _eyeTo, ++_eyeElapsed / (float)_eyeFrames);
         if (_camera != null) View = (_eye, _target);
@@ -445,6 +449,7 @@ public sealed class BattleSession
             if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
             window.Print(lines);
             Message = window;
+            _messageTyped = 0;
             _messageFrames = frames;
         },
         ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
@@ -1088,16 +1093,27 @@ public sealed class BattleSession
         var font = _catalog.SystemFont;
         var lines = MessageLayout.Layout(window.Text.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
         var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);
+        // The text is laid out whole, so its lines break where the retail's do, and typed out from the start.
+        int typed = _messageTyped / 2;
         foreach (bool face in new[] { false, true })
-            for (int row = 0; row < lines.Count; row++)
+            for (int row = 0, letter = 0; row < lines.Count; row++, letter++)
+            {
+                int glyph = 0, shown = 0;
+                foreach (char character in lines[row].Text)
+                {
+                    if (letter++ >= typed) break;
+                    if (character != ' ') shown++;
+                }
                 foreach (var placed in lines[row].Glyphs)
                 {
+                    if (glyph++ >= shown) break;
                     var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
                     var uv = new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
                     float x = window.X + 3 + placed.X, y = window.Y + 3 + row * font.CellHeight;
                     if (face) Quad(FontPicture, x, y, sw, sh, System.Numerics.Vector4.One, uv);
                     else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, x + dx, y + dy, sw, sh, edge, uv);
                 }
+            }
     }
 
     /// <summary>The game's text font, as the installer saves it.</summary>
