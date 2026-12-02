@@ -361,6 +361,8 @@ public sealed class GameSession : IDisposable
                 {
                     // A battle message that waits for the button takes it first.
                     if (action is GameAction.Cross or GameAction.Circle && Battle.Confirm()) return true;
+                    // While the battle shows an action it takes no command.
+                    if (Battle.Busy) return action is GameAction.Square or GameAction.Triangle or GameAction.Circle or GameAction.Cross;
                     // The command list's rows: the square for the first technique, the triangle for the second.
                     if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
                     if (action == GameAction.Triangle) { Battle.ExecuteAction(BattleActionKind.Tech); return true; }

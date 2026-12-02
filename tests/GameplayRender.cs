@@ -133,7 +133,11 @@ public partial class GameplayRender : Node
             // member of the party, so the party is hurt before the turn comes back.
             int before = title.Session.Battle.Party.Sum(member => member.Hp);
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
-            await Frames(4);
+            // The attack is shown through its technique's camera (the battle map's camera event 2).
+            await Frames(60);
+            if (!title.Session.Battle.Busy) throw new InvalidOperationException("The battle should still be showing Shion's attack.");
+            await Capture(Path.Combine(outDir, "saga-live-3a-attack.png"), "Attack");
+            for (int wait = 0; wait < 600 && title.Session.Battle.Busy; wait++) await Frames(1);
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             await Frames(30);
             int after = title.Session.Battle.Party.Sum(member => member.Hp);

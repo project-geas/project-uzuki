@@ -135,16 +135,81 @@ public sealed class BattleSession
     public FieldWindow? Message { get; private set; }
     private int _messageX = 20, _messageY = 120, _messageFrames;
 
-    /// <summary>Starts a camera event of the battle map's program (camEventExec): its code for that event, in set 0.</summary>
-    public void CameraEvent(int number)
+    /// <summary>
+    /// Starts a camera event of the battle map's program (camEventExec): its code for that event, in set 0, with the
+    /// registers camEventExec fills first: r16 the acting unit's number, r18 the technique (or the event's own value),
+    /// r19 the other unit's number, r25 and r26 how many of the party and of the enemies live, r27 the camera flag.
+    /// </summary>
+    public void CameraEvent(int number, BattleCombatant? source = null, int technique = 0, BattleCombatant? other = null)
     {
-        _camera?.Script.InvokeHandler($"set0.event{number}", null);
+        if (_camera == null) return;
+        _camera.Set(0x8010, source != null ? UnitNumber(source) : 0);
+        _camera.Set(0x8012, technique);
+        _camera.Set(0x8013, other != null ? UnitNumber(other) : 0);
+        _camera.Set(0x8019, _party.Count(p => p.Alive));
+        _camera.Set(0x801a, _enemies.Count(e => e.Alive));
+        _camera.Set(0x801b, 0);
+        _camera.Script.InvokeHandler($"set0.event{number}", null);
+    }
+
+    /// <summary>A unit's number in the battle's unit table (unitNoGet): the party's from 0, the enemies' from 3.</summary>
+    private int UnitNumber(BattleCombatant unit) => _party.IndexOf(unit) is >= 0 and var member ? member : 3 + _enemies.IndexOf(unit);
+
+    private BattleCombatant? UnitOf(int number) =>
+        number < 3 ? (number >= 0 && number < _party.Count ? _party[number] : null) : number - 3 < _enemies.Count ? _enemies[number - 3] : null;
+
+    /// <summary>
+    /// Where the camera finds a unit (MCamGetActorCoord): at its place in battle space, the party's rows mirrored, and
+    /// a joint of it (its second operand, when not zero) at about a body's middle; and the angle it turns offsets by,
+    /// the way the unit faces turned half round (the party faces the enemies along x, the enemies the party).
+    /// </summary>
+    private (Vector3 At, float Angle) UnitBase(int number, int joint)
+    {
+        if (UnitOf(number) is not { } unit || _places == null || Math.Abs(unit.Place) >= _places.Length) return (Vector3.Zero, 0f);
+        var (x, z) = _places[Math.Abs(unit.Place)];
+        bool party = _party.Contains(unit);
+        return (new Vector3(party ? -x : x, joint != 0 ? 0.9f : 0f, z), (party ? MathF.PI / 2 : -MathF.PI / 2) + MathF.PI);
+    }
+
+    /// <summary>An offset turned by <paramref name="angle"/> about the upright (MMathCalcOffsetXYZ).</summary>
+    private static Vector3 Turned(Vector3 offset, float angle) =>
+        new(offset.X * MathF.Cos(angle) + offset.Z * MathF.Sin(angle), offset.Y, -offset.X * MathF.Sin(angle) + offset.Z * MathF.Cos(angle));
+
+    /// <summary>The points the camera's eye and target are measured from, with the angle their offsets turn by.</summary>
+    private (Vector3 At, float Angle) _eyeBase, _targetBase;
+
+    /// <summary>
+    /// The camera events an action plays, one after another over the frames (scenarioCam, camEventTurnStartSet): the
+    /// battle's own state has already changed; these only show it.
+    /// </summary>
+    private readonly Queue<(int Event, BattleCombatant? Source, int Technique, BattleCombatant? Other, int Frames)> _shows = new();
+    private int _showFrames;
+
+    /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
+    public bool Busy => _showFrames > 0 || _shows.Count > 0;
+
+    /// <summary>
+    /// Shows <paramref name="actor"/> using <paramref name="technique"/> on <paramref name="target"/>: the technique's
+    /// camera (event 2, or 3 for a special technique), then the one after it (event 1). How long each holds is not yet
+    /// the retail's, which follows the action's motions.
+    /// </summary>
+    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target)
+    {
+        bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, 90));
+        _shows.Enqueue((1, actor, technique, null, 30));
     }
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
     public void Step()
     {
         if (!_active) return;
+        if (_showFrames > 0) _showFrames--;
+        else if (_shows.TryDequeue(out var show))
+        {
+            CameraEvent(show.Event, show.Source, show.Technique, show.Other);
+            _showFrames = show.Frames;
+        }
         _camera?.Script.Advance();
         _setProgram?.Script.Advance();
         foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
@@ -200,12 +265,18 @@ public sealed class BattleSession
         Message = null;
         _cameraMode = 0;
         _targetFrames = _eyeFrames = 0;
+        _shows.Clear();
+        _showFrames = 0;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
             const float Unit = 0.01f;
             ThinkContext? context = null;
             Vector3 Point(NativeCall call) => new Vector3(context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2])) * Unit;
+            void SetBase((Vector3 At, float Angle) b)
+            {
+                if (_cameraMode is 1 or -2) _targetBase = b; else _eyeBase = b;
+            }
             void Put(Vector3 point)
             {
                 switch (_cameraMode)
@@ -222,7 +293,34 @@ public sealed class BattleSession
                 ["think/CAM_CAM_MODE()V"] = (_, _) => _cameraMode = 0,
                 ["think/CAM_REF_MOVE_MODE()V"] = (_, _) => _cameraMode = -2,
                 ["think/CAM_CAM_MOVE_MODE()V"] = (_, _) => _cameraMode = -1,
-                ["think/CAM_SET_POS(III)V"] = (_, call) => Put(Point(call)),
+                ["think/CAM_SET_POS(III)V"] = (_, call) => { var at = Point(call); SetBase((at, 0f)); Put(at); },
+                // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
+                // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
+                // from the first, turned along the line between them; CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
+                // then puts it a length (hundredths) from that base, raised by one angle and turned by the other
+                // (degrees) from the base's own.
+                ["think/CAM_SET_ACT(IIIII)V"] = (_, call) =>
+                {
+                    var b = UnitBase(context!.Value(call.Ints[0]), context.Value(call.Ints[1]));
+                    SetBase(b);
+                    Put(b.At + Turned(new Vector3(context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[4])) * Unit, b.Angle));
+                },
+                ["think/CAM_SET_ACT2(IIIIIIII)V"] = (_, call) =>
+                {
+                    var first = UnitBase(context!.Value(call.Ints[0]), context.Value(call.Ints[1]));
+                    var second = UnitBase(context.Value(call.Ints[2]), context.Value(call.Ints[3]));
+                    var along = first.At - second.At;
+                    var b = (Vector3.Lerp(first.At, second.At, context.Value(call.Ints[7]) * Unit), MathF.Atan2(along.X, along.Z));
+                    SetBase(b);
+                    Put(b.Item1 + Turned(new Vector3(context.Value(call.Ints[4]), context.Value(call.Ints[5]), context.Value(call.Ints[6])) * Unit, b.Item2));
+                },
+                ["think/CAM_OFFS_ANG(III)V"] = (_, call) =>
+                {
+                    var b = _cameraMode is 1 or -2 ? _targetBase : _eyeBase;
+                    float length = context!.Value(call.Ints[0]) * Unit, rise = context.Value(call.Ints[1]) * MathF.PI / 180f;
+                    float turn = b.Angle + context.Value(call.Ints[2]) * MathF.PI / 180f;
+                    Put(b.At + length * new Vector3(MathF.Sin(turn) * MathF.Cos(rise), MathF.Sin(rise), MathF.Cos(turn) * MathF.Cos(rise)));
+                },
                 // CAM_LOCK holds the camera where it is now, in the point the mode names.
                 ["think/CAM_LOCK()V"] = (_, _) => Put(_cameraMode is 1 or -2 ? _target : _eye),
                 ["think/CAM_MOVE_STOP()V"] = (_, _) => { _targetFrames = 0; _eyeFrames = 0; },
@@ -454,8 +552,10 @@ public sealed class BattleSession
             case BattleActionKind.Attack:
             {
                 // The command list's first row is the member's first technique slot.
-                int damage = RetailDamage(actor, target, Technique(actor, 0))
+                int technique = Technique(actor, 0);
+                int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                ShowAction(actor, technique, target);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.Ap = Math.Min(6, actor.Ap + (slot == BattleEventSlotKind.Skill ? 4 : 2));
                 if (slot == BattleEventSlotKind.Boost) actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
@@ -468,8 +568,10 @@ public sealed class BattleSession
                 actor.Ap -= 4;
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
-                int damage = RetailDamage(actor, target, Technique(actor, 1))
+                int technique = Technique(actor, 1);
+                int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
+                ShowAction(actor, technique, target);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -653,6 +755,8 @@ public sealed class BattleSession
             if (_stock.Count == 0) return;
             var fighter = _stock[_stockAt];
             if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
+            // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30));
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
@@ -675,7 +779,9 @@ public sealed class BattleSession
             if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         }
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
-        int damage = RetailDamage(enemy, target, Technique(enemy, _decision?.Slot ?? 0)) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
+        int technique = Technique(enemy, _decision?.Slot ?? 0);
+        int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
+        ShowAction(enemy, technique, target);
         target.Hp = Math.Max(0, target.Hp - damage);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
