@@ -225,11 +225,22 @@ public sealed class BattleSession
         bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         bool critical = Critical;
-        // The user plays the technique's motion; the target is struck (unitCmdDmg's motion 4) part of the way through;
-        // both stand again (unitMotStandSet) when the camera turns away.
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, 40, () => Play(actor, motion)));
-        // A critical strike slides the HI-CRITICAL banner in as it lands (menuCritDispOn) until the camera turns away.
-        _shows.Enqueue((0, null, 0, null, 50, () => { Play(target, 4); if (critical) _bannerX = BannerFrom; }));
+        // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)
+        // at each of the motion's strike frames, or when it ends if it names none (scenarioBatExecPhase40), and the
+        // action ends with the user's motion (scenarioSrcEndChk). The battle steps 60 times a second, the motions 30.
+        string[]? models = _catalog?.BattleModels();
+        var timing = models != null && actor.CharacterId > 0 && actor.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[actor.CharacterId], motion) : null;
+        int length = timing is { } known ? Math.Max(2, known.Frames * 2) : 90;
+        int[] hits = timing is { Hits.Length: > 0 } struck ? struck.Hits.Select(frame => Math.Clamp(frame * 2, 1, length)).Order().ToArray() : new[] { timing != null ? length : 40 };
+        int at = hits[0];
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () => Play(actor, motion)));
+        for (int hit = 0; hit < hits.Length; hit++)
+        {
+            int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
+            bool first = hit == 0;
+            // A critical strike slides the HI-CRITICAL banner in as it lands (menuCritDispOn) until the camera turns away.
+            _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit]), () => { Play(target, 4); if (first && critical) _bannerX = BannerFrom; }));
+        }
         _shows.Enqueue((1, actor, technique, null, 30, () => { Play(actor, 1, loop: true); Play(target, 1, loop: true); _bannerX = null; }));
     }
 

@@ -242,9 +242,9 @@ public sealed class GameSession : IDisposable
             _field.SetBattleCamera(true);
             Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
             if (_catalog.BattleModels() is { } battleModels)
+                // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
                 _field.StandBattle(Battle.Party.Concat(Battle.Enemies)
-                    .Where(fighter => fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length)
-                    .Select(fighter => (battleModels[fighter.CharacterId], fighter.Place)));
+                    .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place)));
             return;
         }
         if (Stage == GameStage.Field && !Battle.Active && !FieldMenu.ShopOpen && _field.PendingShop >= 0)

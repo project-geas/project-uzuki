@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 26;
+    public const int Schema = 27;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -412,13 +412,24 @@ public sealed class RetailInstallation
 
                 // The battle's motions (yamamoto/mot/NAME.bin): a file of parts, its count, its length and each part's
                 // offset; the motion pack is the part that opens with 'FPK', which holds the motions the battle plays
-                // on the unit whose model is NAME.
+                // on the unit whose model is NAME. Its last part, when it is not the pack, is the motions' timing table
+                // (dataMtdRead), kept beside the pack.
                 Directory.CreateDirectory(Path.Combine(stage, "battle", "motion"));
                 foreach (string member in data.Paths.Where(p => p.StartsWith("yamamoto/mot/", StringComparison.Ordinal) && p.EndsWith(".bin", StringComparison.Ordinal)).ToList())
                 {
                     byte[] parts = data.Read(member);
                     if (parts.Length < 8) continue;
                     int count = BitConverter.ToInt32(parts, 0);
+                    if (count >= 2 && 8 + 4 * count <= parts.Length)
+                    {
+                        int last = BitConverter.ToInt32(parts, 4 + 4 * count), end = BitConverter.ToInt32(parts, 4);
+                        if (last >= 0 && end <= parts.Length && end - last >= 2 && parts[last] != 'F')
+                        {
+                            string name = Path.GetFileNameWithoutExtension(member);
+                            File.WriteAllBytes(Path.Combine(stage, "battle", "motion", name + ".mtd"), parts[last..end]);
+                            files[$"battle/motion/{name}.timing"] = $"battle/motion/{name}.mtd";
+                        }
+                    }
                     for (int part = 0; part < count && 12 + 4 * part <= parts.Length; part++)
                     {
                         int start = BitConverter.ToInt32(parts, 8 + 4 * part);

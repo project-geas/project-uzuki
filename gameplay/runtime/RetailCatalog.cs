@@ -281,6 +281,45 @@ public sealed class RetailCatalog : IDisposable
         string? path = InstalledPath($"battle/motion/{name}") ?? (name.Length > 4 ? InstalledPath($"battle/motion/{name[..4]}") : null);
         return path != null ? File.ReadAllBytes(path) : null;
     }
+
+    private readonly Dictionary<string, (RetailMotion.Pack? Pack, byte[]? Timing)> _battleMotions = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How long battle motion number <paramref name="motion"/> (from 1) of the unit whose model is <paramref name="model"/>
+    /// runs, and the frames in it at which it strikes, all at 30 frames a second; null when the installation holds no
+    /// such motion.
+    /// </summary>
+    /// <remarks>
+    /// The timing table (dataMtdRead) opens with the offset of its index: pairs of a motion number and the offset of its
+    /// cues, ended by a zero. A motion's cues are a kind, a count and that many frames, ended by a zero kind; kind 1 is a
+    /// strike (calcHitMotChk).
+    /// </remarks>
+    public (int Frames, int[] Hits)? BattleMotionTiming(string model, int motion)
+    {
+        string name = model[(model.LastIndexOf('/') + 1)..];
+        if (!_battleMotions.TryGetValue(name, out var held))
+        {
+            string? timing = InstalledPath($"battle/motion/{name}.timing") ?? (name.Length > 4 ? InstalledPath($"battle/motion/{name[..4]}.timing") : null);
+            held = (BattleMotionPack(model) is { } bytes ? new RetailMotion.Pack(bytes) : null, timing != null ? File.ReadAllBytes(timing) : null);
+            _battleMotions[name] = held;
+        }
+        if (held.Pack is not { } pack || motion < 1 || motion > pack.Count || pack.Motions[motion - 1] is not { } curve) return null;
+        var hits = new List<int>();
+        if (held.Timing is { Length: >= 2 } table)
+        {
+            short Half(int at) => at >= 0 && at + 2 <= table.Length ? BitConverter.ToInt16(table, at) : (short)0;
+            for (int index = Half(0) & ~1; Half(index) != 0; index += 4)
+            {
+                if (Half(index) != motion) continue;
+                for (int cue = Half(index + 2) & ~1; Half(cue) != 0; cue += 4 + 2 * Math.Max(0, (int)Half(cue + 2)))
+                    if (Half(cue) == 1)
+                        for (int frame = 0; frame < Half(cue + 2); frame++) hits.Add(Half(cue + 4 + 2 * frame));
+                break;
+            }
+        }
+        return (curve.Frames, hits.ToArray());
+    }
+
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public byte[]? StageCamera(string stage, string name) => InstalledPath($"camera/{stage}/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public string StageScript(string name) => File.ReadAllText(Asset($"script/{name}"));
