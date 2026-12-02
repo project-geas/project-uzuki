@@ -43,6 +43,18 @@ public sealed class BattleCombatant
     /// </summary>
     public int Kind { get; set; }
 
+    /// <summary>The unit's agility (its record's byte 0x0e): the quicker, the shorter its wait between turns.</summary>
+    public int Agility { get; set; } = 5;
+
+    /// <summary>The wait count left before the unit joins the battle's action stock (calcUP's 0x40).</summary>
+    public int Wait { get; set; }
+
+    /// <summary>Whether the unit holds a turn in the action stock it has not taken yet (flag 0x10).</summary>
+    public bool Stocked { get; set; }
+
+    /// <summary>The wait the unit starts with and takes again after each turn (calcWct, without the turn's own delays).</summary>
+    public int FullWait => 180 - 9 * Agility;
+
     public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
     {
         CharacterId = characterId;

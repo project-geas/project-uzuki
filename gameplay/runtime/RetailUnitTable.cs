@@ -23,7 +23,8 @@ public sealed class RetailUnitTable
     /// <summary>The statistics a unit starts with.</summary>
     /// <param name="Flags">The record's halfword at 0x1c: 0x4000 marks a biological unit, 0x2000 a Gnosis (calcUP's 0x1c,
     /// which faceUVGet and menuTgtLineDisp read for an enemy's portrait and sign).</param>
-    public readonly record struct Unit(int Hp, int Ep, int Strength, int Vitality, int EtherAttack, int EtherDefense, int Flags = 0);
+    /// <param name="Agility">The record's byte at 0x0e, which calcWct turns into the unit's wait: 180 − 9 × agility.</param>
+    public readonly record struct Unit(int Hp, int Ep, int Strength, int Vitality, int EtherAttack, int EtherDefense, int Flags = 0, int Agility = 0);
 
     private readonly byte[] _data;
     private readonly int _start, _count, _techniques, _techniqueEnd, _slots, _slotEnd;
@@ -66,7 +67,7 @@ public sealed class RetailUnitTable
         int at = _start + (number - 1) * RecordSize;
         int Half(int field) => BitConverter.ToUInt16(_data, at + field * 2);
         if (Half(0) == 0) return null;
-        return new Unit(Half(0), Half(1), Half(2), Half(3), Half(4), Half(5), Half(14));
+        return new Unit(Half(0), Half(1), Half(2), Half(3), Half(4), Half(5), Half(14), _data[at + 0x0e]);
     }
 
     /// <summary>The techniques unit <paramref name="number"/> holds in its six slots (zero where a slot is empty).</summary>

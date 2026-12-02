@@ -26,7 +26,9 @@ public sealed class BattleSession
     private BattleTrigger _encounter;
     private GameState? _state;
     private int _placeId;
-    private int _turnIndex;
+    /// <summary>The battle's action stock (actStockMake): the turns to take, in order, and how many are taken.</summary>
+    private readonly List<BattleCombatant> _stock = new();
+    private int _stockAt;
     private int _targetIndex;
     private int _slotTick;
     private bool _active;
@@ -271,7 +273,6 @@ public sealed class BattleSession
         _placeId = placeId;
         _party.Clear();
         _enemies.Clear();
-        _turnIndex = 0;
 
         var added = new HashSet<int>();
         foreach (var member in state.PartyMembers)
@@ -279,6 +280,7 @@ public sealed class BattleSession
             {
                 var fighter = BattleRules.MakePartyMember(state, member.Character);
                 fighter.Place = -member.Position;
+                if (state.Units?.Numbered(member.Character) is { } record) fighter.Agility = record.Agility;
                 _party.Add(fighter);
             }
         if (_party.Count == 0)
@@ -300,7 +302,7 @@ public sealed class BattleSession
                 if (units.Numbered(member.Unit) is not { } unit) continue;
                 string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
                 _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
-                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0 });
+                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility });
             }
             if (_enemies.Count > 0) enemyName = _enemies[0].Name;
         }
@@ -321,6 +323,11 @@ public sealed class BattleSession
         }
         _targetIndex = 0;
         _active = true;
+        // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
+        _stock.Clear();
+        _stockAt = 0;
+        foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; }
+        NextTurn(advance: false);
         // The battle map is the location's (the tutorial fights at 36, on map036); its camera program opens the battle
         // with camera event 4, which ends behind the enemies looking back at the party.
         LoadPrograms(state.Location, encounter.Group);
@@ -459,15 +466,9 @@ public sealed class BattleSession
         _slotTick++;
         if (!extraTurn)
         {
-            _turnIndex++;
-            while (_turnIndex < _party.Count && !_party[_turnIndex].Alive) _turnIndex++;
-            if (_turnIndex >= _party.Count)
-            {
-                RunEnemyTurns();
-                if (_party.All(p => !p.Alive)) { End(BattleOutcome.Defeat); return; }
-                _turnIndex = 0;
-                while (_turnIndex < _party.Count && !_party[_turnIndex].Alive) _turnIndex++;
-            }
+            TurnEnd(actor);
+            NextTurn(advance: true);
+            if (!_active) return;
         }
         Refresh();
     }
@@ -488,44 +489,82 @@ public sealed class BattleSession
         }
     }
 
-    private void RunEnemyTurns()
+    /// <summary>The battle's units in the order of its unit table: the party's, then the enemies'.</summary>
+    private IEnumerable<BattleCombatant> Fighters() => _party.Concat(_enemies);
+
+    /// <summary>
+    /// Makes the action stock (actStockMaxGet, actStockMake): it holds half the units still fighting, rounded up and at
+    /// most four. Pass after pass over the unit table, each unit not yet in it counts its wait down (calcWctDec: one,
+    /// or two three times in ten) and joins it when the wait is spent.
+    /// </summary>
+    private void MakeStock()
     {
-        foreach (var enemy in _enemies)
-        {
-            if (!enemy.Alive) continue;
-            var target = _party.FirstOrDefault(p => p.Alive);
-            if (target == null) break;
-            int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
-            int damage = target.Guarding ? Math.Max(1, raw / 2) : raw;
-            target.Hp = Math.Max(0, target.Hp - damage);
-            _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
-        }
-        foreach (var member in _party)
-        {
-            if (member.Alive && member.Poisoned)
+        _stock.Clear();
+        _stockAt = 0;
+        var fighting = Fighters().Where(f => f.Alive).ToList();
+        int size = Math.Min(4, (fighting.Count + 1) / 2);
+        while (_stock.Count < size && fighting.Any(f => !f.Stocked))
+            foreach (var fighter in fighting)
             {
-                int tick = Math.Max(1, member.MaxHp / 20);
-                member.Hp = Math.Max(0, member.Hp - tick);
-                _log += $"\n{member.Name} suffers {tick} poison damage.";
+                if (fighter.Stocked) continue;
+                fighter.Wait = Math.Max(0, fighter.Wait - (Random.Shared.Next(100) < 30 ? 2 : 1));
+                if (fighter.Wait > 0) continue;
+                fighter.Stocked = true;
+                _stock.Add(fighter);
+                if (_stock.Count == size) break;
             }
+    }
+
+    /// <summary>A unit's turn ends (calcTurnEnd): it leaves the stock and waits its full wait again.</summary>
+    private void TurnEnd(BattleCombatant fighter)
+    {
+        fighter.Stocked = false;
+        fighter.Wait = fighter.FullWait;
+        if (fighter.Alive && fighter.Poisoned)
+        {
+            int tick = Math.Max(1, fighter.MaxHp / 20);
+            fighter.Hp = Math.Max(0, fighter.Hp - tick);
+            _log += $"\n{fighter.Name} suffers {tick} poison damage.";
         }
     }
 
-    /// <summary>The turns to come, from the acting member on: the party's in order, then the enemies', round after round.</summary>
-    private IEnumerable<BattleCombatant> UpcomingTurns()
+    /// <summary>
+    /// Goes on to the stock's next turn (actStockPick), making a new stock when this one is spent and skipping the units
+    /// that have fallen. The enemies take their turns as they come, until it is a party member's.
+    /// </summary>
+    private void NextTurn(bool advance)
     {
-        if (!_party.Any(p => p.Alive)) yield break;
-        for (int index = Math.Max(0, _turnIndex); index < _party.Count; index++) if (_party[index].Alive) yield return _party[index];
-        while (true)
+        if (advance) _stockAt++;
+        for (int guard = 0; guard < 64; guard++)
         {
-            foreach (var enemy in _enemies) if (enemy.Alive) yield return enemy;
-            foreach (var member in _party) if (member.Alive) yield return member;
+            if (_party.All(p => !p.Alive)) { End(BattleOutcome.Defeat); return; }
+            if (_stockAt >= _stock.Count) MakeStock();
+            if (_stock.Count == 0) return;
+            var fighter = _stock[_stockAt];
+            if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
+            if (_party.Contains(fighter)) return;
+            EnemyTurn(fighter);
+            TurnEnd(fighter);
+            _stockAt++;
         }
     }
+
+    private void EnemyTurn(BattleCombatant enemy)
+    {
+        var target = _party.FirstOrDefault(p => p.Alive);
+        if (target == null) return;
+        int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
+        int damage = target.Guarding ? Math.Max(1, raw / 2) : raw;
+        target.Hp = Math.Max(0, target.Hp - damage);
+        _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
+    }
+
+    /// <summary>The turns left in the action stock, from the one being taken.</summary>
+    private IEnumerable<BattleCombatant> UpcomingTurns() => _stock.Skip(_stockAt).Where(f => f.Alive);
 
     private BattleCombatant? ActivePartyMember() =>
-        _turnIndex >= 0 && _turnIndex < _party.Count && _party[_turnIndex].Alive
-            ? _party[_turnIndex]
+        _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]) && _stock[_stockAt].Alive
+            ? _stock[_stockAt]
             : _party.FirstOrDefault(p => p.Alive);
 
     private bool HasUsableItem() =>
@@ -717,10 +756,8 @@ public sealed class BattleSession
         // The attack order (menuStockObjDraw): the coming turns' faces in four slots over the map's middle, 16, 41, 66 and
         // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
         // 64 frames); the target's face stands 4 higher.
-        // The stock holds half the units still fighting, rounded up, and never more than four (actStockMaxGet).
-        int fighting = _party.Count(p => p.Alive) + _enemies.Count(e => e.Alive);
         int slot = 0;
-        foreach (var fighter in UpcomingTurns().Take(Math.Min(4, (fighting + 1) / 2)))
+        foreach (var fighter in UpcomingTurns().Take(4))
         {
             int faceX = 376 + 16 + 25 * slot, faceY = 300 + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
             string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
