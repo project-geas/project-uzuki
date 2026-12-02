@@ -309,10 +309,15 @@ public sealed class BattleSession
         ["think/MSG(Ljava/lang/String;I)V"] = (_, call) =>
         {
             int frames = context().Value(call.Ints[0]);
-            // The window battleMsgPut opens (0x138 wide in its own measure) spans 590 across and 110 down on the
-            // screen, as the longplay's tutorial battle shows it.
-            var window = new FieldWindow { X = _messageX, Y = _messageY, Width = 590, Height = 110 };
+            // The executable's battle windows stand in the battle's frame of 512 by 448: a message that waits for the
+            // button opens eBattleWinOpen4's, 468 by 112; one that closes by itself eBattleWinOpen2's, 312 across and
+            // 24 a line and 6 down.
             var lines = new List<string>(MessageLines(call.References[0] as string ?? ""));
+            var window = new FieldWindow
+            {
+                X = _messageX, Y = _messageY,
+                Width = frames == 0 ? 468 : 312, Height = frames == 0 ? 112 : 24 * Math.Max(1, lines.Count) + 6,
+            };
             if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
             window.Print(lines);
             Message = window;
@@ -767,6 +772,7 @@ public sealed class BattleSession
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
+        yield return FontPicture;
     }
 
     /// <summary>
@@ -925,6 +931,7 @@ public sealed class BattleSession
             }
         }
         if (active != null) Commands(active, Put);
+        MessageWindow();
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _statusQuads)
             if (quad.TextureName.Length > 0 && !_statusGiven.Contains(quad.TextureName) && _statusImages.TryGetValue(quad.TextureName, out var image))
@@ -932,6 +939,37 @@ public sealed class BattleSession
         field.ShowScreenQuads("battle_status", _statusQuads, fresh, System.Numerics.Vector2.Zero);
         if (fresh != null) _statusGiven.UnionWith(fresh.Keys);
     }
+
+    /// <summary>
+    /// Draws the battle's message window: the window where MSGPOS put it, and its text through eMessage in the game's
+    /// own font, at the font's widths from 3 across and 3 down of the window's corner, a line every 24. The window is
+    /// the WindowDX box, whose dark lines the HUD's coarser screen cannot hold; it is filled with their mean, as the
+    /// longplay's tutorial window shows it over the floor.
+    /// </summary>
+    private void MessageWindow()
+    {
+        if (Message is not { Open: true } window || _catalog == null || !_statusImages.TryGetValue(FontPicture, out var atlas)) return;
+        const float Across = 320f / 512f, Down = 224f / 448f;
+        void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null) =>
+            _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
+        Quad("", window.X, window.Y, window.Width, window.Height, new System.Numerics.Vector4(51 / 255f, 70 / 255f, 102 / 255f, 0.97f));
+        var font = _catalog.SystemFont;
+        var lines = MessageLayout.Layout(window.Text.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
+        var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);
+        foreach (bool face in new[] { false, true })
+            for (int row = 0; row < lines.Count; row++)
+                foreach (var placed in lines[row].Glyphs)
+                {
+                    var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
+                    var uv = new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
+                    float x = window.X + 3 + placed.X, y = window.Y + 3 + row * font.CellHeight;
+                    if (face) Quad(FontPicture, x, y, sw, sh, System.Numerics.Vector4.One, uv);
+                    else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, x + dx, y + dy, sw, sh, edge, uv);
+                }
+    }
+
+    /// <summary>The game's text font, as the installer saves it.</summary>
+    private const string FontPicture = "system_font";
 
     /// <summary>The colours menuGuideFrameDisp tints its bar with (0xa468f0): a technique, a special technique, a menu.</summary>
     private static readonly System.Numerics.Vector4[] BarTints =

@@ -233,7 +233,6 @@ public sealed class GameSession : IDisposable
         {
             Battle.Step();
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target);
-            _field.ShowBattleMessage(Battle.Message);
         }
         if (Stage == GameStage.Field && !Battle.Active && _field.PendingBattle is { } encounter)
         {
@@ -688,7 +687,6 @@ public sealed class GameSession : IDisposable
     private void OnBattleFinished(BattleOutcome outcome, BattleTrigger encounter, int placeId)
     {
         _field.LeaveBattle();
-        _field.ShowBattleMessage(null);
         _field.SetBattleCamera(false);
         SetFieldOverlay(false);
         if (outcome == BattleOutcome.Defeat)

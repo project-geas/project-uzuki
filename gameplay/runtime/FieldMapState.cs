@@ -834,9 +834,6 @@ public sealed class FieldMapState
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
 
-    /// <summary>Shows the battle's message in the field's window, which the battle is drawn over; null takes it away.</summary>
-    public void ShowBattleMessage(FieldWindow? message) => Window = message;
-
     /// <summary>The battle's own actors, which leave when it ends, and where the player stood before it.</summary>
     private readonly List<string> _battleActors = new();
     private System.Numerics.Matrix4x4? _playerBeforeBattle;
