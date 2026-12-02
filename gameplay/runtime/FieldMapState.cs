@@ -46,7 +46,7 @@ public sealed class FieldMapState
     /// <param name="Azimuth">The horizontal direction the camera stands in, in degrees.</param>
     /// <param name="Distance">How far the camera stands from the player.</param>
     /// <param name="Field">How much the camera sees, in degrees.</param>
-    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field);
+    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field, Vector3? PedestalEye = null);
 
     /// <summary>
     /// The height the retail's field camera looks down from: every camera of the retail starts with this angle, and
@@ -597,6 +597,20 @@ public sealed class FieldMapState
         if (!_cameras.TryGetValue(camera, out var preset)) return;
         _camera = camera;
         if (_portableField == null) return;
+        if (preset.PedestalEye is { } pedestalEye)
+        {
+            var target = _playerId >= 0 && _portableField.HasActor(_playerId.ToString())
+                ? _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, 1.0f, 0f)
+                : (PlayerPosition?.Position ?? Vector3.Zero) + new Vector3(0f, 1.0f, 0f);
+            _portableField.CameraScriptMode = true;
+            _portableField.CameraEye = pedestalEye;
+            _portableField.CameraTarget = target;
+            _portableField.SetCameraPerspective(Math.Clamp(preset.Field, 1f, 179f), 0.25f, _cameraFar);
+            _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
+            ApplyFog(camera);
+            return;
+        }
+        _portableField.CameraScriptMode = false;
         float pitch = preset.Pitch > 0f ? preset.Pitch : CameraPitch;
         float near = Math.Clamp(preset.Distance * 0.2f, 0.5f, 1.5f);
         _portableField.SetCameraPerspective(preset.Field, near, _cameraFar);
@@ -1420,6 +1434,14 @@ public sealed class FieldMapState
         if (_playerId < 0 || OverlayOpen) return;
         int camera = ZoneAt();
         if (camera != 0 && camera != _camera) UseCamera(camera);
+        if (!_scriptedCamera && _cameras.TryGetValue(_camera, out var activePreset) && activePreset.PedestalEye is { } pedestalEye
+            && _portableField != null && _portableField.HasActor(_playerId.ToString()))
+        {
+            var target = _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, 1.0f, 0f);
+            _portableField.CameraEye = pedestalEye;
+            _portableField.CameraTarget = target;
+            _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
+        }
         EnterGroup();
         CheckTouch();
         CheckEncounters();
@@ -2017,10 +2039,11 @@ public sealed class FieldMapState
             ["xeno/Camera.setCFLock(IIFFF)V"] = (_, call) => SetCameraLock(call.Ints[0], call.Ints[1], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2])),
             ["xeno/Camera.setCFPedestal(IFFFFFFFF)V"] = (_, call) =>
             {
+                var eye = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]);
                 float fov = call.Floats[3] > 0f ? call.Floats[3] : 40f;
                 float pitch = MathF.Abs(call.Floats[4]) > 0.1f ? MathF.Abs(call.Floats[4]) : CameraPitch;
                 float azimuth = call.Floats[5];
-                _cameras[call.Ints[0]] = new CameraPreset(pitch, azimuth, 15f, fov);
+                _cameras[call.Ints[0]] = new CameraPreset(pitch, azimuth, 15f, fov, eye);
             },
             ["xeno/Camera.setCFPedestalHokan(II)V"] = (_, call) => SetCameraPedestalHokan(call.Ints[0], call.Ints[1] != 0),
             ["xeno/Camera.fovSPL([FI)V"] = (scene, call) => { _cameraFovMove = FieldCameraSpline(call.References[0] as float[], scene.Tick, -1); _scriptedCamera = true; },
