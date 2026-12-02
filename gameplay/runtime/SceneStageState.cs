@@ -335,7 +335,14 @@ public sealed class SceneStageState
             natives["xeno/util/Runtime.setDefocusParam(III)V"] = (_, call) => Defocus.Number(call.Ints[0], call.Ints[1], call.Ints[2]);
         }
         // The peer of an object is the object itself: the game keeps a character in the script that made it.
-        natives["xeno/util/Toolkit.getPeer(Ljava/lang/Object;)Ljava/lang/Object;"] = static (_, call) => call.Reference = call.References[0];
+        // A MAPUnit peer controls the loaded stage map actor ("0") so scene scripts can rotate/reposition the sky/map.
+        natives["xeno/util/Toolkit.getPeer(Ljava/lang/Object;)Ljava/lang/Object;"] = (_, call) =>
+        {
+            var target = call.References[0];
+            if (target is ScriptObject obj && obj.Class.Is("xeno/MAPUnit") && _portableField.HasActor("0"))
+                _peers[obj] = "0";
+            call.Reference = target;
+        };
         // A model the script loads is a character of the scene, standing where the script puts it.
         natives["xeno/util/Toolkit.loadResource(Ljava/lang/Object;I)V"] = (_, call) => Load(call.References[0], call.Ints[0]);
         // A motion pack is not a model: the retail binds the pack it was given to the character, and the motions it
@@ -1587,11 +1594,11 @@ public sealed class SceneStageState
         {
             if (maxDensity <= 0.001f && call.Floats[2] <= 0.001f)
             {
-                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
                 return;
             }
             float effectiveFar = near + (far - near) / Math.Clamp(maxDensity > 0f ? maxDensity : 1f, 0.05f, 1f);
-            _portableField.SetDepthFog(colour, near, effectiveFar);
+            _portableField.SetDepthFog(colour, near, effectiveFar, affectBackground: false);
         }
     }
 
