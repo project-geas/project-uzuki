@@ -748,6 +748,12 @@ public sealed class BattleSession
     private int _statusFrame;
     private readonly List<PortableScreenQuad> _statusQuads = new();
     private readonly HashSet<char> _glyphs = new();
+    /// <summary>
+    /// The status pictures, and those the field has been given: the field makes a picture's texture only when a quad
+    /// of the same call draws it, so a picture first drawn later (a digit the HP reaches) is given then.
+    /// </summary>
+    private readonly Dictionary<string, RasterImage> _statusImages = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _statusGiven = new(StringComparer.Ordinal);
     private static readonly System.Numerics.Vector4 DigitTint = new(2f, 2f, 2f, 1f);
 
     /// <summary>The names of the status panels' pictures, as the installer saves them.</summary>
@@ -777,11 +783,12 @@ public sealed class BattleSession
     public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed)
     {
         if (!_active) { Withdraw(); return; }
-        Dictionary<string, RasterImage>? pictures = null;
         if (!ReferenceEquals(field, _statusField) || !_statusPictures)
         {
             _statusField = field;
-            pictures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+            _statusGiven.Clear();
+            var pictures = _statusImages;
+            pictures.Clear();
             foreach (string name in StatusPictures())
             {
                 if (installed(name)) pictures[name] = loadImage(name);
@@ -918,7 +925,12 @@ public sealed class BattleSession
             }
         }
         if (active != null) Commands(active, Put);
-        field.ShowScreenQuads("battle_status", _statusQuads, pictures, System.Numerics.Vector2.Zero);
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var quad in _statusQuads)
+            if (quad.TextureName.Length > 0 && !_statusGiven.Contains(quad.TextureName) && _statusImages.TryGetValue(quad.TextureName, out var image))
+                (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = image;
+        field.ShowScreenQuads("battle_status", _statusQuads, fresh, System.Numerics.Vector2.Zero);
+        if (fresh != null) _statusGiven.UnionWith(fresh.Keys);
     }
 
     /// <summary>The colours menuGuideFrameDisp tints its bar with (0xa468f0): a technique, a special technique, a menu.</summary>
