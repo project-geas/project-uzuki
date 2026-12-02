@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 24;
+    public const int Schema = 25;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -408,6 +408,27 @@ public sealed class RetailInstallation
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";
+                }
+
+                // The battle's motions (yamamoto/mot/NAME.bin): a file of parts, its count, its length and each part's
+                // offset; the motion pack is the part that opens with 'FPK', which holds the motions the battle plays
+                // on the unit whose model is NAME.
+                Directory.CreateDirectory(Path.Combine(stage, "battle", "motion"));
+                foreach (string member in data.Paths.Where(p => p.StartsWith("yamamoto/mot/", StringComparison.Ordinal) && p.EndsWith(".bin", StringComparison.Ordinal)).ToList())
+                {
+                    byte[] parts = data.Read(member);
+                    if (parts.Length < 8) continue;
+                    int count = BitConverter.ToInt32(parts, 0);
+                    for (int part = 0; part < count && 12 + 4 * part <= parts.Length; part++)
+                    {
+                        int start = BitConverter.ToInt32(parts, 8 + 4 * part);
+                        int end = part + 1 < count ? BitConverter.ToInt32(parts, 12 + 4 * part) : BitConverter.ToInt32(parts, 4);
+                        if (start < 0 || end > parts.Length || end - start < 16 || parts[start] != 'F' || parts[start + 1] != 'P' || parts[start + 2] != 'K') continue;
+                        string name = Path.GetFileNameWithoutExtension(member);
+                        File.WriteAllBytes(Path.Combine(stage, "battle", "motion", name + ".fpk"), parts[start..end]);
+                        files[$"battle/motion/{name}"] = $"battle/motion/{name}.fpk";
+                        break;
+                    }
                 }
 
                 progress("Converting the game's effects…");

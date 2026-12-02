@@ -886,6 +886,10 @@ public sealed class FieldMapState
                 var rig = new RetailRigState(skeleton);
                 _rigs[id] = rig;
                 _portableField.BindActorRig(id, rig.BuildPortableRest());
+                // The unit stands in its battle pack's first motion, which loops while it waits for its turn.
+                if (_catalog.BattleMotionPack(model) is { } bytes && new RetailMotion.Pack(bytes) is { Count: > 0 } pack
+                    && pack.Motions[0] is { } stance && RetailJoint.SkeletonMatches(stance.Name, rig.Skeleton))
+                    rig.Play(stance, -1, -1, 1f, loop: true);
                 SyncRig(id, rig);
             }
         }

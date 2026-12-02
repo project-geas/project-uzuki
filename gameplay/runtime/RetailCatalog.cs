@@ -273,6 +273,8 @@ public sealed class RetailCatalog : IDisposable
     public string[]? TechniqueNames() => InstalledPath("battle/techniques") is { } path ? File.ReadAllLines(path) : null;
 
     public RetailUnitTable? Units() => InstalledPath("battle/units") is { } path ? new RetailUnitTable(File.ReadAllBytes(path)) : null;
+    /// <summary>The battle's motion pack for the unit whose model is <paramref name="model"/> (yamamoto/mot), or null.</summary>
+    public byte[]? BattleMotionPack(string model) => InstalledPath($"battle/motion/{model[(model.LastIndexOf('/') + 1)..]}") is { } path ? File.ReadAllBytes(path) : null;
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public byte[]? StageCamera(string stage, string name) => InstalledPath($"camera/{stage}/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public string StageScript(string name) => File.ReadAllText(Asset($"script/{name}"));
