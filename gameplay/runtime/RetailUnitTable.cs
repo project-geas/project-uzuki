@@ -70,6 +70,17 @@ public sealed class RetailUnitTable
         return new Unit(Half(0), Half(1), Half(2), Half(3), Half(4), Half(5), Half(14), _data[at + 0x0e]);
     }
 
+    /// <summary>
+    /// A field of unit <paramref name="number"/>'s 52-byte record, <paramref name="size"/> bytes (1 or 2) from
+    /// <paramref name="offset"/>, or 0 when the table has no such unit.
+    /// </summary>
+    public int Field(int number, int offset, int size)
+    {
+        int at = _start + (number - 1) * RecordSize + offset;
+        if (number < 1 || number > _count || offset < 0 || offset + size > RecordSize) return 0;
+        return size == 1 ? _data[at] : BitConverter.ToInt16(_data, at);
+    }
+
     /// <summary>The techniques unit <paramref name="number"/> holds in its six slots (zero where a slot is empty).</summary>
     public int[] Techniques(int number)
     {

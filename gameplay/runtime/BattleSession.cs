@@ -56,8 +56,11 @@ public sealed class BattleSession
     /// items' page, 0 none. The battle stays busy while it shows, so the field waits for it.
     /// </summary>
     public int ResultPage => _resultPage;
+
+    /// <summary>Whether the won battle's party is taking its victory pose, before the result screen.</summary>
+    public bool Victorious => _victory && _resultPage == 0;
     private int _resultPage, _resultFrames, _battleFrames, _clearFrames;
-    private bool _resultPending;
+    private bool _resultPending, _victory;
 
     /// <summary>A member's line on the result screen: what it stands at after the battle and what it took.</summary>
     private readonly record struct ResultRow(int Character, int Level, int Hp, int MaxHp, int Ep, int MaxEp, int Next, int Experience, int Tech, int Ether, int Skill, RetailUnitTable.Gain Gain);
@@ -187,6 +190,35 @@ public sealed class BattleSession
         _camera.Set(0x801a, _enemies.Count(e => e.Alive));
         _camera.Set(0x801b, 0);
         _camera.Script.InvokeHandler($"set0.event{number}", null);
+    }
+
+    /// <summary>
+    /// A unit's parameter as UNITPARA_GET reads it (cmdUnitparaSub, its table at 0xa464a0): parameters 0 to 19 and 25
+    /// are fields of the unit's 52-byte record (0 to 5 its halfwords from 0, 6 to 9 the bytes from 0x0c, 10 and 11 the
+    /// halfwords at 0x10 and 0x12, 12 to 15 the bytes from 0x14, 16 to 19 the halfwords from 0x18, 25 the byte at
+    /// 0x20); 20 and 21 are the halfwords after it, its HP and EP as they stand, and 22 the unit's character number.
+    /// </summary>
+    private int UnitParameter(int number, int parameter)
+    {
+        if (UnitOf(number) is not { } unit) return 0;
+        (int offset, int size) = parameter switch
+        {
+            >= 0 and <= 5 => (2 * parameter, 2),
+            >= 6 and <= 9 => (0x0c + parameter - 6, 1),
+            10 or 11 => (0x10 + 2 * (parameter - 10), 2),
+            >= 12 and <= 15 => (0x14 + parameter - 12, 1),
+            >= 16 and <= 19 => (0x18 + 2 * (parameter - 16), 2),
+            25 => (0x20, 1),
+            _ => (-1, 0),
+        };
+        return parameter switch
+        {
+            20 => unit.Hp,
+            21 => unit.Ep,
+            22 => unit.CharacterId,
+            _ when offset >= 0 => _state?.Units?.Field(unit.CharacterId, offset, size) ?? 0,
+            _ => 0,
+        };
     }
 
     /// <summary>A unit's number in the battle's unit table (unitNoGet): the party's from 0, the enemies' from 3.</summary>
@@ -428,7 +460,7 @@ public sealed class BattleSession
         _rewards.Clear();
         RewardMoney = 0;
         _resultRows.Clear();
-        _resultPending = false;
+        _resultPending = _victory = false;
         _resultPage = _resultFrames = _battleFrames = 0;
         _drumAngle = 3 * MathF.PI / 2;
         if (_catalog == null) return;
@@ -496,6 +528,7 @@ public sealed class BattleSession
                     if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; }
                     else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; }
                 },
+                ["think/UNITPARA_GET(III)V"] = (_, call) => context!.Set(call.Ints[0], UnitParameter(context.Value(call.Ints[2]), call.Ints[1])),
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
             };
             context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives);
@@ -827,6 +860,19 @@ public sealed class BattleSession
             }
             _clearFrames = _battleFrames;
             _resultPending = true;
+            // battleAfter: the status panels come down (menuStatDispRemove), the camera takes the battle's event 5 from
+            // the last to act, and each member still standing plays its victory motion, 36 (unitCmdBted), to its end.
+            string[]? models = _catalog?.BattleModels();
+            int pose = 0;
+            foreach (var member in _party)
+                if (member.Alive && models != null && member.CharacterId > 0 && member.CharacterId < models.Length
+                    && _catalog!.BattleMotionTiming(models[member.CharacterId], 36) is { } timing)
+                    pose = Math.Max(pose, timing.Frames * 2);
+            _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
+            {
+                _victory = true;
+                foreach (var member in _party) if (member.Alive) Play(member, 36);
+            }));
             End(BattleOutcome.Victory);
             return;
         }
@@ -1139,6 +1185,11 @@ public sealed class BattleSession
             }
         }
         _statusQuads.Clear();
+        if (_victory && _resultPage == 0)
+        {
+            ShowStatus(field);
+            return;
+        }
         if (_resultPage > 0)
         {
             ResultScreen();

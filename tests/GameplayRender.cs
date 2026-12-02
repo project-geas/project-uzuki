@@ -155,6 +155,12 @@ public partial class GameplayRender : Node
                 }
                 if (title.Session.Battle.Active) title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             }
+            for (int wait = 0; wait < 900 && !title.Session.Battle.Victorious; wait++) await Frames(1);
+            if (!title.Session.Battle.Victorious) throw new InvalidOperationException("The won battle's party should take its victory pose.");
+            await Frames(4);
+            await Capture(Path.Combine(outDir, "saga-live-3c-victory-start.png"), "VictoryStart");
+            await Frames(130);
+            await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
             for (int wait = 0; wait < 900 && title.Session.Battle.ResultPage == 0; wait++) await Frames(1);
             if (title.Session.Battle.ResultPage != 1) throw new InvalidOperationException("The won battle should show its result screen.");
             await Frames(120);
