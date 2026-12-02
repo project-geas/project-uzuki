@@ -1618,7 +1618,8 @@ public sealed class BattleSession
 
     /// <summary>
     /// Draws the battle's message window: the window where MSGPOS put it, and its text through eMessage in the game's
-    /// own font, at the font's widths from 3 across and 3 down of the window's corner, a line every 24. The window is
+    /// own font, at the font's widths from 8 across and 1 down of the window's corner (where the longplay's letters
+    /// stand), a line every 24. The window is
     /// the WindowDX box, whose lines take turns on the 224-line screen, dark and light, as the longplay's tutorial
     /// window shows them over the floor (34, 51, 82 and 46, 63, 94).
     /// </summary>
@@ -1653,7 +1654,7 @@ public sealed class BattleSession
                     if (glyph++ >= shown) break;
                     var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
                     var uv = new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
-                    float x = window.X + 3 + placed.X, y = window.Y + 3 + row * font.CellHeight;
+                    float x = window.X + 8 + placed.X, y = window.Y + 1 + row * font.CellHeight;
                     if (face) Quad(FontPicture, x, y, sw, sh, System.Numerics.Vector4.One, uv);
                     else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, x + dx, y + dy, sw, sh, edge, uv);
                 }
