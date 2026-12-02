@@ -319,7 +319,7 @@ public sealed class FieldMenuSession
         string body =
             $"Place {_placeId} ({_mapName})  |  Gold: {_state.Gold} G\n" +
             $"{v.Name} Lv.{v.Level}  HP {v.Hp}/{v.MaxHp}  EP {v.Ep}/{v.MaxEp}  ATK {v.EffectiveAttack}  DEF {v.EffectiveDefense}\n" +
-            $"EXP {v.Exp}/{v.Level * 100}  |  T.Pts {v.TechPoints}  E.Pts {v.EtherPoints}  S.Pts {v.SkillPoints}";
+            $"EXP {v.Exp}  Next {v.ToNextLevel(_state.Units)}  |  T.Pts {v.TechPoints}  E.Pts {v.EtherPoints}  S.Pts {v.SkillPoints}";
         var buttons = _minigamesView
             ? new UIPanelButton[]
             {

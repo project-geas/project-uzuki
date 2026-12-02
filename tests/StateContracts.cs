@@ -109,8 +109,9 @@ public partial class StateContracts : Node
             state.ExecMail(7);
             state.UnlockEtherTec(12);
             var shion = state.Vitals(1);
+            // Without the disc's experience table the points come but the level stays.
             int gained = shion.AwardProgress(150, 25, 25, 25);
-            if (gained != 1 || shion.Level != 2 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
+            if (gained != 0 || shion.Level != 1 || shion.Exp != 150 || shion.TechPoints != 25 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
                 throw new InvalidOperationException("CharacterVitals level-up or T/E/S point upgrade failed.");
             shion.Weapon = "Mk.2 Frame"; shion.WeaponBonus = 8;
             shion.Armor = "Mk.2 Vest"; shion.ArmorBonus = 6;
@@ -124,7 +125,7 @@ public partial class StateContracts : Node
                 if (point.Place != 210 || point.Entrance != 2 || restored.Flag(42, 1) != 1 || restored.Register(5) != 77
                     || restored.Location != 210 || restored.PartyMembers[0].Character != 1 || restored.Gold != 1250
                     || !restored.HasItem(10, 3) || restored.ItemCount(10) != 3 || !restored.HasMail(7) || !restored.HasEtherTec(12)
-                    || restoredShion.Level != 2 || restoredShion.TechRank != 2 || restoredShion.WeaponBonus != 8 || restoredShion.ArmorBonus != 6)
+                    || restoredShion.Exp != 150 || restoredShion.TechRank != 2 || restoredShion.WeaponBonus != 8 || restoredShion.ArmorBonus != 6)
                     throw new InvalidOperationException("Loaded game state did not match saved state.");
             }
             finally

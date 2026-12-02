@@ -125,23 +125,33 @@ public sealed class GameState
 
         public void RecoverFull() { Hp = MaxHp; Ep = MaxEp; }
 
-        /// <summary>Awards EXP, T.Pts, E.Pts, and S.Pts; returns how many levels were gained.</summary>
-        public int AwardProgress(int exp, int tPts, int ePts, int sPts)
+        /// <summary>
+        /// The experience still wanted before the next level (the result screen's Next Lv): the experience every level
+        /// up to this one asks (<paramref name="units"/>' table), less what the character has, or 0 without the table.
+        /// </summary>
+        public int ToNextLevel(RetailUnitTable? units)
         {
-            Exp += Math.Max(0, exp);
-            TechPoints += Math.Max(0, tPts);
-            EtherPoints += Math.Max(0, ePts);
-            SkillPoints += Math.Max(0, sPts);
+            if (units == null) return 0;
+            long asked = 0;
+            for (int level = 1; level <= Level; level++) asked += units.LevelExperience(level);
+            return (int)Math.Max(0, asked - Exp);
+        }
+
+        /// <summary>
+        /// Awards experience and T, E and S points as calcResultSub does: experience stops at 9,999,999 and each kind of
+        /// point at 9,999. calcLvUp raises the level, to at most 99, while the experience reaches what
+        /// <paramref name="units"/>' table asks; without the table the level stays. Returns how many levels were gained.
+        /// </summary>
+        public int AwardProgress(int exp, int tPts, int ePts, int sPts, RetailUnitTable? units = null)
+        {
+            Exp = (int)Math.Min(9_999_999L, Exp + (long)Math.Max(0, exp));
+            TechPoints = Math.Min(9_999, TechPoints + Math.Max(0, tPts));
+            EtherPoints = Math.Min(9_999, EtherPoints + Math.Max(0, ePts));
+            SkillPoints = Math.Min(9_999, SkillPoints + Math.Max(0, sPts));
             int gained = 0;
-            while (Exp >= Level * 100)
+            while (units != null && Level < 99 && units.LevelExperience(Level) > 0 && ToNextLevel(units) == 0)
             {
-                Exp -= Level * 100;
                 Level++;
-                MaxHp += 18;
-                MaxEp += 5;
-                Attack += 3;
-                Defense += 2;
-                RecoverFull();
                 gained++;
             }
             return gained;

@@ -29,7 +29,7 @@ state.AddItem(1, 3);
 state.EvsReturn = new GameState.ReturnPoint(240, 1f, 0f, 2f, 0f);
 var shion = state.Vitals(1);
 shion.AwardProgress(150, 30, 25, 20);
-if (shion.Level < 2 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
+if (shion.Exp != 150 || shion.TechPoints != 30 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
     throw new InvalidOperationException("GameState progression/upgrade contract failed.");
 
 string tempSave = Path.Combine(Path.GetTempPath(), $"saga-gameplay-save-{Guid.NewGuid():N}.json");

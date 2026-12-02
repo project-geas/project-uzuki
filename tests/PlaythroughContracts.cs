@@ -195,7 +195,7 @@ public partial class PlaythroughContracts : Node
             GD.Print($"PLAY: Place {nextField} triggered PendingBattle group={battle.Group} mode={battle.Mode} source={battle.Source.Model}");
             field.ClearPendingBattle();
 
-            var combat = new BattleSession();
+            var combat = new BattleSession(catalog: content.Catalog);
             BattleOutcome? outcome = null;
             combat.Finished += (res, _, _) => outcome = res;
             combat.Start(battle, field.State, nextField);
@@ -208,6 +208,11 @@ public partial class PlaythroughContracts : Node
                         if (outcome != BattleOutcome.Victory)
                 throw new InvalidOperationException($"Expected Victory in Place {nextField} battle, got {outcome} after {rounds} turns.");
             GD.Print($"PLAY: Won Place {nextField} battle in {rounds} turns (gold={field.State.Gold})");
+            // The tutorial's three drones are worth 2 experience and a T, E and S point each, and no money (batdat's gain
+            // records 115-117): the longplay's result screen shows each of the two +3 experience, 37 to the next level.
+            if (combat.RewardMoney != 0 || combat.Rewards.Count != 2 || combat.Rewards.Any(r => r.Gain.Experience != 3 || r.Gain.Tech < 1 || r.Levels != 0)
+                || combat.Rewards.Any(r => field.State.Vitals(r.Character).ToNextLevel(field.State.Units) != 37))
+                throw new InvalidOperationException($"The tutorial battle's rewards differ from the retail's: {string.Join(", ", combat.Rewards)} money {combat.RewardMoney}.");
 
             int postEvent = BattleRules.PostBattleEvent(nextField);
             if (postEvent != 1020) throw new InvalidOperationException($"Expected PostBattleEvent(9001) == 1020, got {postEvent}.");
@@ -337,10 +342,12 @@ public partial class PlaythroughContracts : Node
             field.Show(content, 240, 6);
             await Frames(2);
 
-            // Step 6: Buy a Med Kit S with Gold won in Step 4, trigger a field battle, use the item in combat, and win!
+            // Step 6: Buy a Med Kit S, trigger a field battle, use the item in combat, and win! The tutorial battle pays no
+            // money (its drones' gain records hold none), so the purse is given what the purchase costs.
+            field.State.AddGold(40);
             int goldBeforeShop = field.State.Gold;
             if (!field.State.RemoveGold(40))
-                throw new InvalidOperationException($"Expected at least 40 Gold from Step 4 battle, got {goldBeforeShop}.");
+                throw new InvalidOperationException($"Expected at least 40 Gold before the shop, got {goldBeforeShop}.");
             field.State.AddItem(1, 1);
             if (!field.State.HasItem(1, 1) || field.State.Gold != goldBeforeShop - 40)
                 throw new InvalidOperationException("Shop purchase did not update Gold/Items.");

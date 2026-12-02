@@ -142,6 +142,31 @@ public sealed class RetailUnitTable
         return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 5] != 0;
     }
 
+    /// <summary>What defeating a unit is worth (dataGainGet): its experience, money and T, E and S points.</summary>
+    public readonly record struct Gain(int Experience, int Money, int Tech, int Ether, int Skill);
+
+    /// <summary>
+    /// What defeating unit <paramref name="number"/> is worth: the table's fourteenth section (word 13) holds a 20-byte
+    /// record for each unit from 33 on, its experience a word, its money the halfword after, then a byte each of T, E
+    /// and S points. Null when the table has none.
+    /// </summary>
+    public Gain? Gained(int number)
+    {
+        int at = Section(13) + (number - 33) * 20;
+        if (number < 33 || Section(13) == 0 || at + 20 > _data.Length) return null;
+        return new Gain(BitConverter.ToInt32(_data, at), BitConverter.ToUInt16(_data, at + 4), _data[at + 6], _data[at + 7], _data[at + 8]);
+    }
+
+    /// <summary>
+    /// The experience level <paramref name="level"/> asks before the next (dataExpTblGet): the fifteenth section (word 14)
+    /// is a word for each level, so level 1 asks 40, level 2 asks 90 more and so on.
+    /// </summary>
+    public int LevelExperience(int level)
+    {
+        int at = Section(14) + 4 * level;
+        return level < 1 || Section(14) == 0 || at + 4 > _data.Length ? 0 : BitConverter.ToInt32(_data, at);
+    }
+
     /// <summary>
     /// The motion its user plays for technique <paramref name="technique"/> from the unit's own battle pack: its record's
     /// twelfth byte (scenarioBatExecPhase30), or zero when the record's halfword at 0x14 names motions of their own,

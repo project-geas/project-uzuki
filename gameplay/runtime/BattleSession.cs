@@ -37,6 +37,20 @@ public sealed class BattleSession
     /// </summary>
     private int _eventSlot = -1, _pointsTimes = 2;
 
+    /// <summary>
+    /// What the fallen enemies are worth so far (monsGainSet, 0xa57b90): each kill adds its unit's experience and money,
+    /// and its T, E and S points, which the points slot multiplies.
+    /// </summary>
+    private RetailUnitTable.Gain _gained;
+    private readonly HashSet<BattleCombatant> _counted = new();
+
+    /// <summary>What each party member took from the last battle won, in party order (calcResult), for the result screen.</summary>
+    public IReadOnlyList<(int Character, RetailUnitTable.Gain Gain, int Levels)> Rewards => _rewards;
+    private readonly List<(int Character, RetailUnitTable.Gain Gain, int Levels)> _rewards = new();
+
+    /// <summary>The money the last battle won brought (calcResult's money).</summary>
+    public int RewardMoney { get; private set; }
+
     /// <summary>The event slot drum's turn (0xa5a2ec), which menuATBObj moves toward the slot's quarter turn.</summary>
     private float _drumAngle = 3 * MathF.PI / 2;
     private bool _active;
@@ -387,6 +401,10 @@ public sealed class BattleSession
         _mapHeight = MapOpen;
         _figures.Clear();
         _eventSlot = -1;
+        _gained = default;
+        _counted.Clear();
+        _rewards.Clear();
+        RewardMoney = 0;
         _drumAngle = 3 * MathF.PI / 2;
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
@@ -751,23 +769,34 @@ public sealed class BattleSession
                 return;
         }
 
+        foreach (var fallen in _enemies)
+        {
+            if (fallen.Alive || !_counted.Add(fallen) || _state?.Units?.Gained(fallen.CharacterId) is not { } gain) continue;
+            int times = slot == BattleEventSlotKind.PointsX2 ? _pointsTimes : 1;
+            _gained = new RetailUnitTable.Gain(_gained.Experience + gain.Experience, _gained.Money + gain.Money,
+                _gained.Tech + gain.Tech * times, _gained.Ether + gain.Ether * times, _gained.Skill + gain.Skill * times);
+        }
+
         if (_enemies.All(e => !e.Alive))
         {
-            int goldReward = 50 + _encounter.Group * 15;
-            int ptsMult = slot == BattleEventSlotKind.PointsX2 ? _pointsTimes : 1;
-            int expReward = (40 + _encounter.Group * 20) * ptsMult;
-            int tPts = 12 * ptsMult, ePts = 10 * ptsMult, sPts = 8 * ptsMult;
-            _state?.AddGold(goldReward);
-            if (_state != null)
-                foreach (var member in _party)
-                    if (member.CharacterId > 0)
-                        _state.Vitals(member.CharacterId).AwardProgress(expReward, tPts, ePts, sPts);
+            // calcResult: the money goes to the party's purse, and each member still standing takes an even share of the
+            // rest, rounded down.
+            RewardMoney = _gained.Money;
+            _state?.AddGold(_gained.Money);
+            int standing = Math.Max(1, _party.Count(p => p.Alive));
+            foreach (var member in _party)
+            {
+                if (member.CharacterId <= 0 || !member.Alive) continue;
+                var share = new RetailUnitTable.Gain(_gained.Experience / standing, 0, _gained.Tech / standing, _gained.Ether / standing, _gained.Skill / standing);
+                int levels = _state?.Vitals(member.CharacterId).AwardProgress(share.Experience, share.Tech, share.Ether, share.Skill, _state.Units) ?? 0;
+                _rewards.Add((member.CharacterId, share, levels));
+            }
             End(BattleOutcome.Victory);
             return;
         }
 
         _eventSlot = _eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0;
-        int roll = Random.Shared.Next(101);
+        int roll = Random.Shared.Next(100);
         _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
         if (!extraTurn)
         {
