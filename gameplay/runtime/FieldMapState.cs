@@ -867,6 +867,7 @@ public sealed class FieldMapState
                 _playerBeforeBattle = _portableField.ActorWorldMatrix(playerKey);
                 _playerPositionBeforeBattle = _portableField.ActorPosition(playerKey);
                 _portableField.SetActorBasisTransform(playerKey, at, basis);
+                FollowFaces();
                 continue;
             }
             if (!_catalog.HasAsset($"actor/{model}")) continue;
@@ -908,6 +909,7 @@ public sealed class FieldMapState
         if (_playerBeforeBattle is { } before && _portableField.HasActor(_playerId.ToString()))
             _portableField.SetActorBasisTransform(_playerId.ToString(), _playerPositionBeforeBattle, before);
         _playerBeforeBattle = null;
+        FollowFaces();
     }
 
     private void ApplyFog(int camera)
@@ -1424,6 +1426,13 @@ public sealed class FieldMapState
             }
             if (actor.Gaze.Target != GazeTarget.Default) ApplyActorGaze(actor, nodeId);
         }
+        FollowFaces();
+    }
+
+    /// <summary>Puts each face model on its body's head, where the body stands and as its head is turned.</summary>
+    private void FollowFaces()
+    {
+        if (_portableField == null) return;
         foreach (var (bodyId, faceId) in _faceLinks)
         {
             if (!_portableField.HasActor(bodyId) || !_portableField.HasActor(faceId)) continue;
