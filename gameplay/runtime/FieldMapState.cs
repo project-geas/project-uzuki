@@ -821,6 +821,23 @@ public sealed class FieldMapState
     /// Sets the battle's camera from a view in the battle's own space (x toward the enemies, y up, z across), as the
     /// battle map's camera program places it.
     /// </summary>
+    /// <summary>
+    /// Where battle unit <paramref name="unit"/>'s bone <paramref name="bone"/> (the model's own order) stands on the 512-by-448 frame the
+    /// battle's screen is laid out on (grBBCalc), or null when it is unseen. The camera's target lies at the screen's
+    /// middle, which gives the screen's size.
+    /// </summary>
+    public System.Numerics.Vector2? BattleUnitScreen(int unit, int bone)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || !_portableField.HasActor(held.Actor)) return null;
+        var local = _rigs.TryGetValue(held.Actor, out var rig) && bone >= 0 && bone < rig.Bones ? rig.WorldPose(bone).Origin : Vector3.Zero;
+        var world = _portableField.ActorPosition(held.Actor) + Vector3.TransformNormal(local, _portableField.ActorWorldMatrix(held.Actor));
+        if (_portableField.IsBehindCamera(world)) return null;
+        var middle = _portableField.ProjectToScreen(_portableField.CameraTarget);
+        if (middle.X <= 0f || middle.Y <= 0f) return null;
+        var point = _portableField.ProjectToScreen(world);
+        return new System.Numerics.Vector2(point.X / (2f * middle.X) * 512f, point.Y / (2f * middle.Y) * 448f);
+    }
+
     public void SetBattleView(Vector3 eye, Vector3 target)
     {
         if (_portableField == null) return;

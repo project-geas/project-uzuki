@@ -203,9 +203,13 @@ public sealed class BattleSession
 
     private void Play(BattleCombatant unit, int motion, bool loop = false)
     {
-        int index = _party.IndexOf(unit) is >= 0 and var member ? member : _enemies.IndexOf(unit) is >= 0 and var enemy ? _party.Count + enemy : -1;
+        int index = UnitIndex(unit);
         if (index >= 0 && motion > 0) _motions.Add((index, motion, loop));
     }
+
+    /// <summary>The unit's number among the party and then the enemies, or -1.</summary>
+    private int UnitIndex(BattleCombatant unit) =>
+        _party.IndexOf(unit) is >= 0 and var member ? member : _enemies.IndexOf(unit) is >= 0 and var enemy ? _party.Count + enemy : -1;
     private int _showFrames;
 
     /// <summary>Where the HI-CRITICAL banner stands across while it shows (menuCritObj moves it from 576 to 376, y 310).</summary>
@@ -224,7 +228,15 @@ public sealed class BattleSession
     /// camera (event 2, or 3 for a special technique), then the one after it (event 1). How long each holds is not yet
     /// the retail's, which follows the action's motions.
     /// </summary>
-    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target)
+    /// <summary>
+    /// The damage figures showing (objDmgNum): the struck unit's number, the damage, whether it was critical and the
+    /// figure's ticks left. A figure lasts 31 of the battle objects' ticks, which run 30 a second, and bounces by the
+    /// table at 0xa469c0 as it goes.
+    /// </summary>
+    private readonly List<(int Unit, int Value, bool Critical, int Ticks)> _figures = new();
+    private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage)
     {
         bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
@@ -243,7 +255,14 @@ public sealed class BattleSession
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
             bool first = hit == 0;
             // A critical strike slides the HI-CRITICAL banner in as it lands (menuCritDispOn) until the camera turns away.
-            _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit]), () => { Play(target, 4); if (first && critical) _bannerX = BannerFrom; }));
+            // The damage stands over the target as the first strike lands (dmgValPut).
+            _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit]), () =>
+            {
+                Play(target, 4);
+                if (!first) return;
+                if (critical) _bannerX = BannerFrom;
+                if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
+            }));
         }
         _shows.Enqueue((1, actor, technique, null, 30, () => { Play(actor, 1, loop: true); Play(target, 1, loop: true); _bannerX = null; }));
     }
@@ -253,6 +272,10 @@ public sealed class BattleSession
     {
         if (!_active) return;
         if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
+        if ((_statusFrame & 1) == 0)
+            for (int index = _figures.Count - 1; index >= 0; index--)
+                if (_figures[index].Ticks == 0) _figures.RemoveAt(index);
+                else _figures[index] = _figures[index] with { Ticks = _figures[index].Ticks - 1 };
         if (_showFrames > 0) _showFrames--;
         else if (_shows.TryDequeue(out var show))
         {
@@ -321,6 +344,7 @@ public sealed class BattleSession
         _motions.Clear();
         _bannerX = null;
         _mapHeight = MapOpen;
+        _figures.Clear();
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
@@ -610,7 +634,7 @@ public sealed class BattleSession
                 int technique = Technique(actor, 0);
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
-                ShowAction(actor, technique, target);
+                ShowAction(actor, technique, target, damage);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.Ap = Math.Min(6, actor.Ap + (slot == BattleEventSlotKind.Skill ? 4 : 2));
                 if (slot == BattleEventSlotKind.Boost) actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
@@ -626,7 +650,7 @@ public sealed class BattleSession
                 int technique = Technique(actor, 1);
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
-                ShowAction(actor, technique, target);
+                ShowAction(actor, technique, target, damage);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -849,7 +873,7 @@ public sealed class BattleSession
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
         int technique = Technique(enemy, _decision?.Slot ?? 0);
         int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
-        ShowAction(enemy, technique, target);
+        ShowAction(enemy, technique, target, damage);
         target.Hp = Math.Max(0, target.Hp - damage);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
@@ -940,7 +964,8 @@ public sealed class BattleSession
     {
         foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
         for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
-        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi" }) yield return name;
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss" }) yield return name;
+        for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
@@ -960,7 +985,7 @@ public sealed class BattleSession
     /// x + 66, y + 34, lit while points remain; the boost gauge at x + 68, y + 48 with its pink fill (255, 32, 128)
     /// from x + 73, y + 54 to y + 58, and the boosts in one small digit at x + 130, y + 48.
     /// </summary>
-    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed)
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null)
     {
         if (!_active) { Withdraw(); return; }
         if (!ReferenceEquals(field, _statusField) || !_statusPictures)
@@ -1122,6 +1147,16 @@ public sealed class BattleSession
         {
             Put("battle_crit_plate", bannerX, BannerY, 132, 24);
             Put("battle_crit_hi", bannerX + 18, BannerY + 4, 97, 16);
+        }
+        // The damage figures (objDmgNumDraw): the digits centred 15 apart on the struck unit's bone 15, bouncing; a
+        // critical one's label 18 to the left and 14 above, sliding in over its last 8 ticks.
+        foreach (var (unit, value, critical, ticks) in _figures)
+        {
+            if (unitScreen?.Invoke(unit) is not { } point) continue;
+            string digits = Math.Clamp(value, 0, 9999).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            float left = point.X - digits.Length * 15 / 2, top = point.Y + FigureBounce[30 - ticks];
+            for (int place = 0; place < digits.Length; place++) Put($"battle_damage_{digits[place] - '0'}", left + 15 * place, top, 15, 22);
+            if (critical) Put("battle_damage_crit", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 43, 14);
         }
         MessageWindow();
         Dictionary<string, RasterImage>? fresh = null;
