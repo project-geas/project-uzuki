@@ -101,6 +101,9 @@ public sealed class FieldMapState
     /// <summary>Whether the map actor itself is visible (<c>Stage.setVisible(-1, visible)</c>).</summary>
     public bool MapVisible => _mapVisible;
     /// <summary>The map's camera zones: the mesh that says which camera watches each part of the map.</summary>
+    private readonly record struct OccluderTriangle(Vector3 A, Vector3 B, Vector3 C, Vector3 Normal, Vector3 Min, Vector3 Max);
+    private OccluderTriangle[] _occluders = Array.Empty<OccluderTriangle>();
+    private bool _cameraPulledIn;
     private Vector3[] _zoneVertices = Array.Empty<Vector3>();
     private (int A, int B, int C)[] _zoneTriangles = Array.Empty<(int, int, int)>();
     /// <summary>The camera each triangle of the zone mesh is watched by; zero when the triangle names none.</summary>
@@ -415,11 +418,13 @@ public sealed class FieldMapState
                 }
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
+            BuildOccluders(map.Surfaces, textures, mapPrefix);
             models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
         }
         else
         {
+            _occluders = Array.Empty<OccluderTriangle>();
             _zoneVertices = Array.Empty<Vector3>();
             _zoneTriangles = Array.Empty<(int, int, int)>();
             _zoneCameras = Array.Empty<int>();
@@ -632,6 +637,110 @@ public sealed class FieldMapState
         }
         _portableField.SetCameraLimits(new Vector2(minX, minZ), new Vector2(maxX, maxZ));
         ApplyFog(camera);
+        _cameraPulledIn = false;
+        ResolveFollowCameraOcclusion(preset, minX, maxX, minZ, maxZ, near);
+    }
+
+    private void BuildOccluders(IReadOnlyList<RetailModel.Surface> surfaces, IReadOnlyDictionary<string, RasterImage> textures, string mapPrefix)
+    {
+        var list = new List<OccluderTriangle>();
+        var cutoutCache = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var surface in surfaces)
+        {
+            if (surface.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase)) continue;
+            if (surface.TextureName.Length > 0)
+            {
+                if (!cutoutCache.TryGetValue(surface.TextureName, out bool isCutout))
+                {
+                    isCutout = false;
+                    if (textures.TryGetValue(mapPrefix + surface.TextureName, out var img))
+                    {
+                        var px = img.Pixels;
+                        for (int p = 3; p < px.Length; p += 16)
+                            if (px[p] < 200) { isCutout = true; break; }
+                    }
+                    cutoutCache[surface.TextureName] = isCutout;
+                }
+                if (isCutout) continue;
+            }
+            var verts = surface.Vertices;
+            for (int i = 0; i + 2 < verts.Count; i += 3)
+            {
+                var a = verts[i]; var b = verts[i + 1]; var c = verts[i + 2];
+                var n = Vector3.Cross(b - a, c - a);
+                if (n.LengthSquared() < 1e-8f) continue;
+                var min = Vector3.Min(a, Vector3.Min(b, c));
+                var max = Vector3.Max(a, Vector3.Max(b, c));
+                list.Add(new OccluderTriangle(a, b, c, n, min, max));
+            }
+        }
+        _occluders = list.ToArray();
+    }
+
+    private void ResolveFollowCameraOcclusion(CameraPreset preset, float minX, float maxX, float minZ, float maxZ, float near)
+    {
+        if (_portableField == null || _occluders.Length == 0 || _playerId < 0 || !_portableField.HasActor(_playerId.ToString())) return;
+        var pos = _portableField.ActorPosition(_playerId.ToString());
+        float pitchDeg = preset.Pitch > 0f ? preset.Pitch : CameraPitch;
+        float pitchRad = DegToRad(pitchDeg);
+        float azRad = DegToRad(preset.Azimuth);
+        float dist = MathF.Max(0.01f, preset.Distance);
+        float tx = Math.Clamp(pos.X, minX, maxX);
+        float tz = Math.Clamp(pos.Z, minZ, maxZ);
+        var offset = new Vector3(MathF.Sin(azRad) * MathF.Cos(pitchRad), MathF.Sin(pitchRad), MathF.Cos(azRad) * MathF.Cos(pitchRad)) * dist;
+        var eye = new Vector3(tx, pos.Y, tz) + offset;
+        var rayTarget = pos + new Vector3(0f, 1.0f, 0f);
+        var delta = rayTarget - eye;
+        float rayLen = delta.Length();
+        if (rayLen < 1.5f) return;
+        var dir = delta / rayLen;
+        var rayMin = Vector3.Min(eye, rayTarget);
+        var rayMax = Vector3.Max(eye, rayTarget);
+
+        float lastFrontHit = -1f;
+        float maxT = rayLen - 1.6f;
+        if (maxT <= near) return;
+        for (int i = 0; i < _occluders.Length; i++)
+        {
+            ref readonly var tri = ref _occluders[i];
+            if (tri.Max.X < rayMin.X || tri.Min.X > rayMax.X ||
+                tri.Max.Y < rayMin.Y || tri.Min.Y > rayMax.Y ||
+                tri.Max.Z < rayMin.Z || tri.Min.Z > rayMax.Z)
+                continue;
+            if (Vector3.Dot(tri.Normal, dir) >= 0f) continue;
+            var e1 = tri.B - tri.A;
+            var e2 = tri.C - tri.A;
+            var h = Vector3.Cross(dir, e2);
+            float a = Vector3.Dot(e1, h);
+            if (MathF.Abs(a) < 1e-7f) continue;
+            float f = 1f / a;
+            var s = eye - tri.A;
+            float u = f * Vector3.Dot(s, h);
+            if (u < 0f || u > 1f) continue;
+            var q = Vector3.Cross(s, e1);
+            float v = f * Vector3.Dot(dir, q);
+            if (v < 0f || u + v > 1f) continue;
+            float t = f * Vector3.Dot(e2, q);
+            if (t > near && t < maxT && t > lastFrontHit)
+                lastFrontHit = t;
+        }
+        if (lastFrontHit > 0f)
+        {
+            var pulledEye = eye + dir * (lastFrontHit + 0.35f);
+            _cameraPulledIn = true;
+            _portableField.CameraScriptMode = true;
+            _portableField.CameraEye = pulledEye;
+            _portableField.CameraTarget = rayTarget;
+            _portableField.SetCameraPerspective(Math.Clamp(preset.Field, 1f, 179f), 0.25f, _cameraFar);
+            _portableField.SetCameraTransform(pulledEye, rayTarget, Vector3.UnitY);
+        }
+        else if (_cameraPulledIn)
+        {
+            _cameraPulledIn = false;
+            _portableField.CameraScriptMode = false;
+            _portableField.SetCameraPerspective(Math.Clamp(preset.Field, 1f, 179f), near, _cameraFar);
+            _portableField.FollowCamera(_playerId.ToString(), 0f);
+        }
     }
 
     /// <summary>
@@ -1434,13 +1543,33 @@ public sealed class FieldMapState
         if (_playerId < 0 || OverlayOpen) return;
         int camera = ZoneAt();
         if (camera != 0 && camera != _camera) UseCamera(camera);
-        if (!_scriptedCamera && _cameras.TryGetValue(_camera, out var activePreset) && activePreset.PedestalEye is { } pedestalEye
+        if (!_scriptedCamera && _cameras.TryGetValue(_camera, out var activePreset)
             && _portableField != null && _portableField.HasActor(_playerId.ToString()))
         {
-            var target = _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, 1.0f, 0f);
-            _portableField.CameraEye = pedestalEye;
-            _portableField.CameraTarget = target;
-            _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
+            if (activePreset.PedestalEye is { } pedestalEye)
+            {
+                var target = _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, 1.0f, 0f);
+                _portableField.CameraEye = pedestalEye;
+                _portableField.CameraTarget = target;
+                _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
+            }
+            else if (_occluders.Length > 0)
+            {
+                const float Unbounded = 1e6f;
+                float minX = -Unbounded, minZ = -Unbounded, maxX = Unbounded, maxZ = Unbounded;
+                if (_areas.TryGetValue(_camera, out var area))
+                {
+                    minX = area.MinX; minZ = area.MinZ;
+                    maxX = area.MaxX; maxZ = area.MaxZ;
+                }
+                if (_cameraLock.TryGetValue(_camera, out var camLock))
+                {
+                    if ((camLock.Mask & 1) != 0) minX = maxX = camLock.Point.X;
+                    if ((camLock.Mask & 4) != 0) minZ = maxZ = camLock.Point.Z;
+                }
+                float near = Math.Clamp(activePreset.Distance * 0.2f, 0.5f, 1.5f);
+                ResolveFollowCameraOcclusion(activePreset, minX, maxX, minZ, maxZ, near);
+            }
         }
         EnterGroup();
         CheckTouch();
