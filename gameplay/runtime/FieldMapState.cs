@@ -598,6 +598,8 @@ public sealed class FieldMapState
         _camera = camera;
         if (_portableField == null) return;
         float pitch = preset.Pitch > 0f ? preset.Pitch : CameraPitch;
+        float near = Math.Clamp(preset.Distance * 0.2f, 0.5f, 1.5f);
+        _portableField.SetCameraPerspective(preset.Field, near, _cameraFar);
         _portableField.SetCameraGeometry(preset.Distance, preset.Field, DegToRad(preset.Azimuth), pitch);
         float ticks = !snap && _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
         _portableField.FollowCamera(_playerId.ToString(), ticks);
@@ -616,6 +618,42 @@ public sealed class FieldMapState
         }
         _portableField.SetCameraLimits(new Vector2(minX, minZ), new Vector2(maxX, maxZ));
         ApplyFog(camera);
+    }
+
+    /// <summary>
+    /// Switches between a low-angle 3/4 combat framing (during active battles) and the place's follow camera.
+    /// </summary>
+    public void SetBattleCamera(bool active)
+    {
+        if (_portableField == null) return;
+        if (!active)
+        {
+            _scriptedCamera = false;
+            _portableField.CameraScriptMode = false;
+            ApplyCamera();
+            return;
+        }
+        Vector3 playerPos = _playerId >= 0 && _portableField.HasActor(_playerId.ToString())
+            ? _portableField.ActorPosition(_playerId.ToString())
+            : PlayerPosition?.Position ?? Vector3.Zero;
+        Vector3 enemyPos = playerPos + new Vector3(0f, 0f, -3.5f);
+        float bestDist = float.PositiveInfinity;
+        foreach (var (_, actor) in _loaded)
+        {
+            if (!actor.Enemy || actor.Gone || !actor.Visible) continue;
+            if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_portableField.HasActor(nodeId)) continue;
+            var pos = _portableField.ActorPosition(nodeId);
+            float d = Vector3.DistanceSquared(playerPos, pos);
+            if (d > 0.01f && d < bestDist) { bestDist = d; enemyPos = pos; }
+        }
+        Vector3 mid = (playerPos + enemyPos) * 0.5f + new Vector3(0f, 1.1f, 0f);
+        Vector3 eye = mid + new Vector3(3.6f, 1.5f, 4.4f);
+        _scriptedCamera = true;
+        _portableField.CameraScriptMode = true;
+        _portableField.CameraEye = eye;
+        _portableField.CameraTarget = mid;
+        _portableField.SetCameraPerspective(42f, 0.2f, _cameraFar);
+        _portableField.SetCameraTransform(eye, mid, Vector3.UnitY);
     }
 
     private void ApplyFog(int camera)
