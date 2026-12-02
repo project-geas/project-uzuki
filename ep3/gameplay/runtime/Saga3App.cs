@@ -422,6 +422,7 @@ public sealed class Saga3App : IGameApp, ISceneHost
             portableSurfaces.Add(new PortableSurface
             {
                 TextureName = texName,
+                Blend = "opaque",
                 DoubleSided = true,
                 AlphaCutout = texName.Length > 0,
                 WrapU = true,

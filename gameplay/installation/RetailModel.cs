@@ -1097,7 +1097,9 @@ public static class RetailModel
             list[s] = new PortableSurface
             {
                 TextureName = src.TextureName,
+                Blend = "opaque",
                 Unlit = src.Unshaded,
+                Cull = "back",
                 Positions = positions,
                 Normals = normals,
                 Uvs = uvs,

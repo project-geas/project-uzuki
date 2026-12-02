@@ -83,18 +83,32 @@ public partial class GameplayRender : Node
             poker.Close();
             await Frames(2);
 
-            // 4. Enter Woglinde Place 240 and verify clean fog background, no ghost Uwamono actors, and walking
+            // 4. Enter Woglinde Place 240, verify camera-zone switching while walking across zones
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 240, 1);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 240.");
             await Frames(8);
+            int camBefore = title.Field.Camera;
             await Capture(Path.Combine(outDir, "saga-live-5-place240.png"), "Place240");
-            Input.ParseInputEvent(new InputEventAction { Action = "ui_left", Pressed = true });
-            await Frames(30);
+            Input.ParseInputEvent(new InputEventAction { Action = "ui_up", Pressed = true });
+            await Frames(35);
+            int camAfter = title.Field.Camera;
+            GD.Print($"GAMEPLAY_CAMERA_ZONE [Place240]: cam {camBefore} -> {camAfter}");
             await Capture(Path.Combine(outDir, "saga-live-6-place240-walk.png"), "Place240Walk");
-            Input.ParseInputEvent(new InputEventAction { Action = "ui_left", Pressed = false });
+            Input.ParseInputEvent(new InputEventAction { Action = "ui_up", Pressed = false });
             await Frames(2);
 
-            // 5. Trigger Place 9001 Battle UI and capture
+            // 5. Enter Woglinde Place 250 and Place 260 to verify indoor backface-culled cameras deeper in Episode 1
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 250, 1);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 250.");
+            await Frames(8);
+            await Capture(Path.Combine(outDir, "saga-live-7-place250.png"), "Place250");
+
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 260, 1);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 260.");
+            await Frames(8);
+            await Capture(Path.Combine(outDir, "saga-live-8-place260.png"), "Place260");
+
+            // 6. Trigger Place 9001 Battle UI and capture
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             await Frames(6);
