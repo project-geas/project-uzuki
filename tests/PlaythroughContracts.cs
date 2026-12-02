@@ -210,8 +210,11 @@ public partial class PlaythroughContracts : Node
             GD.Print($"PLAY: Won Place {nextField} battle in {rounds} turns (gold={field.State.Gold})");
             // The tutorial's three drones are worth 2 experience and a T, E and S point each, and no money (batdat's gain
             // records 115-117): the longplay's result screen shows each of the two +3 experience, 37 to the next level.
-            if (combat.RewardMoney != 0 || combat.Rewards.Count != 2 || combat.Rewards.Any(r => r.Gain.Experience != 3 || r.Gain.Tech < 1 || r.Levels != 0)
-                || combat.Rewards.Any(r => field.State.Vitals(r.Character).ToNextLevel(field.State.Units) != 37))
+            // The 6 experience is split among the members still standing: when the Drone's grenade fells one, the other
+            // takes it all (34 to the next level).
+            int standing = combat.Rewards.Count, share = standing > 0 ? 6 / standing : 0;
+            if (combat.RewardMoney != 0 || standing is < 1 or > 2 || combat.Rewards.Any(r => r.Gain.Experience != share || r.Gain.Tech < 1 || r.Levels != 0)
+                || combat.Rewards.Any(r => field.State.Vitals(r.Character).ToNextLevel(field.State.Units) != 40 - share))
                 throw new InvalidOperationException($"The tutorial battle's rewards differ from the retail's: {string.Join(", ", combat.Rewards)} money {combat.RewardMoney}.");
             // calcLvUp: a level grows each statistic toward the growth table's level-99 mark. Shion (3) starts her HP's
             // growth at 80 with 1,404 to reach, so level 2 adds (100 × 1,324 ÷ 98 + 25) ÷ 50 = 27, and strength
@@ -401,7 +404,8 @@ public partial class PlaythroughContracts : Node
                 combat2.ExecuteAction(rounds2 % 2 == 0 ? BattleActionKind.Tech : BattleActionKind.Attack);
                 rounds2++;
             }
-            int leadId = combat2.Party[0].CharacterId;
+            // Points go to the members still standing at the end, so the check follows one of them.
+            int leadId = (combat2.Party.FirstOrDefault(member => member.Alive) ?? combat2.Party[0]).CharacterId;
                         if (outcome2 != BattleOutcome.Victory)
                 throw new InvalidOperationException($"Expected Victory in second battle, got {outcome2}.");
             battle2.Source.Visible = false;
