@@ -182,7 +182,27 @@ public sealed class BattleSession
     /// The camera events an action plays, one after another over the frames (scenarioCam, camEventTurnStartSet): the
     /// battle's own state has already changed; these only show it.
     /// </summary>
-    private readonly Queue<(int Event, BattleCombatant? Source, int Technique, BattleCombatant? Other, int Frames)> _shows = new();
+    private readonly Queue<(int Event, BattleCombatant? Source, int Technique, BattleCombatant? Other, int Frames, Action? Start)> _shows = new();
+
+    /// <summary>
+    /// The motions the units are to play, by their number among the party and then the enemies, as unitMotSet names
+    /// them: number n is the n-th motion of the unit's battle pack; 1 is its stand, 4 a hit.
+    /// </summary>
+    private readonly List<(int Unit, int Motion, bool Loop)> _motions = new();
+
+    /// <summary>Hands over the motions the units are to start playing, oldest first.</summary>
+    public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeMotions()
+    {
+        var taken = _motions.ToArray();
+        _motions.Clear();
+        return taken;
+    }
+
+    private void Play(BattleCombatant unit, int motion, bool loop = false)
+    {
+        int index = _party.IndexOf(unit) is >= 0 and var member ? member : _enemies.IndexOf(unit) is >= 0 and var enemy ? _party.Count + enemy : -1;
+        if (index >= 0 && motion > 0) _motions.Add((index, motion, loop));
+    }
     private int _showFrames;
 
     /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
@@ -196,8 +216,12 @@ public sealed class BattleSession
     private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target)
     {
         bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, 90));
-        _shows.Enqueue((1, actor, technique, null, 30));
+        int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
+        // The user plays the technique's motion; the target is struck (unitCmdDmg's motion 4) part of the way through;
+        // both stand again (unitMotStandSet) when the camera turns away.
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, 40, () => Play(actor, motion)));
+        _shows.Enqueue((0, null, 0, null, 50, () => Play(target, 4)));
+        _shows.Enqueue((1, actor, technique, null, 30, () => { Play(actor, 1, loop: true); Play(target, 1, loop: true); }));
     }
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
@@ -207,7 +231,8 @@ public sealed class BattleSession
         if (_showFrames > 0) _showFrames--;
         else if (_shows.TryDequeue(out var show))
         {
-            CameraEvent(show.Event, show.Source, show.Technique, show.Other);
+            if (show.Event > 0) CameraEvent(show.Event, show.Source, show.Technique, show.Other);
+            show.Start?.Invoke();
             _showFrames = show.Frames;
         }
         _camera?.Script.Advance();
@@ -267,6 +292,7 @@ public sealed class BattleSession
         _targetFrames = _eyeFrames = 0;
         _shows.Clear();
         _showFrames = 0;
+        _motions.Clear();
         if (_catalog == null) return;
         if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
         {
@@ -756,7 +782,7 @@ public sealed class BattleSession
             var fighter = _stock[_stockAt];
             if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30));
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, null));
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);

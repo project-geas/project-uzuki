@@ -141,4 +141,16 @@ public sealed class RetailUnitTable
         int at = _techniques + (technique - 1) * TechniqueSize;
         return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 5] != 0;
     }
+
+    /// <summary>
+    /// The motion its user plays for technique <paramref name="technique"/> from the unit's own battle pack: its record's
+    /// twelfth byte (scenarioBatExecPhase30), or zero when the record's halfword at 0x14 names motions of their own,
+    /// which are not yet played.
+    /// </summary>
+    public int Motion(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd || BitConverter.ToInt16(_data, at + 0x14) != 0) return 0;
+        return (sbyte)_data[at + 0x0b];
+    }
 }

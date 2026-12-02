@@ -851,8 +851,10 @@ public sealed class FieldMapState
         var (centre, toward) = BattleFrame();
         var across = new Vector3(toward.Z, 0f, -toward.X);
         string playerKey = _playerId.ToString();
+        _battleUnits.Clear();
         foreach (var (model, place) in units)
         {
+            _battleUnits.Add(null);
             if (model.Length == 0 || Math.Abs(place) >= places.Length) continue;
             var (x, z) = places[Math.Abs(place)];
             var at = centre + toward * (place < 0 ? -x : x) + across * z;
@@ -865,6 +867,7 @@ public sealed class FieldMapState
                 _playerPositionBeforeBattle = _portableField.ActorPosition(playerKey);
                 _portableField.SetActorBasisTransform(playerKey, at, basis);
                 FollowFaces();
+                StandBattleUnit(playerKey, model);
                 continue;
             }
             if (!_catalog.HasAsset($"actor/{model}")) continue;
@@ -884,13 +887,32 @@ public sealed class FieldMapState
                 var rig = new RetailRigState(skeleton);
                 _rigs[id] = rig;
                 _portableField.BindActorRig(id, rig.BuildPortableRest());
-                // The unit stands in its battle pack's first motion, which loops while it waits for its turn.
-                if (_catalog.BattleMotionPack(model) is { } bytes && new RetailMotion.Pack(bytes) is { Count: > 0 } pack
-                    && pack.Motions[0] is { } stance && RetailJoint.SkeletonMatches(stance.Name, rig.Skeleton))
-                    rig.Play(stance, -1, -1, 1f, loop: true);
-                SyncRig(id, rig);
+                StandBattleUnit(id, model);
             }
         }
+    }
+
+    /// <summary>Each battle unit's actor and battle motion pack, by its number among the party and then the enemies.</summary>
+    private readonly List<(string Actor, RetailMotion.Pack Pack)?> _battleUnits = new();
+
+    /// <summary>Gives the battle's latest unit its battle pack and stands it in the pack's first motion, looping.</summary>
+    private void StandBattleUnit(string actor, string model)
+    {
+        if (_catalog?.BattleMotionPack(model) is not { } bytes || new RetailMotion.Pack(bytes) is not { Count: > 0 } pack) return;
+        _battleUnits[^1] = (actor, pack);
+        PlayBattleMotion(_battleUnits.Count - 1, 1, loop: true);
+    }
+
+    /// <summary>
+    /// Plays a battle unit's motion (unitMotSet): number <paramref name="motion"/> of its battle pack, from 1, when the
+    /// pack's motion moves the unit's own skeleton.
+    /// </summary>
+    public void PlayBattleMotion(int unit, int motion, bool loop)
+    {
+        if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || motion < 1 || motion > held.Pack.Count) return;
+        if (!_rigs.TryGetValue(held.Actor, out var rig) || held.Pack.Motions[motion - 1] is not { } curve || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        rig.Play(curve, -1, -1, 1f, loop);
+        SyncRig(held.Actor, rig);
     }
 
     /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
@@ -903,6 +925,14 @@ public sealed class FieldMapState
             _portableField.RemoveActor(id);
         }
         _battleActors.Clear();
+        _battleUnits.Clear();
+        // The player stands in the field's own idle again.
+        if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
+            && _rigs.TryGetValue(_playerId.ToString(), out var playerRig) && RetailJoint.SkeletonMatches(idle.Name, playerRig.Skeleton))
+        {
+            playerRig.Play(idle, -1, -1, 1f, loop: true);
+            SyncRig(_playerId.ToString(), playerRig);
+        }
         if (_playerBeforeBattle is { } before && _portableField.HasActor(_playerId.ToString()))
             _portableField.SetActorBasisTransform(_playerId.ToString(), _playerPositionBeforeBattle, before);
         _playerBeforeBattle = null;

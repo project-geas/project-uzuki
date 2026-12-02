@@ -233,6 +233,7 @@ public sealed class GameSession : IDisposable
         {
             Battle.Step();
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target);
+            foreach (var (unit, motion, loop) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop);
         }
         if (Stage == GameStage.Field && !Battle.Active && _field.PendingBattle is { } encounter)
         {
