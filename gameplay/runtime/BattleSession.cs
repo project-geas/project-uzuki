@@ -281,6 +281,22 @@ public sealed class BattleSession
     }
 
     /// <summary>Hands over the motions the units are to start playing, oldest first.</summary>
+    /// <summary>
+    /// The effects the battle has started since last asked (scenarioEffCall): each effect's number, the unit that
+    /// uses it and the unit it reaches, numbered among the party and then the enemies.
+    /// </summary>
+    /// <summary>The size class of battle unit <paramref name="number"/> (its parameter 13), by which an effect finds its middle.</summary>
+    public int UnitSize(int number) => UnitParameter(number, 13);
+
+    public IReadOnlyList<(int Effect, int Source, int Target)> TakeEffects()
+    {
+        var taken = _effectsStarted.ToArray();
+        _effectsStarted.Clear();
+        return taken;
+    }
+
+    private readonly List<(int Effect, int Source, int Target)> _effectsStarted = new();
+
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeMotions()
     {
         var taken = _motions.ToArray();
@@ -339,7 +355,14 @@ public sealed class BattleSession
         int length = timing is { } known ? Math.Max(2, known.Frames * 2) : 90;
         int[] hits = timing is { Hits.Length: > 0 } struck ? struck.Hits.Select(frame => Math.Clamp(frame * 2, 1, length)).Order().ToArray() : new[] { timing != null ? length : 40 };
         int at = hits[0];
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () => Play(actor, motion)));
+        // The technique's effect starts with its motion, on the unit it reaches (scenarioBatExecPhase30).
+        int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () =>
+        {
+            Play(actor, motion);
+            if (effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                _effectsStarted.Add((effect, source, reached));
+        }));
         for (int hit = 0; hit < hits.Length; hit++)
         {
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);

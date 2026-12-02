@@ -184,9 +184,9 @@ public sealed class RetailEffect
         /// <summary>The reference the script names the colour table of the picture by.</summary>
         public int Colours { get; init; }
         /// <summary>The chunk of the picture in the file of the effect, when the reference names one of it.</summary>
-        public int Image { get; init; } = None;
+        public int Image { get; set; } = None;
         /// <summary>The chunk of the colour table in the file of the effect, when the reference names one of it.</summary>
-        public int Table { get; init; } = None;
+        public int Table { get; set; } = None;
         /// <summary>The record the picture gives way to: -1 for the next one, -2 to stop, or the record to hold at.</summary>
         public int Jump { get; init; } = -1;
     }
@@ -246,7 +246,12 @@ public sealed class RetailEffect
     /// </summary>
     /// <param name="data">The bytes of the file of the effect.</param>
     /// <param name="name">The effect's name, as the retail names it ("ef10001").</param>
-    public static RetailEffect Read(byte[] data, string name)
+    /// <param name="banks">
+    /// The banks of pictures the battle loads, by the number of the list a reference's high byte chooses
+    /// (sresDataMapping): a picture the effect's own file does not hold is looked up in the bank of its list, and
+    /// kept under its whole reference.
+    /// </param>
+    public static RetailEffect Read(byte[] data, string name, IReadOnlyDictionary<int, byte[]>? banks = null)
     {
         ushort[] words = Array.Empty<ushort>();
         var pictures = new Dictionary<int, (int Width, int Height, int Bits, byte[] Data)>();
@@ -268,13 +273,35 @@ public sealed class RetailEffect
             }
         }
         var slots = ReadSlots(words);
-        // The pictures the particles wear are the ones the script names by a reference to the file of the effect.
+        var banked = new Dictionary<int, (Dictionary<int, (int Width, int Height, int Bits, byte[] Data)> Pictures, Dictionary<int, byte[]> Colours)>();
+        // The pictures the particles wear are the ones the script names by a reference to the file of the effect, or
+        // to a bank the battle loads.
         var drawn = new List<Picture>();
         var seen = new HashSet<int>();
         foreach (Slot slot in slots)
             foreach (Line line in slot.Lines)
                 foreach (Worn worn in line.Worn)
                 {
+                    if (!(worn.Image != None && worn.Table != None && pictures.ContainsKey(worn.Image) && colours.ContainsKey(worn.Table))
+                        && worn.Picture >> 8 == worn.Colours >> 8 && banks != null && banks.TryGetValue(worn.Picture >> 8, out var bank))
+                    {
+                        if (!banked.TryGetValue(worn.Picture >> 8, out var held))
+                        {
+                            held = (new(), new());
+                            foreach (Chunk chunk in Chunks(bank))
+                                if (chunk.Kind is PictureKind or PackedPictureKind) held.Pictures[chunk.Id] = (chunk.Width, chunk.Height, chunk.Bits, chunk.Data);
+                                else if (chunk.Kind == ColourKind) held.Colours[chunk.Id] = chunk.Data;
+                            banked[worn.Picture >> 8] = held;
+                        }
+                        if (held.Pictures.TryGetValue(worn.Picture & 0xff, out var shown) && held.Colours.TryGetValue(worn.Colours & 0xff, out var tinted))
+                        {
+                            worn.Image = worn.Picture;
+                            worn.Table = worn.Colours;
+                            if (seen.Add(worn.Image * 0x10000 + worn.Table))
+                                drawn.Add(new Picture { Id = worn.Image, Colours = worn.Table, Width = shown.Width, Height = shown.Height, Pixels = Pixels(shown, tinted) });
+                        }
+                        continue;
+                    }
                     if (worn.Image == None || worn.Table == None) continue;
                     if (!pictures.TryGetValue(worn.Image, out var image)) continue;
                     if (!colours.TryGetValue(worn.Table, out var table)) continue;
@@ -357,7 +384,8 @@ public sealed class RetailEffect
             End = end,
             Count = count,
             Flags = flags,
-            Gravity = words[header + 2],
+            // The retail reads the gravity as a signed word: 65535 lifts the particles.
+            Gravity = (short)words[header + 2],
             Collision = words[header + 3],
             Height = words[header + 4],
         };
@@ -626,9 +654,10 @@ public sealed class RetailEffect
         {
             // The eight-bit tables of the retail are held in the order of the GS: inside every group of thirty two
             // the eighth to the fifteenth entry and the sixteenth to the twenty third are swapped.
+            // A sixteen-colour table is held as it is.
             int at = i;
-            if (i >= 8 && i < 16) at = i + 8;
-            else if (i >= 16 && i < 24) at = i - 8;
+            if (image.Bits == 8 && i >= 8 && i < 16) at = i + 8;
+            else if (image.Bits == 8 && i >= 16 && i < 24) at = i - 8;
             if (at * 4 + 3 >= table.Length) continue;
             colours[i * 4] = table[at * 4];
             colours[i * 4 + 1] = table[at * 4 + 1];

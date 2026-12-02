@@ -228,6 +228,8 @@ public sealed class FieldMapState
         public bool NoAttach { get; set; }
         public bool Called { get; set; }
         public bool Shown { get; set; }
+        /// <summary>Whether the effect moves on every other frame, as the battle's own motions do.</summary>
+        public bool Battle { get; init; }
         /// <summary>Portable billboard group id in <see cref="IPortableFieldPresentation"/>.</summary>
         public string GroupId { get; init; } = "";
         /// <summary>Godot-free particle simulation driving this effect.</summary>
@@ -1035,6 +1037,60 @@ public sealed class FieldMapState
         else _weaponCues.Remove(held.Actor);
     }
 
+    /// <summary>
+    /// Plays effect <paramref name="number"/> (the effect table's numbering) where battle unit <paramref name="target"/>
+    /// stands, turned the way battle unit <paramref name="source"/> faces (sefCreateEffect, as scenarioEffCall starts it
+    /// with the user and the unit it reaches).
+    /// </summary>
+    public void PlayBattleEffect(int number, int source, int target, int userSize)
+    {
+        if (_portableField == null || _catalog?.Effect(number) is not { } definition) return;
+        if (target < 0 || target >= _battleUnits.Count || _battleUnits[target] is not { } reached) return;
+        string? caster = source >= 0 && source < _battleUnits.Count && _battleUnits[source] is { } user ? user.Actor : null;
+        string aimed = reached.Actor;
+        int size = userSize;
+        // The effect counts its points in the world (sefGetPoint): from the unit it reaches (0x100, and its points from
+        // 0x101), from the user (0x200, and its points from 0x201), or from the user's weapon (0x400). The longplay
+        // shows a technique's blast on the unit it reaches, with the user's own place the user. A point a track names
+        // on neither is the place of the unit it reaches.
+        System.Numerics.Matrix4x4? Anchor(int mode)
+        {
+            // 0x211 is the middle of the user, a higher point on a large one.
+            if (mode == 0x211) mode = size < 2 ? 0x210 : 0x20f;
+            string? actor = mode is >= 0x100 and < 0x200 ? aimed : mode is >= 0x200 and < 0x300 ? caster : mode >= 0x400 && mode < 0x800 ? caster : null;
+            if (actor == null) return _portableField!.ActorWorldMatrix(aimed);
+            var frame = _portableField!.ActorWorldMatrix(actor);
+            int point = mode & 0xff;
+            if (point == 0 || mode >= 0x400) return frame;
+            // A point is one of the unit's accessories from the eighth (sefGetNullPosition), or twenty hundredths above
+            // its feet when it has none.
+            var held = _rigs.TryGetValue(actor, out var rig) && rig.AccessoryJoint(point - 1 + 8) is >= 0 and var joint
+                ? (new RetailJoint.JointTransform(
+                    new RetailJoint.JointBasis(new Vector3(frame.M11, frame.M12, frame.M13), new Vector3(frame.M21, frame.M22, frame.M23), new Vector3(frame.M31, frame.M32, frame.M33)),
+                    new Vector3(frame.M41, frame.M42, frame.M43)) * rig.JointPose(joint)).Origin
+                : Vector3.Transform(new Vector3(0f, 20f * EffectDefinition.Hundredth, 0f), frame);
+            frame.Translation = held;
+            return frame;
+        }
+        var effect = new Effect
+        {
+            Id = number,
+            GroupId = $"battle_effect_{number}_{_effectCounter++}",
+            Sim = new EffectSimulation { Definition = definition, Anchor = Anchor, AnchorUnit = 0.1f },
+            Battle = true,
+            Called = true,
+            Shown = true,
+        };
+        effect.Sim.Rewind();
+        effect.Sim.Shown = true;
+        var key = new object();
+        _effects[key] = effect;
+        _battleEffects.Add(key);
+    }
+
+    /// <summary>The effects the battle has started, which leave with it.</summary>
+    private readonly List<object> _battleEffects = new();
+
     /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
     public void LeaveBattle()
     {
@@ -1051,6 +1107,9 @@ public sealed class FieldMapState
         _weaponCues.Clear();
         _battleModels.Clear();
         _battleFrame = null;
+        foreach (var key in _battleEffects)
+            if (_effects.Remove(key, out var ended)) _portableField.ClearEffectBillboards(ended.GroupId);
+        _battleEffects.Clear();
         // The player stands in the field's own idle again.
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
             && _rigs.TryGetValue(_playerId.ToString(), out var playerRig) && RetailJoint.SkeletonMatches(idle.Name, playerRig.Skeleton))
@@ -1232,7 +1291,7 @@ public sealed class FieldMapState
         if (OverlayOpen)
         {
             DrawWindow();
-            if (_battleUnits.Count > 0) AdvanceRigs(delta);
+            if (_battleUnits.Count > 0) { AdvanceRigs(delta); StepEffects(); }
             return;
         }
         if (Script != null)
@@ -2140,11 +2199,16 @@ public sealed class FieldMapState
         _portableField.SetActorRigPose(actorId, poses);
     }
 
+    private int _effectFrame;
+
     private void StepEffects()
     {
         if (_portableField == null || _catalog == null) return;
+        _effectFrame++;
         foreach (var effect in _effects.Values)
         {
+            // The battle steps its effects thirty times a second, as it steps its units' motions.
+            if (effect.Battle && _effectFrame % 2 == 0) continue;
             effect.Sim.Step();
             if (!_effectsDrawn || !effect.Sim.Shown)
             {

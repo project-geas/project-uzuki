@@ -226,6 +226,18 @@ public sealed class RetailUnitTable
     /// twelfth byte (scenarioBatExecPhase30), or zero when the record's halfword at 0x14 names motions of their own,
     /// which are not yet played.
     /// </summary>
+    /// <summary>
+    /// The effect technique <paramref name="technique"/> plays on each unit it reaches (scenarioEffCall, the record's
+    /// halfword 0x16), numbered as the effect table numbers them; 0 when it plays none.
+    /// </summary>
+    public int TechniqueCount => (_techniqueEnd - _techniques) / TechniqueSize;
+
+    public int Effect(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : BitConverter.ToInt16(_data, at + 0x16);
+    }
+
     public int Motion(int technique)
     {
         int at = _techniques + (technique - 1) * TechniqueSize;

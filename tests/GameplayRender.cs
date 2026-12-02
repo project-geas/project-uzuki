@@ -131,6 +131,8 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-3-battle.png"), "Battle");
             // Shion's and KOS-MOS's turns, then the stock's Drone takes its own: its think code picks a technique and a
             // member of the party, so the party is hurt before the turn comes back.
+            // The player reads the tutorial's messages through before choosing, as the longplay does.
+            for (int read = 0; read < 12 && title.Session.Battle.Message != null; read++) { title.Session.Battle.Confirm(); await Frames(30); }
             int before = title.Session.Battle.Party.Sum(member => member.Hp);
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             // The attack is shown through its technique's camera (the battle map's camera event 2).

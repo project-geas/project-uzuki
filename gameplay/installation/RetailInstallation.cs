@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 32;
+    public const int Schema = 33;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -424,7 +424,10 @@ public sealed class RetailInstallation
                 // overlay reads them. It is kept as the disc holds it and read by the game state.
                 {
                     var table = data.Read(Wol.Games.Saga.Runtime.RetailUnitTable.Member);
-                    _ = new Wol.Games.Saga.Runtime.RetailUnitTable(table);
+                    var units = new Wol.Games.Saga.Runtime.RetailUnitTable(table);
+                    // Each technique plays an effect of the same table the scripts name theirs from (scenarioEffCall).
+                    for (int technique = 1; technique <= units.TechniqueCount; technique++)
+                        if (units.Effect(technique) > 0) effects.Add(units.Effect(technique));
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";
@@ -750,6 +753,23 @@ public sealed class RetailInstallation
     {
         byte[] table = data.Read("simajiri/seffect.esp");
         var names = new JsonObject();
+        // The banks of pictures the battle loads (sresDataMapping): the first list is the common bank, the second the
+        // default bank, and a character's own effects wear the bank they are packed in, which the battle loads into
+        // the list of the member who uses them. The bank of every packed effect is found by the scripts it holds.
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string bank in data.Paths.Where(path => path.StartsWith("simajiri/esp/", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+        {
+            byte[] packed = data.Read(bank);
+            for (int at = 0; at + 0x40 <= packed.Length;)
+            {
+                int size = BitConverter.ToInt32(packed, at), kind = BitConverter.ToInt16(packed, at + 8);
+                if (kind == 10) owners.TryAdd(System.Text.Encoding.Latin1.GetString(packed, at + 20, 44).Split('\0')[0], bank);
+                if (kind is 1 or 2) at += 0x40;
+                else if (kind == 0 || size == 0) break;
+                else at += size;
+            }
+        }
+        byte[] defaults = data.Read("simajiri/esp/default.esp");
         foreach (int number in numbers)
         {
             if (number < 0 || (number + 1) * 16 > table.Length) continue;
@@ -759,7 +779,9 @@ public sealed class RetailInstallation
             // The file of the effect: the disc holds it beside the other effects, under the name of the table.
             string member = $"simajiri/esd/{name}.esd";
             if (!data.Contains(member)) continue;
-            var effect = RetailEffect.Read(data.Read(member), name);
+            var banks = new Dictionary<int, byte[]> { [1] = defaults };
+            if (owners.TryGetValue(name + ".esd", out var owner)) banks[2] = data.Read(owner);
+            var effect = RetailEffect.Read(data.Read(member), name, banks);
             Directory.CreateDirectory(Path.Combine(stage, "effect", name));
             foreach (var picture in effect.Pictures)
             {

@@ -32,6 +32,21 @@ public sealed class EffectSimulation
 
     public EffectDefinition? Definition { get; set; }
     public Vector3 Size { get; set; } = Vector3.One;
+
+    /// <summary>
+    /// The place a track counts its points from (sefGetPoint): given the number the track's first prefix names, the
+    /// transform of the user, of the unit it reaches or of a point on either, in the effect's own space; null when the
+    /// number names the effect's own place.
+    /// </summary>
+    public Func<int, Matrix4x4?>? Anchor { get; set; }
+
+    /// <summary>
+    /// The size, in units of the scene, of a unit a track counts a point from an anchor in. The battle's longplay puts
+    /// Shion's blast (c_so01: ten above the unit it reaches) at the middle of the unit, so a battle counts these points
+    /// in tenths; the effect's own places are hundredths.
+    /// </summary>
+    public float AnchorUnit { get; set; } = EffectDefinition.Hundredth;
+
     public bool Shown { get; set; }
     public int Flags { get; set; }
     public int Particles => _lines.Sum(running => running.Count);
@@ -132,13 +147,18 @@ public sealed class EffectSimulation
         public bool Tick(List<EffectSprite> output)
         {
             _tick++;
-            Vector3 position = new(Line.Position.Value(_tick, 0), Line.Position.Value(_tick, 1), Line.Position.Value(_tick, 2));
-            Vector3 target = new(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2));
+            // The retail counts the places of an effect in hundredths of a unit, as it counts the speeds of its particles.
+            Vector3 position = Placed(Line.Position, new Vector3(Line.Position.Value(_tick, 0), Line.Position.Value(_tick, 1), Line.Position.Value(_tick, 2)) * EffectDefinition.Hundredth);
+            Vector3 target = Placed(Line.Target, new Vector3(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2)) * EffectDefinition.Hundredth);
             Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
+            // A direction that names a unit or a point on one sends the particles away from it.
+            if (Line.Direction.Prefix.Count > 0 && Line.Direction.Prefix[0] >= 0x100 && Sim.Anchor?.Invoke(Line.Direction.Prefix[0]) is { } toward)
+                direction = position - toward.Translation;
             float speed = Line.Speed.Value(_tick) * 0.01f;
             int made = (int)Line.Particles.Value(_tick);
             int interval = (int)Line.Interval.Value(_tick);
-            if (interval > 0 && _counter % interval == 0 && made > 0)
+            // A line makes its particles from its start to its end; those it made live out their lives after it.
+            if ((_end < 0 || _tick <= _end) && interval > 0 && _counter % interval == 0 && made > 0)
                 for (int i = 0; i < made; i++) Make(position, target, direction, speed);
             _counter++;
             if (_counter > 0x3ff) _counter = 1;
@@ -147,6 +167,12 @@ public sealed class EffectSimulation
             if (_end >= 0 && _tick > _end && (Line.Count == 0 || _particles.Count == 0)) return false;
             return true;
         }
+
+        /// <summary>A track's point, counted from the place the track's first prefix names.</summary>
+        private Vector3 Placed(EffectDefinition.Track track, Vector3 point) =>
+            track.Prefix.Count > 0 && Sim.Anchor?.Invoke(track.Prefix[0]) is { } from
+                ? Vector3.Transform(point / EffectDefinition.Hundredth * Sim.AnchorUnit, from)
+                : point;
 
         private void Make(Vector3 position, Vector3 target, Vector3 direction, float speed)
         {
@@ -213,7 +239,7 @@ public sealed class EffectSimulation
                 Vector3 to = _target - _position;
                 return to.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(to);
             }
-            if (mode == 0) return _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
+            if (mode == 0 || mode >= 0x100 && _running.Sim.Anchor != null) return _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
             return Forward;
         }
 
