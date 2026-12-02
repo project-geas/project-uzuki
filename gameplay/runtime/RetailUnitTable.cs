@@ -169,6 +169,20 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// Character <paramref name="number"/>'s growth (the table's section 15, dataParaTblGet): sixteen halfwords, the
+    /// eight statistics a character grows from (strength, vitality, ether attack, ether defence, dexterity, evasion,
+    /// HP and EP) and then the eight it grows toward by level 99; null when the table has no such character.
+    /// </summary>
+    public short[]? Growth(int number)
+    {
+        int at = Section(15) + (number - 1) * 32;
+        if (number < 1 || Section(15) == 0 || at + 32 > _data.Length) return null;
+        var growth = new short[16];
+        for (int index = 0; index < 16; index++) growth[index] = BitConverter.ToInt16(_data, at + 2 * index);
+        return growth;
+    }
+
+    /// <summary>
     /// The experience level <paramref name="level"/> asks before the next (dataExpTblGet): the fifteenth section (word 14)
     /// is a word for each level, so level 1 asks 40, level 2 asks 90 more and so on.
     /// </summary>

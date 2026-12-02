@@ -211,8 +211,18 @@ public sealed class BattleSession
             25 => (0x20, 1),
             _ => (-1, 0),
         };
+        var grown = _party.Contains(unit) && _state != null && unit.CharacterId > 0 ? _state.Vitals(unit.CharacterId) : null;
         return parameter switch
         {
+            0 when grown != null => grown.MaxHp,
+            1 when grown != null => grown.MaxEp,
+            2 when grown != null => grown.Attack,
+            3 when grown != null => grown.Defense,
+            4 when grown != null => grown.EtherAttack,
+            5 when grown != null => grown.EtherDefense,
+            6 when grown != null => grown.Dexterity,
+            7 when grown != null => grown.Evasion,
+            12 when grown != null => grown.Level,
             20 => unit.Hp,
             21 => unit.Ep,
             22 => unit.CharacterId,
@@ -647,7 +657,13 @@ public sealed class BattleSession
                 if (state.Units?.Numbered(member.Character) is { } record)
                 {
                     fighter.Agility = record.Agility;
-                    fighter.Record = record;
+                    // The party fights with the statistics its levels have grown to, not the table's first ones.
+                    var grown = state.Vitals(member.Character);
+                    fighter.Record = record with
+                    {
+                        Hp = grown.MaxHp, Ep = grown.MaxEp, Strength = grown.Attack, Vitality = grown.Defense,
+                        EtherAttack = grown.EtherAttack, EtherDefense = grown.EtherDefense,
+                    };
                     fighter.Equipment = state.Units.Equipment(member.Character);
                 }
                 _party.Add(fighter);

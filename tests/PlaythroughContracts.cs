@@ -213,6 +213,14 @@ public partial class PlaythroughContracts : Node
             if (combat.RewardMoney != 0 || combat.Rewards.Count != 2 || combat.Rewards.Any(r => r.Gain.Experience != 3 || r.Gain.Tech < 1 || r.Levels != 0)
                 || combat.Rewards.Any(r => field.State.Vitals(r.Character).ToNextLevel(field.State.Units) != 37))
                 throw new InvalidOperationException($"The tutorial battle's rewards differ from the retail's: {string.Join(", ", combat.Rewards)} money {combat.RewardMoney}.");
+            // calcLvUp: a level grows each statistic toward the growth table's level-99 mark. Shion (3) starts her HP's
+            // growth at 80 with 1,404 to reach, so level 2 adds (100 × 1,324 ÷ 98 + 25) ÷ 50 = 27, and strength
+            // (8 toward 79) adds (100 × 71 ÷ 98 + 25) ÷ 50 = 1.
+            var grower = new GameState { Units = field.State.Units };
+            var shion = grower.Vitals(3);
+            int hpBefore = shion.MaxHp, strengthBefore = shion.Attack;
+            if (shion.AwardProgress(40, 0, 0, 0, grower.Units) != 1 || shion.MaxHp != hpBefore + 27 || shion.Attack != strengthBefore + 1)
+                throw new InvalidOperationException($"Shion's level 2 should add 27 HP and 1 strength: level {shion.Level}, HP {hpBefore} -> {shion.MaxHp}, strength {strengthBefore} -> {shion.Attack}.");
 
             int postEvent = BattleRules.PostBattleEvent(nextField);
             if (postEvent != 1020) throw new InvalidOperationException($"Expected PostBattleEvent(9001) == 1020, got {postEvent}.");

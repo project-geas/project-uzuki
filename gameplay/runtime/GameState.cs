@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -111,6 +112,16 @@ public sealed class GameState
         public int Ep { get; set; }
         public int Attack { get; set; }
         public int Defense { get; set; }
+        public int EtherAttack { get; set; }
+        public int EtherDefense { get; set; }
+        public int Dexterity { get; set; }
+        public int Evasion { get; set; }
+
+        /// <summary>
+        /// Where each of the eight statistics a level raises stands on its way to its level-99 mark (calcLvUp), in the
+        /// growth table's order: strength, vitality, ether attack, ether defence, dexterity, evasion, HP and EP.
+        /// </summary>
+        public int[] Growth { get; } = new int[8];
         public string Weapon { get; set; } = "Standard";
         public int WeaponBonus { get; set; }
         public string Armor { get; set; } = "Uniform";
@@ -149,12 +160,40 @@ public sealed class GameState
             EtherPoints = Math.Min(9_999, EtherPoints + Math.Max(0, ePts));
             SkillPoints = Math.Min(9_999, SkillPoints + Math.Max(0, sPts));
             int gained = 0;
+            short[]? growth = units?.Growth(CharacterId);
             while (units != null && Level < 99 && units.LevelExperience(Level) > 0 && ToNextLevel(units) == 0)
             {
                 Level++;
                 gained++;
+                if (growth != null) Grow(growth);
             }
             return gained;
+        }
+
+        /// <summary>
+        /// Raises the statistics for the level just reached as calcLvUp does: each one's place on its way moves by
+        /// (100 × what is left to its level-99 mark ÷ (100 − the level) + 25) ÷ 50, and the statistic rises by as much,
+        /// to at most 999 (99 for dexterity, evasion and EP, 9,999 for HP).
+        /// </summary>
+        private void Grow(short[] growth)
+        {
+            for (int stat = 0; stat < 8; stat++)
+            {
+                int before = Growth[stat];
+                Growth[stat] = before + ((100 * ((ushort)growth[8 + stat] - before)) / (100 - Level) + 25) / 50;
+                int rise = Growth[stat] - before;
+                switch (stat)
+                {
+                    case 0: Attack = Math.Min(999, Attack + rise); break;
+                    case 1: Defense = Math.Min(999, Defense + rise); break;
+                    case 2: EtherAttack = Math.Min(999, EtherAttack + rise); break;
+                    case 3: EtherDefense = Math.Min(999, EtherDefense + rise); break;
+                    case 4: Dexterity = Math.Min(99, Dexterity + rise); break;
+                    case 5: Evasion = Math.Min(99, Evasion + rise); break;
+                    case 6: MaxHp = Math.Min(9_999, MaxHp + rise); break;
+                    case 7: MaxEp = Math.Min(99, MaxEp + rise); break;
+                }
+            }
         }
 
         public bool SpendTechUpgrade(int cost = 20)
@@ -232,7 +271,16 @@ public sealed class GameState
         if (_vitals.TryGetValue(characterId, out var existing)) return existing;
         var created = Units?.Numbered(characterId) is { } unit
             ? new CharacterVitals(characterId, CharacterName(characterId), unit.Hp, unit.Ep, unit.Strength, unit.Vitality)
+            {
+                EtherAttack = unit.EtherAttack,
+                EtherDefense = unit.EtherDefense,
+                Dexterity = Units.Field(characterId, 0x0c, 1),
+                Evasion = Units.Field(characterId, 0x0d, 1),
+            }
             : new CharacterVitals(characterId, CharacterName(characterId), 190, 50, 22, 10);
+        // dataPlUnitInit: a character's growth starts from the table's first eight marks.
+        if (Units?.Growth(characterId) is { } growth)
+            for (int stat = 0; stat < 8; stat++) created.Growth[stat] = growth[stat];
         _vitals[characterId] = created;
         return created;
     }
@@ -388,6 +436,11 @@ public sealed class GameState
                 ["ep"] = v.Ep,
                 ["atk"] = v.Attack,
                 ["def"] = v.Defense,
+                ["eatk"] = v.EtherAttack,
+                ["edef"] = v.EtherDefense,
+                ["dex"] = v.Dexterity,
+                ["eva"] = v.Evasion,
+                ["growth"] = new JsonArray(v.Growth.Select(g => (JsonNode)g).ToArray()),
                 ["weapon"] = v.Weapon,
                 ["weapon_bonus"] = v.WeaponBonus,
                 ["armor"] = v.Armor,
@@ -471,6 +524,12 @@ public sealed class GameState
                 if (entry["max_ep"] != null) v.MaxEp = Math.Max(0, (int)entry["max_ep"]!);
                 if (entry["atk"] != null) v.Attack = Math.Max(1, (int)entry["atk"]!);
                 if (entry["def"] != null) v.Defense = Math.Max(0, (int)entry["def"]!);
+                if (entry["eatk"] != null) v.EtherAttack = Math.Max(0, (int)entry["eatk"]!);
+                if (entry["edef"] != null) v.EtherDefense = Math.Max(0, (int)entry["edef"]!);
+                if (entry["dex"] != null) v.Dexterity = Math.Max(0, (int)entry["dex"]!);
+                if (entry["eva"] != null) v.Evasion = Math.Max(0, (int)entry["eva"]!);
+                if (entry["growth"] is JsonArray savedGrowth)
+                    for (int stat = 0; stat < Math.Min(8, savedGrowth.Count); stat++) v.Growth[stat] = (int)savedGrowth[stat]!;
                 if (entry["weapon"] != null) v.Weapon = (string)entry["weapon"]!;
                 if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;
                 if (entry["armor"] != null) v.Armor = (string)entry["armor"]!;
