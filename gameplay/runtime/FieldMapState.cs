@@ -1296,19 +1296,19 @@ public sealed class FieldMapState
             var square = new PortableSurface
             {
                 TextureName = RetailInstallation.BattleMarkerPicture, Unshaded = true, Unlit = true, DoubleSided = true, Mipmapped = false,
-                Positions = new[] { new Vector3(-0.5f, 0f, -0.5f), new Vector3(0.5f, 0f, -0.5f), new Vector3(-0.5f, 0f, 0.5f), new Vector3(0.5f, 0f, 0.5f) },
-                Normals = new[] { Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY },
-                Uvs = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f) },
-                Colours = new[] { new Rgba32(255, 255, 255, 255), new Rgba32(255, 255, 255, 255), new Rgba32(255, 255, 255, 255), new Rgba32(255, 255, 255, 255) },
-                Indices = new[] { 0, 1, 2, 1, 3, 2 },
+                // Two triangles of the quad's corners (−x−z, +x−z, −x+z and +x−z, +x+z, −x+z), as a list.
+                Positions = new[] { new Vector3(-0.5f, 0f, -0.5f), new Vector3(0.5f, 0f, -0.5f), new Vector3(-0.5f, 0f, 0.5f), new Vector3(0.5f, 0f, -0.5f), new Vector3(0.5f, 0f, 0.5f), new Vector3(-0.5f, 0f, 0.5f) },
+                Normals = Enumerable.Repeat(Vector3.UnitY, 6).ToArray(),
+                Uvs = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 1f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(0f, 1f) },
+                Colours = Enumerable.Repeat(new Rgba32(255, 255, 255, 255), 6).ToArray(),
             };
-            // The GS mixes it by its texels' alpha in the values it shows, where a texel of alpha a lets 1 - a of the floor
-            // through; the field mixes in linear light, where that share of a bright floor comes to about (1 - a)^2.2, so
-            // each texel takes the alpha that lets the PS2's share through.
+            // The GS mixes it by its texels' alpha in the values it shows: over the longplay's floor (173, 189, 208) the
+            // marker's dark red at 0.31 reads (151, 139, 161) (922 s). The field mixes in linear light, where the same mix
+            // over its brighter floor takes about 1 - (1 - a)^1.9 of the texel.
             var picture = _loadImage(RetailInstallation.BattleMarkerPicture);
             var pixels = (byte[])picture.Pixels.Clone();
             for (int texel = 3; texel < pixels.Length; texel += 4)
-                if (pixels[texel] > 0) pixels[texel] = (byte)Math.Round(255 * (1 - Math.Pow(1 - pixels[texel] / 255.0, 2.2)));
+                if (pixels[texel] > 0) pixels[texel] = (byte)Math.Round(255 * (1 - Math.Pow(1 - pixels[texel] / 255.0, 1.9)));
             var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal)
                 { [RetailInstallation.BattleMarkerPicture] = new RasterImage(picture.Width, picture.Height, picture.Format, pixels) };
             if (!_portableField.LoadModels(new[] { new PortableModel { Surfaces = new[] { square } } }, textures)
