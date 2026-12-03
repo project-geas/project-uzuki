@@ -77,6 +77,8 @@ public sealed class RetailRigState
     }
 
     public string Skeleton => _skeleton.Name;
+    /// <summary>The skeleton's body joints, the joints its motions move.</summary>
+    public int Body => _skeleton.Body;
     public int Bones => _joints.Length;
     public int Head => _head;
     public int Face => _face;

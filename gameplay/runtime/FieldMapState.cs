@@ -1042,12 +1042,15 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Plays a battle unit's motion (unitMotSet): number <paramref name="motion"/> of its battle pack, from 1, when the
-    /// pack's motion moves the unit's own skeleton.
+    /// pack's motion moves the unit's own skeleton. The pack is the model's own (dataUnitFileLoad), and a motion may
+    /// carry an older name for the skeleton (the Attack Drone's FEMA001 moves by UTMA003): one moving as many joints
+    /// as the skeleton's body has moves it.
     /// </summary>
     public void PlayBattleMotion(int unit, int motion, bool loop)
     {
         if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || motion < 1 || motion > held.Pack.Count) return;
-        if (!_rigs.TryGetValue(held.Actor, out var rig) || held.Pack.Motions[motion - 1] is not { } curve || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        if (!_rigs.TryGetValue(held.Actor, out var rig) || held.Pack.Motions[motion - 1] is not { } curve
+            || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count != rig.Body) return;
         rig.Play(curve, -1, -1, 1f, loop);
         SyncRig(held.Actor, rig);
         if (_weaponsDrawn.ContainsKey(held.Actor) && _battleModels.GetValueOrDefault(held.Actor) is { } model
