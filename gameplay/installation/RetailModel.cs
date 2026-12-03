@@ -1213,7 +1213,12 @@ public static class RetailModel
     /// <summary>Converts retail surfaces into a backend-free <see cref="PortableModel"/> preserving PS2 GS overbright vertex colours and CW front-face winding.</summary>
     /// <param name="culled">Whether the back faces are left out. The retail draws a map's faces from both sides (the opening's
     /// buildings show their walls from within), and a character's from the front only.</param>
-    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true)
+    /// <param name="lit">
+    /// Whether the surfaces the retail lights take the scene's lights. A map's blocks with normal indices are lit by the
+    /// stage's point lights alone, never by its ambient or directional lights; where the stage places no point light
+    /// they show their own colours, as the longplay's place 210 floor does (texel × colour, 872 s).
+    /// </param>
+    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true)
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
@@ -1254,7 +1259,7 @@ public static class RetailModel
             {
                 TextureName = src.TextureName,
                 Blend = "opaque",
-                Unlit = src.Unshaded,
+                Unlit = src.Unshaded || !lit,
                 Cull = culled && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
                 Positions = positions,
                 Normals = normals,
