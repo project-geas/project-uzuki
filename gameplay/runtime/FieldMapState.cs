@@ -1684,6 +1684,11 @@ public sealed class FieldMapState
         // GameRadarDraw's level: it halves each frame while a window is open (the place 210 intro's), and otherwise closes
         // half its way to 0x80 (the whole way once within 8); at 0 the radar is not drawn. The panel's alpha and the
         // marks scale with it.
+        if (_overlayOpen)
+        {
+            _portableField.HideScreenQuads("radar");
+            return;
+        }
         if (Window is { Open: true }) _radarLevel >>= 1;
         else _radarLevel += 0x80 - _radarLevel < 8 ? 0x80 - _radarLevel : (0x80 - _radarLevel) >> 1;
         if (_radarLevel == 0)
@@ -2026,7 +2031,19 @@ public sealed class FieldMapState
     }
 
     /// <summary>Whether an overlay (Field Menu, Shop, Battle, or Minigame) is currently pausing field input and encounters.</summary>
-    public bool OverlayOpen { get; set; }
+    public bool OverlayOpen
+    {
+        get => _overlayOpen;
+        set
+        {
+            // The retail draws no field under a battle or a menu, so its radar is not there either; it comes back from
+            // nothing (GameRadarInit's level 0) when the field does.
+            if (value && _portableField != null) _portableField.HideScreenQuads("radar");
+            if (value) _radarLevel = 0;
+            _overlayOpen = value;
+        }
+    }
+    private bool _overlayOpen;
 
     /// <summary>
     /// The player presses a key: the menu takes the key while it is open, and the window takes it while it waits.
