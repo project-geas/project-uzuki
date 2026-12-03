@@ -53,6 +53,17 @@ public sealed class FieldMenuSession
     /// <summary>The retail main menu's entries and help lines (the installer's menu_entries), or empty to draw the plain panel.</summary>
     public (string Name, string Help)[] Entries { get; set; } = Array.Empty<(string, string)>();
 
+    /// <summary>The Ether screen's words, as the installation holds them (schema 49).</summary>
+    public RetailCatalog.EtherMenuText? EtherMenu { get; set; }
+
+    /// <summary>
+    /// Where the Ether screen stands: its menu (Use, Set, Use E.Pts, Cancel), the Use step's list of the member's ethers,
+    /// or the Use step choosing whom the ether is cast on.
+    /// </summary>
+    private enum EtherStep { None, Menu, List, Target }
+    private EtherStep _ether;
+    private int _etherMember, _etherCursor, _etherChoice, _etherTarget;
+
     /// <summary>What each of the retail main menu's entries does here, by its place; null for one that cannot be chosen.</summary>
     private static readonly string?[] EntryActions = { "heal", "medica", "train", "train", "equip", null, "leader", "umn", "options" };
     private static readonly (string Name, string Action)[] OptionEntries =
@@ -93,6 +104,7 @@ public sealed class FieldMenuSession
         _cursor = 0;
         _frame = 0;
         _status = "";
+        _ether = EtherStep.None;
         RefreshMenu();
     }
 
@@ -187,28 +199,37 @@ public sealed class FieldMenuSession
         return true;
     }
 
+    /// <summary>The members the menus show, by character number: the party's first three.</summary>
+    private List<int> Members() => _state?.PartyMembers.Where(slot => slot.Character > 0).Select(slot => slot.Character).Take(3).ToList() ?? new List<int>();
+
+    /// <summary>The member the Ether screen is about.</summary>
+    private int EtherUser(List<int> members) => members[Math.Clamp(_etherMember, 0, members.Count - 1)];
+
     /// <summary>
-    /// The leader casts its first learnt ether that restores HP on itself, as the Ether screen's Use does
-    /// (calcUseEtherMenu): it takes the technique's EP (calcTakeEpGet) and restores ether attack × power (calcDmg's kind 1).
+    /// Casts ether <paramref name="ether"/> of <paramref name="user"/>'s on <paramref name="target"/>, as the Ether
+    /// screen's Use does (calcUseEtherMenu): only an ether that restores HP, on a living member short of its HP, for what
+    /// its technique takes (calcTakeEpGet), restoring the user's ether attack × the technique's power (calcDmg's kind 1).
     /// </summary>
-    public bool CastMedica()
+    public bool CastEther(int user, int ether, int target)
     {
         if (_state?.Units is not { } table) return false;
-        int leader = _state.LeaderMember;
-        var v = _state.Vitals(leader);
-        int ether = v.Ethers.FirstOrDefault(e => table.Restores(table.EtherTechnique(e)));
-        if (ether == 0) { _status = $"{v.Name} has no ether that restores HP."; RefreshMenu(); return false; }
+        var caster = _state.Vitals(user);
+        var healed = _state.Vitals(target);
         int technique = table.EtherTechnique(ether), cost = table.EpCost(technique);
-        string name = _state.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
-        if (v.Hp >= v.MaxHp) { _status = $"{v.Name} is already at full HP."; RefreshMenu(); return false; }
-        if (v.Ep < cost) { _status = $"Need {cost} EP to cast {name} (have {v.Ep} EP)."; RefreshMenu(); return false; }
-        v.Ep -= cost;
-        int before = v.Hp;
-        v.Hp = Math.Min(v.MaxHp, v.Hp + v.EtherAttack * table.Power(technique));
+        if (!table.Restores(technique) || caster.Ep < cost || healed.Hp <= 0 || healed.Hp >= healed.MaxHp) return false;
+        caster.Ep -= cost;
+        healed.Hp = Math.Min(healed.MaxHp, healed.Hp + caster.EtherAttack * table.Power(technique));
         ConfirmSoundRequested?.Invoke();
-        _status = $"{v.Name} cast {name} (+{v.Hp - before} HP).";
-        RefreshMenu();
         return true;
+    }
+
+    /// <summary>Turns the Ether screen to the previous (−1) or next (1) member, round the party, as L1 and R1 do.</summary>
+    public void TurnMember(int step)
+    {
+        int count = Members().Count;
+        if (!MenuOpen || _ether is not (EtherStep.Menu or EtherStep.List) || count == 0) return;
+        _etherMember = ((_etherMember + step) % count + count) % count;
+        _etherChoice = 0;
     }
 
     public bool SpendUpgradePoints()
@@ -281,7 +302,13 @@ public sealed class FieldMenuSession
                 break;
             case "heal": HealOrRestore(); break;
             case "leader": SwitchLeader(); break;
-            case "medica": CastMedica(); break;
+            case "medica":
+                if (EtherMenu == null || Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                _ether = EtherStep.Menu;
+                _etherCursor = 0;
+                _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
+                break;
             case "train": SpendUpgradePoints(); break;
             case "equip": EquipUpgrade(); break;
             case "umn":
@@ -364,6 +391,15 @@ public sealed class FieldMenuSession
     /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
     public void MoveCursor(int step)
     {
+        if (_ether != EtherStep.None && _state != null)
+        {
+            var members = Members();
+            int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
+            if (_ether == EtherStep.Menu) _etherCursor = Wrap(_etherCursor, EtherMenu?.Entries.Length ?? 0);
+            else if (_ether == EtherStep.List) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
+            else _etherTarget = Wrap(_etherTarget, members.Count);
+            return;
+        }
         int count = CurrentList().Length;
         if (!MenuOpen || count == 0) return;
         _cursor = ((_cursor + step) % count + count) % count;
@@ -373,6 +409,33 @@ public sealed class FieldMenuSession
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
+        if (MenuOpen && _ether != EtherStep.None && _state != null)
+        {
+            var members = Members();
+            int user = EtherUser(members);
+            var ethers = _state.Vitals(user).Ethers;
+            switch (_ether)
+            {
+                // Use opens the member's list; Cancel goes back to the main menu. Set and Use E.Pts are not built yet.
+                case EtherStep.Menu when _etherCursor == 0 && ethers.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.List;
+                    _etherChoice = 0;
+                    break;
+                case EtherStep.Menu when _etherCursor == (EtherMenu?.Entries.Length ?? 4) - 1:
+                    _ether = EtherStep.None;
+                    break;
+                case EtherStep.List when _etherChoice < ethers.Count:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Target;
+                    _etherTarget = 0;
+                    break;
+                case EtherStep.Target when _etherChoice < ethers.Count && _etherTarget < members.Count:
+                    CastEther(user, ethers[_etherChoice], members[_etherTarget]);
+                    break;
+            }
+            return;
+        }
         var list = CurrentList();
         if (!MenuOpen || _cursor >= list.Length || list[_cursor].Action is not { } action) return;
         OnAction(action);
@@ -381,7 +444,10 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
-        if (_minigamesView) { _minigamesView = false; _cursor = 3; _status = ""; }
+        if (_ether == EtherStep.Target) _ether = EtherStep.List;
+        else if (_ether == EtherStep.List) _ether = EtherStep.Menu;
+        else if (_ether == EtherStep.Menu) _ether = EtherStep.None;
+        else if (_minigamesView) { _minigamesView = false; _cursor = 3; _status = ""; }
         else if (_optionsView) { _optionsView = false; _cursor = 8; _status = ""; }
         else CloseMenu();
     }
@@ -415,7 +481,8 @@ public sealed class FieldMenuSession
         int frame = _frame++;
         _backdrop ??= new RetailMenuBackdrop(Random.Shared);
         _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames));
-        if (frame >= WindowsAt) MenuWindows(screen, (frame - WindowsAt) / 2);
+        if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
+        else if (frame >= WindowsAt) MenuWindows(screen, (frame - WindowsAt) / 2);
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _quads)
             if (quad.TextureName.Length > 0 && !_given.Contains(quad.TextureName) && _pictures.TryGetValue(quad.TextureName, out var image))
@@ -447,6 +514,9 @@ public sealed class FieldMenuSession
     /// <summary>The windows' fills, measured from the longplay (2228 s): the members' light grey, the list's blue-grey and its lighter column.</summary>
     private static readonly Vector4 MemberFill = new(0.86f, 0.86f, 0.86f, 1f), ListFill = new(0.57f, 0.62f, 0.68f, 1f), ListColumn = new(0.8f, 0.77f, 0.75f, 1f);
 
+    /// <summary>The Ether screen's fills, measured from the longplay (2231 and 2233 s): its menu's, its column's and its list's grey.</summary>
+    private static readonly Vector4 EtherMenuFill = new(0.53f, 0.57f, 0.65f, 1f), EtherColumn = new(0.86f, 0.82f, 0.85f, 1f), EtherListFill = new(0.6f, 0.58f, 0.62f, 1f), EtherListColumn = new(0.77f, 0.72f, 0.72f, 1f);
+
     /// <summary>The main menu's windows in the 512-by-448 frame, placed as the longplay's (2228 s).</summary>
     private void MenuWindows(RetailMenuScreen screen, int steps)
     {
@@ -459,30 +529,7 @@ public sealed class FieldMenuSession
         foreach (var slot in _state.PartyMembers)
         {
             if (slot.Character <= 0 || member >= 3) continue;
-            var v = _state.Vitals(slot.Character);
-            float y = 29 + 121 * member++;
-            screen.Quad("", 64, y - 16, 190, 16, RetailMenuScreen.TitleColour);
-            screen.Letters("Combatant", 24, y - 15);
-            screen.Fill(false, 16, y, 238, 96, MemberFill);
-            screen.Fill(true, 17, y + 2, 15, 22); screen.Fill(true, 17, y + 26, 15, 32); screen.Fill(true, 17, y + 60, 15, 34);
-            screen.Fill(true, 96, y + 2, 157, 22);
-            screen.Fill(true, 96, y + 60, 62, 34);
-            screen.Edge(16, y, 238, 96);
-            int face = RetailMenuScreen.Face(slot.Character);
-            if (face >= 0) screen.Quad($"result_face_{face}", 32, y + 2, 64, 93, white);
-            screen.Text(v.Name, 97, y + 1);
-            screen.Letters("Lv", 203, y + 5);
-            screen.Figures(RetailMenuScreen.Pad(v.Level, 2), 228, y + 5, large: true);
-            // The leading member's mark, left of the HP.
-            if (slot.Character == _state.LeaderMember) screen.Quad("menu_leader", 100, y + 32, 36, 23, white);
-            screen.Letters("Hp", 136, y + 31);
-            screen.Figures($"{RetailMenuScreen.Pad(v.Hp, 4)}/{RetailMenuScreen.Pad(v.MaxHp, 4)}", 162, y + 33);
-            screen.Letters("Ep", 136, y + 45);
-            screen.Figures($"{RetailMenuScreen.Pad(v.Ep, 2)}/{RetailMenuScreen.Pad(v.MaxEp, 2)}", 181, y + 47);
-            screen.Letters("Nextlv", 103, y + 62);
-            screen.Figures(RetailMenuScreen.Pad(v.ToNextLevel(_state.Units), 6), 162, y + 64);
-            screen.Letters("Exp", 128, y + 77);
-            screen.Figures(RetailMenuScreen.Pad(v.Exp, 7), 162, y + 79);
+            MemberWindow(screen, 16, 29 + 121 * member++, slot.Character, "Combatant", exp: true);
         }
 
         // The list, its window running off the screen's right edge.
@@ -523,6 +570,52 @@ public sealed class FieldMenuSession
 
         // The help line: what the entry under the cursor does, or what choosing it did.
         screen.Offset = new Vector2(0f, RetailMenuScreen.Slid(HelpFrom, steps));
+        string help = _status.Length > 0 ? _status
+            : !_optionsView && !_minigamesView && _cursor < Entries.Length ? Entries[_cursor].Help
+            : _cursor < list.Length ? list[_cursor].Name : "";
+        HelpPanel(screen, help);
+    }
+
+    /// <summary>
+    /// A member's window with its title above it, its left edge at <paramref name="x"/> and its top at
+    /// <paramref name="y"/>: the portrait, the name and level, the leader's mark, HP, EP and the experience to the next
+    /// level, and with <paramref name="exp"/> the experience too (the main menu's); 238 across, 96 down with it and 80
+    /// without.
+    /// </summary>
+    private void MemberWindow(RetailMenuScreen screen, float x, float y, int character, string title, bool exp)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        var v = _state.Vitals(character);
+        float dx = x - 16, height = exp ? 96 : 80;
+        screen.Quad("", dx + 64, y - 16, 190, 16, RetailMenuScreen.TitleColour);
+        screen.Letters(title, dx + 24, y - 15);
+        screen.Fill(false, dx + 16, y, 238, height, MemberFill);
+        screen.Fill(true, dx + 17, y + 2, 15, 22); screen.Fill(true, dx + 17, y + 26, 15, 32); screen.Fill(true, dx + 17, y + 60, 15, height - 62);
+        screen.Fill(true, dx + 96, y + 2, 157, 22);
+        screen.Fill(true, dx + 96, y + 60, 62, height - 62);
+        screen.Edge(dx + 16, y, 238, height);
+        int face = RetailMenuScreen.Face(character);
+        if (face >= 0) screen.Quad($"result_face_{face}", dx + 32, y + 2, 64, height - 3, white, new Vector4(0f, 0f, 1f, (height - 3) / 93f));
+        screen.Text(v.Name, dx + 97, y + 1);
+        screen.Letters("Lv", dx + 203, y + 5);
+        screen.Figures(RetailMenuScreen.Pad(v.Level, 2), dx + 228, y + 5, large: true);
+        // The leading member's mark, left of the HP.
+        if (character == _state.LeaderMember) screen.Quad("menu_leader", dx + 100, y + 32, 36, 23, white);
+        screen.Letters("Hp", dx + 136, y + 31);
+        screen.Figures($"{RetailMenuScreen.Pad(v.Hp, 4)}/{RetailMenuScreen.Pad(v.MaxHp, 4)}", dx + 162, y + 33);
+        screen.Letters("Ep", dx + 136, y + 45);
+        screen.Figures($"{RetailMenuScreen.Pad(v.Ep, 2)}/{RetailMenuScreen.Pad(v.MaxEp, 2)}", dx + 181, y + 47);
+        screen.Letters("Nextlv", dx + 103, y + 62);
+        screen.Figures(RetailMenuScreen.Pad(v.ToNextLevel(_state.Units), 6), dx + 162, y + 64);
+        if (!exp) return;
+        screen.Letters("Exp", dx + 128, y + 77);
+        screen.Figures(RetailMenuScreen.Pad(v.Exp, 7), dx + 162, y + 79);
+    }
+
+    /// <summary>The help panel along the bottom, with <paramref name="text"/> in it.</summary>
+    private static void HelpPanel(RetailMenuScreen screen, string text)
+    {
         for (int row = 0; row < 68; row += 4)
         {
             float share = row / 68f;
@@ -530,10 +623,97 @@ public sealed class FieldMenuSession
         }
         screen.Quad("", 8, 379, 504, 2, new Vector4(120 / 255f, 62 / 255f, 60 / 255f, 1f));
         screen.Quad("", 8, 381, 7, 67, new Vector4(118 / 255f, 66 / 255f, 61 / 255f, 1f));
-        string help = _status.Length > 0 ? _status
-            : !_optionsView && !_minigamesView && _cursor < Entries.Length ? Entries[_cursor].Help
-            : _cursor < list.Length ? list[_cursor].Name : "";
-        screen.Text(help, 19, 386, edged: true, width: 480, pitch: 25);
+        screen.Text(text, 19, 386, edged: true, width: 480, pitch: 25);
+    }
+
+    /// <summary>
+    /// The Ether screen in the 512-by-448 frame, placed as the longplay's (2231 to 2236 s): the title band at the top
+    /// left; on its menu the member's E.Pts under it, the member's window (Combatant) at the top right, the menu in the
+    /// middle between the L1 and R1 tabs; on its Use step each member's window (Target) down the left, the user's at the
+    /// top right and its ethers' list under it, each with what it takes; and the help panel, which on the Use step
+    /// describes the ether under the cursor.
+    /// </summary>
+    private void EtherWindows(RetailMenuScreen screen, RetailCatalog.EtherMenuText text)
+    {
+        if (_state == null) return;
+        var members = Members();
+        if (members.Count == 0) return;
+        var white = Vector4.One;
+        int user = EtherUser(members);
+        var v = _state.Vitals(user);
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+
+        // The title band, grey going blue-grey to the right under a light top edge.
+        for (int column = 0; column < 254; column += 8)
+        {
+            float share = column / 254f;
+            screen.Quad("", column, 9, 8, 26, new Vector4((76 - 24 * share) / 255f, (73 - 11 * share) / 255f, (73 - 3 * share) / 255f, 1f));
+        }
+        screen.Quad("", 0, 8, 254, 2, new Vector4(90 / 255f, 87 / 255f, 89 / 255f, 1f));
+        screen.Text(_ether == EtherStep.Menu ? text.Title : text.Title + (text.Steps.Length > 0 ? text.Steps[0] : ""), 16, 9, edged: true);
+
+        if (_ether == EtherStep.Menu)
+        {
+            // The member's E.Pts, in a violet band darkening downward.
+            for (int row = 0; row < 26; row += 2)
+            {
+                float share = row / 26f;
+                screen.Quad("", 0, 47 + row, 254, 2, new Vector4((52 - 26 * share) / 255f, (40 - 9 * share) / 255f, (60 - 23 * share) / 255f, 1f));
+            }
+            float end = screen.Letters(text.Points, 150, 52);
+            screen.Figures(RetailMenuScreen.Pad(v.EtherPoints, 4), end + 9, 51, large: true, slant: FigureSlant);
+            MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+            // The menu, between the tabs that turn to the other members.
+            screen.Quad("", 240, 176, 95, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Menu", 200, 176);
+            float height = 4 + 24 * text.Entries.Length - 1;
+            screen.Fill(false, 192, 191, 143, height, EtherMenuFill);
+            screen.Fill(false, 193, 193, 15, height - 4, EtherColumn);
+            screen.Edge(192, 191, 143, height);
+            for (int index = 0; index < text.Entries.Length; index++)
+            {
+                float top = 194 + 24 * index;
+                screen.Text(text.Entries[index], 211, top, edged: true);
+                if (index == _etherCursor) screen.Quad(arrow, 193, top + 2, 16, 16, white);
+            }
+            if (members.Count > 1)
+            {
+                screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
+                screen.Quad("menu_tab_r1", 477, 213, 28, 20, white);
+            }
+            string help = _etherCursor < text.Help.Length ? text.Help[_etherCursor] : "";
+            HelpPanel(screen, _etherCursor == 0 ? help + v.Name + text.HelpEnd : help);
+            return;
+        }
+
+        for (int index = 0; index < members.Count; index++)
+        {
+            float top = 64 + 105 * index;
+            MemberWindow(screen, 16, top, members[index], "Target", exp: false);
+            if (_ether == EtherStep.Target && index == _etherTarget) screen.Quad(arrow, 17, top + 33, 16, 16, white);
+        }
+        MemberWindow(screen, 265, 32, user, "User", exp: false);
+        // The user's ethers, each with the EP it takes.
+        screen.Quad("", 313, 130, 189, 15, RetailMenuScreen.TitleColour);
+        screen.Letters("List", 281, 130);
+        screen.Letters("Ep", 466, 130);
+        screen.Fill(false, 273, 145, 229, 219, EtherListFill);
+        screen.Fill(false, 274, 147, 15, 215, EtherListColumn);
+        screen.Edge(273, 145, 229, 219);
+        var ethers = v.Ethers;
+        string[] description = Array.Empty<string>();
+        for (int index = 0; index < ethers.Count && index < 9; index++)
+        {
+            float top = 148 + 24 * index;
+            var named = _state.EtherTexts is { } texts && ethers[index] <= texts.Length ? texts[ethers[index] - 1] : default;
+            screen.Text(named.Name ?? "", 291, top, edged: true);
+            int cost = _state.Units?.EpCost(_state.Units.EtherTechnique(ethers[index])) ?? 0;
+            screen.Figures(RetailMenuScreen.Pad(cost, 2), 464, top + 3, large: true);
+            if (index != _etherChoice) continue;
+            screen.Quad(arrow, 275, top + 2, 16, 16, white);
+            description = named.Description ?? Array.Empty<string>();
+        }
+        HelpPanel(screen, string.Join("\n", description));
     }
 
     private void RefreshMenu()

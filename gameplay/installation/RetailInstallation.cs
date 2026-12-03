@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 48;
+    public const int Schema = 49;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -150,6 +150,20 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllLines(Path.Combine(stage, "menu_entries.txt"), menuEntries);
                 files["menu_entries"] = "menu_entries.txt";
+                // The Ether screen's words, from its table at 0x36dc00: the title, the suffixes its steps add to it, its
+                // entries and its points' label (after a control byte); then its entries' help lines (pointers from
+                // 0x4c7dc8) and the "." that ends "Utilize Ether available to Shion".
+                string Pointed(uint at) => executable.String(BitConverter.ToUInt32(executable.Data(at, 4)));
+                File.WriteAllLines(Path.Combine(stage, "menu_ether.txt"), new[]
+                {
+                    Pointed(0x36dc00),
+                    string.Join('\t', Pointed(0x36dc04), Pointed(0x36dc08), Pointed(0x36dc0c)),
+                    Pointed(0x36dc18).Replace('\n', '\t'),
+                    Pointed(0x36dc28).TrimStart('\x01'),
+                    string.Join('\t', Pointed(0x4c7dc8), Pointed(0x4c7dcc), Pointed(0x4c7dd0), Pointed(0x4c7dd4)),
+                    Pointed(0x4c7dd8),
+                });
+                files["menu_ether"] = "menu_ether.txt";
                 // The battle's status panels, as the battle overlay draws them from its sheet.
                 byte[] battleOverlay = disc.ReadFile(BattleOverlay);
                 foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))
@@ -998,6 +1012,9 @@ public sealed class RetailInstallation
         // the leading member's HP, 36 by 23 at 208, 231.
         for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
         yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
+        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 28 by 20.
+        yield return ("menu_tab_l1", Cut(light, 161, 60, 28, 20));
+        yield return ("menu_tab_r1", Cut(light, 160, 20, 28, 20));
         // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.
         for (int frame = 0; frame < 4; frame++) yield return ($"menu_marker_{frame}", Cut(light, 16 * frame, 176, 16, 16));
     }

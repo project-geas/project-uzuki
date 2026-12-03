@@ -119,6 +119,7 @@ public sealed class GameSession : IDisposable
 
         FieldMenu = new FieldMenuSession(fieldMenuOverlay);
         FieldMenu.Entries = _catalog.MenuEntries() ?? Array.Empty<(string, string)>();
+        FieldMenu.EtherMenu = _catalog.EtherMenu();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
         FieldMenu.Closed += () => SetFieldOverlay(false);
         FieldMenu.SaveRequested += SaveGame;
@@ -434,6 +435,7 @@ public sealed class GameSession : IDisposable
                     if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveCursor(action == GameAction.Up ? -1 : 1); return true; }
                     if (action == GameAction.Circle) { FieldMenu.Choose(); return true; }
                     if (action == GameAction.Cross) { FieldMenu.Back(); return true; }
+                    if (action is GameAction.L1 or GameAction.R1) { FieldMenu.TurnMember(action == GameAction.L1 ? -1 : 1); return true; }
                 }
                 return false;
 

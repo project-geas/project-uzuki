@@ -26,6 +26,8 @@ public sealed class RetailMenuScreen
         for (int face = 0; face < 6; face++) yield return $"result_face_{face}";
         for (int frame = 0; frame < 8; frame++) yield return $"menu_arrow_{frame}";
         yield return "menu_leader";
+        yield return "menu_tab_l1";
+        yield return "menu_tab_r1";
         yield return FontPicture;
     }
 

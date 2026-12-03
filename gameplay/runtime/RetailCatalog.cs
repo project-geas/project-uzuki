@@ -249,6 +249,17 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Where(parts => parts.Length == 2).Select(parts => (parts[0], parts[1])).ToArray()
         : null;
 
+    /// <summary>
+    /// The Ether screen's words as the retail has them: its title, the suffixes its steps add to it ("/Use"), its entries,
+    /// its points' label, each entry's help line and the end of the first one, which names the member between them.
+    /// </summary>
+    public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd);
+
+    /// <summary>The Ether screen's words, or null before schema 49.</summary>
+    public EtherMenuText? EtherMenu() => InstalledPath("menu_ether") is { } path && File.ReadAllLines(path) is { Length: >= 6 } lines
+        ? new EtherMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3], lines[4].Split('\t'), lines[5])
+        : null;
+
     public (float X, float Z)[]? BattlePlaces() => InstalledPath("battle/places") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(row => (
             float.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture),

@@ -75,6 +75,14 @@ public partial class GameplayRender : Node
             await Frames(90);
             if (!title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_triangle did not open Field Menu.");
             await Capture(Path.Combine(outDir, "saga-live-2-fieldmenu.png"), "FieldMenu");
+            // The Ether screen (longplay 2231 s), its Use step's list and the target the ether is cast on (2233 s).
+            Press("ps_down"); await Frames(3);
+            Press("ps_circle"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2c-ether.png"), "Ether");
+            Press("ps_circle"); await Frames(3);
+            Press("ps_circle"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2d-ether-use.png"), "EtherUse");
+            for (int back = 0; back < 3; back++) { Press("ps_cross"); await Frames(3); }
             Press("ps_cross");
             await Frames(3);
             if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close Field Menu.");
