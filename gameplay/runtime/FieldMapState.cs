@@ -1101,11 +1101,11 @@ public sealed class FieldMapState
         PlayBattleMotion(_battleUnits.Count - 1, 1, loop: true);
     }
 
-    /// <summary>Takes a battle unit off the field (unitTelOut): it is no longer drawn.</summary>
-    public void RemoveBattleUnit(int unit)
+    /// <summary>Brings a battle unit onto the field (its entry) or takes it off (unitTelOut).</summary>
+    public void ShowBattleUnit(int unit, bool shown)
     {
         if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
-        _portableField.SetActorVisible(held.Actor, false);
+        _portableField.SetActorVisible(held.Actor, shown);
     }
 
     /// <summary>

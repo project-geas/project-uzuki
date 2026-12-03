@@ -293,14 +293,17 @@ public sealed class BattleSession
     /// </summary>
     private readonly List<(int Unit, int Motion, bool Loop)> _motions = new();
 
-    /// <summary>The units that have left the field, by their number, not yet handed over.</summary>
-    private readonly List<int> _departed = new();
+    /// <summary>
+    /// The units that have come onto or left the field, by their number, not yet handed over: a member is unseen until
+    /// its entry, and a fallen enemy leaves.
+    /// </summary>
+    private readonly List<(int Unit, bool Shown)> _shown = new();
 
-    /// <summary>Hands over the units that have left the field since the last call.</summary>
-    public IReadOnlyList<int> TakeDeparted()
+    /// <summary>Hands over the units that have come onto or left the field since the last call.</summary>
+    public IReadOnlyList<(int Unit, bool Shown)> TakeShown()
     {
-        var taken = _departed.ToArray();
-        _departed.Clear();
+        var taken = _shown.ToArray();
+        _shown.Clear();
         return taken;
     }
 
@@ -375,6 +378,19 @@ public sealed class BattleSession
     /// opens at 878.0 s and its set program first speaks at 882.77 s.
     /// </summary>
     private int _entryFrames;
+
+    /// <summary>
+    /// The party members still to enter or in their entry: the frames until each comes onto the field and begins its
+    /// entry motion, and that motion's length.
+    /// </summary>
+    private readonly Dictionary<BattleCombatant, (int Arrives, int Frames)> _entering = new();
+
+    /// <summary>
+    /// When the members enter (entryPhase26 loads each one's unit file in turn and gives it its entry command): the
+    /// longplay's Shion begins hers 75 frames into the battle (879.25 s) and KOS-MOS, loaded next, hers 45 later
+    /// (880.0 s).
+    /// </summary>
+    private const int FirstEntryFrames = 75, EntryLoadFrames = 45;
 
     /// <summary>The set program's handler for the battle's set, started when the units have entered.</summary>
     private string _setHandler = "";
@@ -462,7 +478,7 @@ public sealed class BattleSession
             Play(actor, 1, loop: true);
             _comboMember = null;
             if (!kills) Play(target, 1, loop: true);
-            else if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _departed.Add(gone);
+            else if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
             if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
         }));
     }
@@ -488,6 +504,17 @@ public sealed class BattleSession
             _showFrames = show.Frames;
         }
         _camera?.Script.Advance();
+        foreach (var member in _entering.Keys.ToList())
+        {
+            var (arrives, frames) = _entering[member];
+            if (arrives > 0)
+            {
+                _entering[member] = (arrives - 1, frames);
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, 35); }
+            }
+            else if (frames > 1) _entering[member] = (0, frames - 1);
+            else { _entering.Remove(member); Play(member, 1, loop: true); }
+        }
         // The units enter before the battle's programs start; the first turn then opens with its camera.
         if (_entryFrames > 0 && --_entryFrames == 0)
         {
@@ -568,7 +595,7 @@ public sealed class BattleSession
         _shows.Clear();
         _showFrames = 0;
         _motions.Clear();
-        _departed.Clear();
+        _shown.Clear();
         _bannerX = null;
         _mapHeight = MapOpen;
         _figures.Clear();
@@ -838,6 +865,20 @@ public sealed class BattleSession
         LoadPrograms(state.Location, encounter.Group);
         CameraEvent(4);
         _entryFrames = EntryFrames;
+        // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
+        _entering.Clear();
+        var entryModels = _catalog?.BattleModels();
+        for (int order = 0; order < _party.Count; order++)
+        {
+            var member = _party[order];
+            if (entryModels != null && member.CharacterId > 0 && member.CharacterId < entryModels.Length
+                && _catalog!.BattleMotionTiming(entryModels[member.CharacterId], 35) is { Frames: > 0 } entry
+                && UnitIndex(member) is >= 0 and var unit)
+            {
+                _entering[member] = (FirstEntryFrames + EntryLoadFrames * order, entry.Frames * 2);
+                _shown.Add((unit, false));
+            }
+        }
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
         _stock.Clear();
         _stockAt = 0;
