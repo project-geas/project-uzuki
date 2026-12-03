@@ -71,14 +71,15 @@ public sealed class RetailAsset
         for (int index = 0; index < count; index++)
         {
             string texture = reader.ReadString();
-            // The surface's flags: unshaded, then whether its picture repeats across it horizontally and vertically.
+            // The surface's flags: unshaded, whether its picture repeats across it horizontally and vertically, and
+            // whether it is drawn from its front only.
             int flags = reader.ReadByte();
             bool unshaded = (flags & 1) != 0;
             int named = reader.ReadUInt16();
             int group = named == NoGroup ? RetailModel.NoGroup : named;
             int vertices = reader.ReadInt32();
             if (vertices < 0) throw new InvalidDataException("The installed model holds a negative number of vertices.");
-            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0 };
+            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0, FrontOnly = (flags & 8) != 0 };
             for (int i = 0; i < vertices; i++)
                 surface.Vertices.Add(new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
             for (int i = 0; i < vertices; i++)
@@ -117,7 +118,7 @@ public sealed class RetailAsset
         foreach (var surface in Surfaces)
         {
             writer.Write(surface.TextureName);
-            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0)));
+            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0) | (surface.FrontOnly ? 8 : 0)));
             if (surface.Group == RetailModel.NoGroup) writer.Write(NoGroup);
             else
             {

@@ -123,6 +123,13 @@ public static class RetailModel
     /// <summary>The material flag that says a map block carries the retail's per-vertex normal indices.</summary>
     private const int NormalIndices = 0x10000;
 
+    /// <summary>
+    /// The material flag that says a map block is drawn from its front only. Place 250's rooms carry it, and the
+    /// longplay looks down into them past their ceilings; the opening's map (MC_VOK23) carries it nowhere, and its
+    /// buildings show their walls from within.
+    /// </summary>
+    private const int FrontOnly = 0x8;
+
     /// <summary>The symbol the retail's normal table is named by, and the size of one of its entries.</summary>
     private const string NormalTableSymbol = "s_aNormalTbl";
 
@@ -238,12 +245,12 @@ public static class RetailModel
             if (groups[index].Alpha <= 0.001f) continue;
             foreach (var part in groups[index].Parts)
             {
-                string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}";
+                string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.FrontOnly ? "front" : "both")}|{(part.Normals.Count > 0 ? "own" : "flat")}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Group = apart ? index : NoGroup, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, FrontOnly = part.FrontOnly, Group = apart ? index : NoGroup, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -302,7 +309,7 @@ public static class RetailModel
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
             foreach (var group in surfaces.GroupBy(surface => surface.Group))
-                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0)))
+                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.FrontOnly, surface.Normals.Count > 0)))
                 {
                     var set = material.ToList();
                     if (set.Count == 1) { packed.Add(set[0]); continue; }
@@ -322,7 +329,7 @@ public static class RetailModel
                 {
                     var first = packed[index]; var second = packed[index + 1];
                     if (first.TextureName.Length == 0 || second.TextureName.Length == 0) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0)) continue;
+                    if (first.Unshaded != second.Unshaded || first.FrontOnly != second.FrontOnly || (first.Normals.Count > 0) != (second.Normals.Count > 0)) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -361,6 +368,7 @@ public static class RetailModel
             TextureName = name,
             Texture = surfaces[0].Texture,
             Unshaded = surfaces[0].Unshaded,
+            FrontOnly = surfaces[0].FrontOnly,
             Group = surfaces[0].Group,
         };
         float width = picture.Width, height = picture.Height;
@@ -525,6 +533,9 @@ public static class RetailModel
         /// <summary>Whether the group uses the map's vertex layout rather than the float layout.</summary>
         public bool Map { get; init; }
 
+        /// <summary>Whether the retail draws the group from its front only, though it belongs to a map.</summary>
+        public bool FrontOnly { get; init; }
+
         /// <summary>Whether the retail draws the group without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
 
@@ -563,6 +574,9 @@ public static class RetailModel
 
         /// <summary>The texture registers the part draws with.</summary>
         public Texture Texture { get; init; } = new();
+
+        /// <summary>Whether the retail draws the part from its front only, though it belongs to a map.</summary>
+        public bool FrontOnly { get; init; }
 
         /// <summary>Whether the retail draws the part without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
@@ -643,6 +657,9 @@ public static class RetailModel
 
         /// <summary>Whether the picture repeats across the surface vertically, as <see cref="WrapU"/> says of the other axis.</summary>
         public bool WrapV { get; init; }
+
+        /// <summary>Whether the retail draws the surface from its front only, though it belongs to a map.</summary>
+        public bool FrontOnly { get; init; }
 
         /// <summary>Whether the retail draws the surface without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
@@ -817,6 +834,7 @@ public static class RetailModel
             // The map's blocks carry their lighting in their colours, so the retail draws them without a light; the
             // blocks with per-vertex normal indices are lit by point lights instead.
             Unshaded = map && (flags & NormalIndices) == 0,
+            FrontOnly = map && (flags & FrontOnly) != 0,
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
             Part = Word(model, offset + GroupPart),
             Matrices = matrices,
@@ -826,6 +844,7 @@ public static class RetailModel
         {
             Texture = texture,
             Unshaded = group.Unshaded,
+            FrontOnly = group.FrontOnly,
         };
         group.Parts.Add(part);
         int at = offset + payloadAt, end = at + payloadSize;
@@ -848,6 +867,7 @@ public static class RetailModel
                 {
                     Texture = material,
                     Unshaded = group.Unshaded,
+                    FrontOnly = group.FrontOnly,
                 };
                 group.Parts.Add(part);
             }
@@ -1264,7 +1284,7 @@ public static class RetailModel
                 TextureName = src.TextureName,
                 Blend = "opaque",
                 Unlit = src.Unshaded || !lit,
-                Cull = culled && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
+                Cull = (culled || src.FrontOnly) && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
                 Positions = positions,
                 Normals = normals,
                 Uvs = uvs,
