@@ -520,6 +520,9 @@ public sealed class BattleSession
     /// </summary>
     private BattleCombatant? _turnShown;
 
+    /// <summary>The frames a technique's user stands between its choosing and its motion.</summary>
+    private const int TechniqueLeadFrames = 20;
+
     /// <summary>The AP a command key's technique costs (keyCmdApGet).</summary>
     private const int TechniqueAp = 2;
 
@@ -547,13 +550,19 @@ public sealed class BattleSession
         // The technique's effect (scenarioEffCall) bursts on the unit it reaches as the first strike lands: the
         // longplay's Firecracker flashes and bursts on its Drone with the damage, 0.9 s into Shion's motion.
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () =>
+        // The technique's camera starts and the list offers the next step as it is chosen (scenarioBatExecPhase10); its
+        // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
+        // changes (924.3 s), 50 of them its motion's.
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, technique > 0 ? TechniqueLeadFrames : 0, () =>
         {
-            if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
-            Play(actor, motion);
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp).
             int slot = _state?.Units?.Techniques(actor.CharacterId) is { } slots ? Array.IndexOf(slots, technique) : -1;
             if (_party.Contains(actor) && slot is 0 or 1) (_comboMember, _comboStep) = (actor, slot + 1);
+        }));
+        _shows.Enqueue((0, null, 0, null, at, () =>
+        {
+            if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
+            Play(actor, motion);
         }));
         for (int hit = 0; hit < hits.Length; hit++)
         {
