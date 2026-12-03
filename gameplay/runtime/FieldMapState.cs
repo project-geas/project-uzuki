@@ -423,6 +423,7 @@ public sealed class FieldMapState
         Func<IAudioHost>? audioProvider = null)
     {
         _loadImage = loadImage;
+        _windowGiven.Clear();
         _overlay = overlay;
         _radarPictures = false;
         _audioProvider = audioProvider;
@@ -2000,14 +2001,20 @@ public sealed class FieldMapState
             // Its wait marker is a gold arrow just after the last word (811 s: 6 after "Virtual Tutorial", 9 by 6).
             bool fieldWindow = !(window.Width > 0 && window.Height > 0);
             if (fieldWindow && window.Waiting) marker = WindowMarkerOffset;
-            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines,
+            // The retail's letters and marker, once installed, are drawn over the box; the engine's label is the fallback.
+            bool lettered = fieldWindow && WindowPicturesReady();
+            if (lettered) marker = null;
+            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(lettered ? "" : body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines,
                 TextPadding: fieldWindow ? WindowTextPadding : null, FontSize: fieldWindow ? WindowFontSize : 0, LineHeight: fieldWindow ? WindowLineHeight : 0f,
                 MarkerAfterText: fieldWindow, MarkerTint: fieldWindow ? WindowMarkerTint : null, MarkerSize: fieldWindow ? WindowMarkerSize : null));
+            if (lettered) WindowLetters(window, window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text, pos.Value, size.Value);
+            else _portableField.HideScreenQuads(WindowLettersKey);
             _windowOpen = true;
         }
         else if (_windowOpen)
         {
             _portableField.CloseDialogue(WindowChannel);
+            _portableField.HideScreenQuads(WindowLettersKey);
             _windowOpen = false;
         }
 
@@ -2032,6 +2039,53 @@ public sealed class FieldMapState
             _menuOpen = false;
         }
     }
+
+    private const string WindowLettersKey = "field_window";
+    private static readonly string[] WindowPictureNames = { RetailMenuScreen.FontPicture, "menu_marker_0", "menu_marker_1", "menu_marker_2", "menu_marker_3" };
+    private readonly List<PortableScreenQuad> _windowQuads = new();
+    private readonly Dictionary<string, RasterImage> _windowPictures = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _windowGiven = new(StringComparer.Ordinal);
+    private int _windowFrame;
+
+    /// <summary>Whether the retail's font and window marker are installed, loading them the first time.</summary>
+    private bool WindowPicturesReady()
+    {
+        if (_catalog == null || _loadImage == null) return false;
+        foreach (string name in WindowPictureNames)
+        {
+            if (_windowPictures.ContainsKey(name)) continue;
+            if (_catalog.InstalledPath(name) == null) return false;
+            _windowPictures[name] = _loadImage(name);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Sets the field window's text in the retail's own font, as the message windows set theirs: each letter at its
+    /// size in the 512-by-448 frame with its dark edge a texel right and down, the lines 24 apart (the longplay's 26 of
+    /// 480, 811 and 814 s), and while the window waits the gold marker bobbing just after the last word.
+    /// </summary>
+    private void WindowLetters(FieldWindow window, string body, Vector2 pos, Vector2 size)
+    {
+        if (_portableField == null || _catalog == null) return;
+        const float Across = 512f / 320f, Down = 2f;
+        _windowQuads.Clear();
+        var screen = new RetailMenuScreen(_windowQuads, _windowPictures, _catalog.SystemFont);
+        float x = (pos.X + WindowTextPadding.X) * Across, y = (pos.Y + WindowTextPadding.Y) * Down;
+        var end = screen.Text(body, x, y, edged: true, width: (int)((size.X - 2f * WindowTextPadding.X) * Across), pitch: (int)(WindowLineHeight * Down));
+        // The marker's bar bobs through its four frames at 7.5 a second.
+        if (window.Waiting) screen.Quad($"menu_marker_{_windowFrame / 8 % 4}", end.X + WindowMarkerGap.X, end.Y + WindowMarkerGap.Y, 16, 16, System.Numerics.Vector4.One);
+        _windowFrame++;
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var quad in _windowQuads)
+            if (quad.TextureName.Length > 0 && !_windowGiven.Contains(quad.TextureName) && _windowPictures.TryGetValue(quad.TextureName, out var picture))
+                (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = picture;
+        _portableField.ShowScreenQuads(WindowLettersKey, _windowQuads, fresh, System.Numerics.Vector2.Zero);
+        if (fresh != null) _windowGiven.UnionWith(fresh.Keys);
+    }
+
+    /// <summary>Where the window's marker stands from the end of the last line, in the 512-by-448 frame.</summary>
+    private static readonly System.Numerics.Vector2 WindowMarkerGap = new(8f, 8f);
 
     /// <summary>Whether an overlay (Field Menu, Shop, Battle, or Minigame) is currently pausing field input and encounters.</summary>
     public bool OverlayOpen

@@ -167,21 +167,24 @@ public sealed class RetailMenuScreen
 
     /// <summary>
     /// Text in the game's font, its lines <paramref name="pitch"/> apart; with <paramref name="edged"/> each letter
-    /// first inked a texel right, down and both in the font's dark edge, as the message windows ink theirs.
+    /// first inked a texel right, down and both in the font's dark edge, as the message windows ink theirs. Returns where
+    /// the last line ends: its right end and its top.
     /// </summary>
-    public void Text(string text, float x, float y, Vector4? tint = null, bool edged = false, int width = 480, int pitch = 0)
+    public Vector2 Text(string text, float x, float y, Vector4? tint = null, bool edged = false, int width = 480, int pitch = 0)
     {
-        if (_font == null || !_pictures.TryGetValue(FontPicture, out var atlas)) return;
+        if (_font == null || !_pictures.TryGetValue(FontPicture, out var atlas)) return new Vector2(x, y);
         var lines = MessageLayout.Layout(text, _font, width, 8);
+        int step = pitch > 0 ? pitch : _font.CellHeight;
         foreach (bool face in edged ? new[] { false, true } : new[] { true })
             for (int row = 0; row < lines.Count; row++)
                 foreach (var placed in lines[row].Glyphs)
                 {
                     var (sx, sy, sw, sh) = _font.GlyphRect(placed.Glyph);
                     var uv = new Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
-                    float gx = x + placed.X, gy = y + row * (pitch > 0 ? pitch : _font.CellHeight);
+                    float gx = x + placed.X, gy = y + row * step;
                     if (face) Quad(FontPicture, gx, gy, sw, sh, tint ?? White, uv);
                     else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, gx + dx, gy + dy, sw, sh, TextEdge, uv);
                 }
+        return lines.Count == 0 ? new Vector2(x, y) : new Vector2(x + lines[^1].Width, y + (lines.Count - 1) * step);
     }
 }

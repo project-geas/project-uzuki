@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 46;
+    public const int Schema = 47;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -996,6 +996,8 @@ public sealed class RetailInstallation
         // the leading member's HP, 36 by 23 at 208, 231.
         for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
         yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
+        // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.
+        for (int frame = 0; frame < 4; frame++) yield return ($"menu_marker_{frame}", Cut(light, 16 * frame, 176, 16, 16));
     }
 
     /// <summary>The battle overlay's status sheet.</summary>
