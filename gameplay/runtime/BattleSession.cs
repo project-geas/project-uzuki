@@ -600,7 +600,7 @@ public sealed class BattleSession
         actor.Ap -= TechniqueAp;
         var slot = CurrentEventSlot;
         int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
-        ShowAction(actor, technique, target, damage);
+        ShowAction(actor, technique, target, damage, lead: false, returns: false);
         target.Hp = Math.Max(0, target.Hp - damage);
         GainBoost(actor, technique, slot);
         _log = $"{actor.Name} follows on {target.Name} for {damage} damage!";
@@ -613,12 +613,18 @@ public sealed class BattleSession
         if (_comboOpen is not { } actor) return;
         _comboOpen = null;
         _comboKeys.Clear();
+        ShowReturn(actor, 0);
         if (!_active) return;
         FinishTurn(actor, extraTurn: false);
     }
     private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
-    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage)
+    /// <remarks>
+    /// A combo's later techniques follow the one before as it ends, without the first one's lead (<paramref name="lead"/>),
+    /// and a member stands back only when its turn ends (<see cref="ShowReturn"/>), not between them
+    /// (<paramref name="returns"/>): the longplay's Lightning Blast bursts 486 frames after the combo's Knuckle is chosen.
+    /// </remarks>
+    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true)
     {
         bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
@@ -640,7 +646,7 @@ public sealed class BattleSession
         // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
         // changes (924.3 s), 50 of them its motion's.
         var keys = _comboKeys.ToArray();
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, technique > 0 ? TechniqueLeadFrames : 0, () =>
+        _shows.Enqueue((special ? 3 : 2, actor, technique, target, technique > 0 && lead ? TechniqueLeadFrames : 0, () =>
         {
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
             if (_party.Contains(actor) && keys.Length is 1 or 2) (_comboMember, _comboShown) = (actor, keys);
@@ -691,16 +697,26 @@ public sealed class BattleSession
         }
         // A kill in the points slot names its multiplier on the banner (battleExecDead).
         int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
-        _shows.Enqueue((1, actor, technique, null, 30, () =>
+        if (returns) ShowReturn(actor, technique);
+        _shows.Enqueue((0, null, 0, null, 0, () =>
         {
-            if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
-            Play(actor, 1, loop: true);
-            _comboMember = null;
             if (!kills) Play(target, 1, loop: true);
             else if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
             if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
         }));
     }
+
+    /// <summary>
+    /// The end of a unit's action (scenarioSrcEndChk): the camera takes event 1, and the unit stands again, turned back
+    /// the way its place faces.
+    /// </summary>
+    private void ShowReturn(BattleCombatant actor, int technique) =>
+        _shows.Enqueue((1, actor, technique, null, 30, () =>
+        {
+            if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
+            Play(actor, 1, loop: true);
+            _comboMember = null;
+        }));
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
     /// <remarks>An ended battle still plays out the actions it was showing, and withdraws its screen when they are done.</remarks>
@@ -1226,7 +1242,7 @@ public sealed class BattleSession
                 int technique = Technique(actor, 0);
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
-                ShowAction(actor, technique, target, damage);
+                ShowAction(actor, technique, target, damage, returns: false);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
                 actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
@@ -1244,7 +1260,7 @@ public sealed class BattleSession
                 int technique = Technique(actor, 1);
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
-                ShowAction(actor, technique, target, damage);
+                ShowAction(actor, technique, target, damage, returns: false);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -1347,6 +1363,7 @@ public sealed class BattleSession
                 if (member.Alive && models != null && member.CharacterId > 0 && member.CharacterId < models.Length
                     && _catalog!.BattleMotionTiming(models[member.CharacterId], 36) is { } timing)
                     pose = Math.Max(pose, timing.Frames * 2);
+            if (_comboKeys.Count > 0) ShowReturn(actor, 0);
             _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
             {
                 _victory = true;
@@ -1365,6 +1382,7 @@ public sealed class BattleSession
             return;
         }
         _comboOpen = null;
+        if (_comboKeys.Count > 0) ShowReturn(actor, 0);
         _comboKeys.Clear();
         FinishTurn(actor, extraTurn);
     }
