@@ -80,7 +80,8 @@ public sealed class BattleCombatant
         Hp = Math.Clamp(currentHp ?? hp, 0, hp);
         MaxEp = ep;
         Ep = Math.Clamp(currentEp ?? ep, 0, ep);
-        Ap = 4;
+        // A unit gains its AP as each of its turns starts (calcTurnStart); the longplay's party enters with none.
+        Ap = 0;
         // A battle starts with no boosts, as the longplay's battles do.
         BoostGauge = 0;
         Attack = attack;

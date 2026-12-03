@@ -453,6 +453,12 @@ public sealed class BattleSession
 
     /// <summary>The AP a command key's technique costs (keyCmdApGet).</summary>
     private const int TechniqueAp = 2;
+
+    /// <summary>The AP a unit gains as its turn starts (calcTurnStart), and the most it holds (calcAp).</summary>
+    private const int TurnAp = 4, MostAp = 6;
+
+    /// <summary>The member whose turn has started but whose turn camera has not, and the AP the panels hold back until it does.</summary>
+    private (BattleCombatant Member, int Ap)? _apUnshown;
     private int _comboStep;
     private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
@@ -562,7 +568,7 @@ public sealed class BattleSession
                 _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
                 var first = _stock[_stockAt];
                 int firstSlot = _eventSlot;
-                _shows.Enqueue((6, first, 0, CurrentTarget(), 0, () => (_turnShown, _slotShown) = (first, firstSlot)));
+                _shows.Enqueue((6, first, 0, CurrentTarget(), 0, () => { (_turnShown, _slotShown) = (first, firstSlot); _apUnshown = null; }));
             }
         }
         if (_entryFrames == 0)
@@ -644,6 +650,7 @@ public sealed class BattleSession
         _shown.Clear();
         _bannerX = null;
         _turnShown = null;
+        _apUnshown = null;
         _boostShown.Clear();
         _mapHeight = MapOpen;
         _panelTop = PanelFrom;
@@ -1001,7 +1008,8 @@ public sealed class BattleSession
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, technique, target, damage);
                 target.Hp = Math.Max(0, target.Hp - damage);
-                actor.Ap = Math.Min(6, actor.Ap + (slot == BattleEventSlotKind.Skill ? 4 : 2));
+                // The first row is a command key too, and costs its AP (keyCmdApGet).
+                actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} attacks {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
@@ -1272,10 +1280,14 @@ public sealed class BattleSession
             if (_stock.Count == 0) return;
             var fighter = _stock[_stockAt];
             if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
+            // calcTurnStart: the unit gains 4 AP, to at most 6. The panels show the gain when the turn's camera starts.
+            int gained = Math.Min(MostAp, fighter.Ap + TurnAp) - fighter.Ap;
+            fighter.Ap += gained;
+            if (_party.Contains(fighter)) _apUnshown = (fighter, gained);
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
             // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
             int slot = _eventSlot;
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown) = (fighter, slot); }));
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown) = (fighter, slot); _apUnshown = null; }));
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
@@ -1488,7 +1500,8 @@ public sealed class BattleSession
         {
             var member = _party[index];
             float x = 172 * index - 8, y = _panelTop;
-            if (ReferenceEquals(member, active)) Put("battle_glow", x + 12, y - 12, 160, 88, new System.Numerics.Vector4(1f, 1f, 1f, glow), "add");
+            // No member glows until the first turn's camera starts; the longplay's panels come in plain.
+            if (ReferenceEquals(member, active) && _turnShown != null) Put("battle_glow", x + 12, y - 12, 160, 88, new System.Numerics.Vector4(1f, 1f, 1f, glow), "add");
             if (member.CharacterId >= 1 && member.CharacterId <= 12) Put($"battle_face_{member.CharacterId - 1}", x + 16, y - 8, 40, 80);
             Put("battle_label_hp", x + 48, y, 18, 12);
             Put("battle_label_ep", x + 48, y + 16, 18, 12);
@@ -1500,7 +1513,8 @@ public sealed class BattleSession
             Number(member.Ep, 2, false, x + 90, y + 17);
             Put("battle_slash", x + 118, y + 19, 8, 16);
             Number(member.MaxEp, 2, true, x + 126, y + 19);
-            for (int arrow = 0; arrow < 6; arrow++) Put(arrow < member.Ap ? "battle_ap_on" : "battle_ap_off", x + 66 + 16 * arrow, y + 34, 24, 16);
+            int ap = _apUnshown is { } held && held.Member == member ? member.Ap - held.Ap : member.Ap;
+            for (int arrow = 0; arrow < 6; arrow++) Put(arrow < ap ? "battle_ap_on" : "battle_ap_off", x + 66 + 16 * arrow, y + 34, 24, 16);
             Put("battle_boost", x + 68, y + 48, 60, 16);
             Number(member.BoostGauge, 1, true, x + 130, y + 48);
             // The points toward the next boost (menuBpBarPut): a bar a pixel a point, 4 high, from 73 across and 54 down.
