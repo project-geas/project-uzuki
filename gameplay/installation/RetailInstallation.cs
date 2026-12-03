@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 49;
+    public const int Schema = 50;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -286,6 +286,14 @@ public sealed class RetailInstallation
                     _host.SavePng(picture, Path.Combine(stage, name + ".png"));
                     files[name] = name + ".png";
                 }
+                // The help panel's grid, from the menus' second sheet: the executable's sprite tables (0x36cd18) cut it at 0, 208,
+                // 384 by 48, with the grey palette (CBP 0xfdb00, the sheet's byte 0x36c00).
+                var windowParts = new RetailSheet(data.Read(MenuPartsSheet), _host.Graphics).DecodePsmt8(_host.Graphics, 0, 16, 1024, 256, 0x36c00)
+                    ?? throw new InvalidDataException("The menus' second sheet does not match the retail disc.");
+                var grid = new byte[384 * 48 * 4];
+                for (int row = 0; row < 48; row++) Buffer.BlockCopy(windowParts.Pixels, ((208 + row) * 1024) * 4, grid, row * 384 * 4, 384 * 4);
+                _host.SavePng(new RasterImage(384, 48, RasterFormat.Rgba8, grid), Path.Combine(stage, "menu_help_grid.png"));
+                files["menu_help_grid"] = "menu_help_grid.png";
 
                 progress("Rendering the system sounds with the game's sound driver…");
                 byte[] libsd = disc.ReadFile("IOP/LIBSD.IRX"), ssd = disc.ReadFile("IOP/SSD.IRX");
@@ -976,6 +984,9 @@ public sealed class RetailInstallation
 
     /// <summary>The menus' sheet: windows, lettering, digits, buttons and the party's portraits.</summary>
     public const string MenuSheet = "endou/menu01.xtx";
+
+    /// <summary>The menus' second sheet, of window parts.</summary>
+    public const string MenuPartsSheet = "endou/menu02.xtx";
 
     /// <summary>
     /// The pictures of the battle's result screen (tskSeisanStatus), cut from the menus' sheet as the menus draw it. The

@@ -28,6 +28,7 @@ public sealed class RetailMenuScreen
         yield return "menu_leader";
         yield return "menu_tab_l1";
         yield return "menu_tab_r1";
+        yield return "menu_help_grid";
         yield return FontPicture;
     }
 

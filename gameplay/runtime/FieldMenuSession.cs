@@ -613,16 +613,29 @@ public sealed class FieldMenuSession
         screen.Figures(RetailMenuScreen.Pad(v.Exp, 7), dx + 162, y + 79);
     }
 
-    /// <summary>The help panel along the bottom, with <paramref name="text"/> in it.</summary>
+    /// <summary>
+    /// The help panel along the bottom, with <paramref name="text"/> in it, as the longplay's (2231 s): a red band over
+    /// a light line, then a body warm grey at its left and blue-grey at its right, lighter toward its foot, with a red
+    /// bar near its left edge and the menus' grid over its right, its squares fading in from the left.
+    /// </summary>
     private static void HelpPanel(RetailMenuScreen screen, string text)
     {
-        for (int row = 0; row < 68; row += 4)
+        static Vector4 Mix(Vector3 from, Vector3 to, float share) { var c = Vector3.Lerp(from, to, share) / 255f; return new Vector4(c, 1f); }
+        for (int column = 0; column < 512; column += 16)
         {
-            float share = row / 68f;
-            screen.Quad("", 8, 380 + row, 504, 4, new Vector4((70 - 36 * share) / 255f, (56 - 24 * share) / 255f, (57 - 22 * share) / 255f, 1f));
+            float across = column / 512f;
+            screen.Quad("", column, 380, 16, 6, Mix(new Vector3(122, 64, 62), new Vector3(62, 41, 40), across));
+            screen.Quad("", column, 386, 16, 2, Mix(new Vector3(88, 87, 83), new Vector3(80, 77, 77), across));
+            for (int row = 0; row < 48; row += 8)
+            {
+                float down = row / 48f;
+                screen.Quad("", column, 388 + row, 16, 8, Mix(Vector3.Lerp(new Vector3(72, 65, 62), new Vector3(88, 89, 84), down), Vector3.Lerp(new Vector3(54, 61, 70), new Vector3(58, 64, 72), down), across));
+            }
         }
-        screen.Quad("", 8, 379, 504, 2, new Vector4(120 / 255f, 62 / 255f, 60 / 255f, 1f));
-        screen.Quad("", 8, 381, 7, 67, new Vector4(118 / 255f, 66 / 255f, 61 / 255f, 1f));
+        screen.Quad("", 8, 386, 8, 50, new Vector4(124 / 255f, 66 / 255f, 61 / 255f, 1f));
+        screen.Quad("", 16, 386, 1, 50, new Vector4(70 / 255f, 40 / 255f, 40 / 255f, 1f));
+        // The grid is added faintly over the body, so its dark squares on the left vanish and its light ones on the right show.
+        screen.Quad("menu_help_grid", 128, 388, 384, 48, new Vector4(0.12f, 0.13f, 0.15f, 1f), blend: "add");
         screen.Text(text, 19, 386, edged: true, width: 480, pitch: 25);
     }
 
