@@ -924,15 +924,18 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// Where bone <paramref name="joint"/> of battle unit <paramref name="unit"/>'s model stands, as its motion poses it,
-    /// in the battle's own space (x toward the enemies, y up, z across), the bones counted as the rig links them (Shion's
-    /// sixteenth is at her head, where the longplay's technique close-ups look); null when the unit has no rig or no such bone.
+    /// Where null point <paramref name="point"/> of battle unit <paramref name="unit"/> stands, as its motion poses it, in
+    /// the battle's own space (x toward the enemies, y up, z across): sefGetNullPosition, the joint accessory
+    /// <paramref name="point"/> + 8 hangs on, or 20 hundredths above the unit's feet when it has none. The technique
+    /// close-ups look past Shion's fifteenth, at her chest, to her face, as the longplay's do (945 s).
     /// </summary>
-    public Vector3? BattleUnitJoint(int unit, int joint)
+    public Vector3? BattleUnitJoint(int unit, int point)
     {
-        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || !_portableField.HasActor(held.Actor)
-            || !_rigs.TryGetValue(held.Actor, out var rig) || joint < 0 || joint >= rig.Bones) return null;
-        var world = Vector3.Transform(rig.JointPose(rig.Joint(joint)).Origin, _portableField.ActorWorldMatrix(held.Actor));
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || !_portableField.HasActor(held.Actor)) return null;
+        var frame = _portableField.ActorWorldMatrix(held.Actor);
+        var world = point is >= 0 and < 16 && _rigs.TryGetValue(held.Actor, out var rig) && rig.AccessoryJoint(point + 8) is >= 0 and var joint
+            ? Vector3.Transform(rig.JointPose(joint).Origin, frame)
+            : Vector3.Transform(new Vector3(0f, 20f * EffectDefinition.Hundredth, 0f), frame);
         var (centre, toward) = BattleFrame();
         var across = new Vector3(toward.Z, 0f, -toward.X);
         var offset = world - centre;

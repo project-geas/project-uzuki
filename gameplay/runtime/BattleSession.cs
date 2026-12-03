@@ -279,7 +279,7 @@ public sealed class BattleSession
 
     /// <summary>
     /// Where the camera finds a unit (MCamGetActorCoord): at its place in battle space, the party's rows mirrored, or at
-    /// a joint of its model as its motion poses it (its second operand, when not zero, counts the joints from 1), else at
+    /// a null point of its model as its motion poses it (its second operand, when not zero, counts them from 1), else at
     /// about a body's middle; and the angle it turns offsets by, the way the unit faces (the party faces the enemies along
     /// x, the enemies the party). The longplay's victory (970.7 s) and technique close-ups (945 s) look at the unit's
     /// face from an offset turned about 180 degrees.
@@ -294,7 +294,7 @@ public sealed class BattleSession
         return (at, party ? MathF.PI / 2 : -MathF.PI / 2);
     }
 
-    /// <summary>Where a unit's model joint stands in battle space (by the unit's index among the party and then the enemies), as the field poses it.</summary>
+    /// <summary>Where a unit's null point stands in battle space (by the unit's index among the party and then the enemies), as the field poses it.</summary>
     public Func<int, int, Vector3?>? UnitJoint { get; set; }
 
     /// <summary>An offset turned by <paramref name="angle"/> about the upright (MMathCalcOffsetXYZ).</summary>
