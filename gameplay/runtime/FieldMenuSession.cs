@@ -399,16 +399,13 @@ public sealed class FieldMenuSession
         }
         _quads.Clear();
         var screen = new RetailMenuScreen(_quads, _pictures, font);
-        // The field goes to black, then the background's bars come in and the windows over them.
-        const int FadeFrames = 16, WindowsAt = 24;
+        // The background's bars sweep in over the field as it goes dark, then the windows slide in over them: the
+        // longplay's bars start 0.2 s after the press, the field is gone 0.3 s later and the windows come 0.75 s after
+        // the bars (2226.6 to 2227.4 s).
         int frame = _frame++;
-        if (frame < FadeFrames) screen.Quad("", 0, 0, 512, 448, new Vector4(0f, 0f, 0f, (frame + 1) / (float)FadeFrames));
-        else
-        {
-            _backdrop ??= new RetailMenuBackdrop(Random.Shared);
-            _backdrop.Show(field, frame - FadeFrames, near);
-        }
-        if (frame >= WindowsAt) MenuWindows(screen);
+        _backdrop ??= new RetailMenuBackdrop(Random.Shared);
+        _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames));
+        if (frame >= WindowsAt) MenuWindows(screen, (frame - WindowsAt) / 2);
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _quads)
             if (quad.TextureName.Length > 0 && !_given.Contains(quad.TextureName) && _pictures.TryGetValue(quad.TextureName, out var image))
@@ -427,14 +424,24 @@ public sealed class FieldMenuSession
         _screenField = null;
     }
 
+    /// <summary>
+    /// The menu's timing in frames from the press, and where its windows slide in from: the field is dark after
+    /// <see cref="DarkFrames"/> and the windows start at <see cref="WindowsAt"/>, three steps before the longplay's
+    /// first sight of them (2227.4 s, the members' 193 to the left).
+    /// </summary>
+    private const int DarkFrames = 18, WindowsAt = 44, SlideFrom = 672, HelpFrom = 224;
+
     /// <summary>The windows' fills, measured from the longplay (2228 s): the members' light grey, the list's blue-grey and its lighter column.</summary>
     private static readonly Vector4 MemberFill = new(0.86f, 0.86f, 0.86f, 1f), ListFill = new(0.57f, 0.62f, 0.68f, 1f), ListColumn = new(0.8f, 0.77f, 0.75f, 1f);
 
     /// <summary>The main menu's windows in the 512-by-448 frame, placed as the longplay's (2228 s).</summary>
-    private void MenuWindows(RetailMenuScreen screen)
+    private void MenuWindows(RetailMenuScreen screen, int steps)
     {
         if (_state == null) return;
         var white = Vector4.One;
+        // The windows slide in at 30 steps a second as the result screen's do: the members' from the left, the list's
+        // from the right and the help line from below.
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(-SlideFrom, steps), 0f);
         int member = 0;
         foreach (var slot in _state.PartyMembers)
         {
@@ -466,6 +473,7 @@ public sealed class FieldMenuSession
         }
 
         // The list, its window running off the screen's right edge.
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(SlideFrom, steps), 0f);
         var list = CurrentList();
         screen.Quad("", 365, 13, 147, 15, RetailMenuScreen.TitleColour);
         screen.Letters(_minigamesView ? "Games" : _optionsView ? "Options" : "Menu", 325, 13);
@@ -501,6 +509,7 @@ public sealed class FieldMenuSession
         screen.Letters("G", end, 292);
 
         // The help line: what the entry under the cursor does, or what choosing it did.
+        screen.Offset = new Vector2(0f, RetailMenuScreen.Slid(HelpFrom, steps));
         for (int row = 0; row < 68; row += 4)
         {
             float share = row / 68f;

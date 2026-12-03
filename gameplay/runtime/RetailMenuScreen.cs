@@ -66,6 +66,21 @@ public sealed class RetailMenuScreen
     /// <summary>The picture of a character's portrait (result_face_n) by the character's number, or -1 for none.</summary>
     public static int Face(int character) => character switch { 3 => 0, 2 => 1, _ => -1 };
 
+    /// <summary>
+    /// Where a sliding window stands after <paramref name="steps"/> of the screen's 30 Hz steps (MoveSlide with 3): each
+    /// step takes a third of the way left, and a step and a half more, rounded toward the window's place.
+    /// </summary>
+    public static int Slid(int from, int steps)
+    {
+        int at = from;
+        for (int step = 0; step < steps && at != 0; step++)
+        {
+            int move = (int)(at / 3.0 + (at > 0 ? 1.5 : -1.5));
+            at = at > 0 ? Math.Max(0, at - move) : Math.Min(0, at - move);
+        }
+        return at;
+    }
+
     public static string Pad(int value, int digits) => Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1).ToString(new string('0', digits), System.Globalization.CultureInfo.InvariantCulture);
 
     public void Quad(string picture, float x, float y, float width, float height, Vector4 tint, Vector4? uv = null, string blend = "mix") =>

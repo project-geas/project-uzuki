@@ -1997,21 +1997,6 @@ public sealed class BattleSession
     private const int ResultSlideFrom = 672, ResultPartyFrom = -64, ResultCount = 50, ResultSettled = 26;
 
     /// <summary>
-    /// Where a sliding window stands after <paramref name="steps"/> of the screen's 30 Hz steps (MoveSlide with 3): each
-    /// step takes a third of the way left, and a step and a half more, rounded toward the window's place.
-    /// </summary>
-    private static int Slid(int from, int steps)
-    {
-        int at = from;
-        for (int step = 0; step < steps && at != 0; step++)
-        {
-            int move = (int)(at / 3.0 + (at > 0 ? 1.5 : -1.5));
-            at = at > 0 ? Math.Max(0, at - move) : Math.Min(0, at - move);
-        }
-        return at;
-    }
-
-    /// <summary>
     /// Draws the battle's result screen (tskSeisanStatus) in the 512-by-448 frame. The party's window stands 480 by 28
     /// at 16, 33 under its title, with the clear time and the purse and what the battle added to it; each member's
     /// window is 480 by 99 at 16, 88 + 116·n (its WindowDXSet: width 0x1e0, height 0x63), the portrait at its left,
@@ -2033,7 +2018,7 @@ public sealed class BattleSession
         // Behind the windows: SeisanInit's copy of the battle's last frame, already black, fading on to black
         // (endBackTexDraw), and the menus' background (RetailMenuBackdrop), drawn in Present.
         int shown = _resultFrames - ResultShown;
-        screen.Offset = new System.Numerics.Vector2(0f, Slid(ResultPartyFrom, shown / 2));
+        screen.Offset = new System.Numerics.Vector2(0f, RetailMenuScreen.Slid(ResultPartyFrom, shown / 2));
         var title = RetailMenuScreen.TitleColour;
         // The party's window: the clear time and the purse.
         screen.Quad("", 64, 16, 432, 17, title);
@@ -2052,7 +2037,7 @@ public sealed class BattleSession
         screen.Offset = System.Numerics.Vector2.Zero;
         if (_resultPage == 1)
         {
-            screen.Offset = new System.Numerics.Vector2(Slid(ResultSlideFrom, shown / 2), 0f);
+            screen.Offset = new System.Numerics.Vector2(RetailMenuScreen.Slid(ResultSlideFrom, shown / 2), 0f);
             for (int index = 0; index < _resultRows.Count && index < 3; index++)
             {
                 var row = _resultRows[index];

@@ -73,13 +73,14 @@ public sealed class RetailMenuBackdrop
     /// <summary>
     /// Shows the background as it stands <paramref name="frame"/> frames after it began on <paramref name="field"/>'s
     /// screen, in front of its scene, just past its camera's <paramref name="near"/> plane (the battle camera's is 0.2;
-    /// a field's comes from its stage's Camera.setClipRange); the screen's 320-by-224 layer seen at 4:3.
+    /// a field's comes from its stage's Camera.setClipRange); the screen's 320-by-224 layer seen at 4:3. Behind the bars the
+    /// scene shows darkened by <paramref name="cover"/> (1: black).
     /// </summary>
-    public void Show(IPortableFieldPresentation field, int frame, float near = 0.2f)
+    public void Show(IPortableFieldPresentation field, int frame, float near = 0.2f, float cover = 1f)
     {
         float Depth = near * PastNear;
         _polygons.Clear();
-        var black = new Vector4(0f, 0f, 0f, 1f);
+        var black = new Vector4(0f, 0f, 0f, cover);
         _polygons.Add(new PortableScreenPolygon(new[] { new Vector2(0f, 0f), new Vector2(320f, 0f), new Vector2(0f, 224f), new Vector2(320f, 224f) },
             new[] { black, black, black, black }, Depth: Depth));
         float focal = 112f / MathF.Tan(Field * MathF.PI / 360f), across = focal * 320f / (224f * 4f / 3f);
