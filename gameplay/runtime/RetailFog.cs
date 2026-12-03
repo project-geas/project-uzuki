@@ -69,7 +69,8 @@ public readonly record struct RetailFog(Vector4 Colour, float Near, float Far, f
     }
 
     /// <summary>
-    /// Sets the fog on the scene, with the engine's eased rise fitted to the retail's. The GS mixes the fog into the
+    /// Sets the fog on the scene: on the unshaded surfaces as the GS mixes it, and on the rest with the engine's eased rise
+    /// fitted to the retail's. The GS mixes the fog into the
     /// values the screen shows, and the engine mixes in linear light, where the same share whitens a dark map far
     /// more (place 250's rooms vanished into it); the share the engine is given is the one that shows the retail's
     /// mix on a picture of the map's typical <paramref name="shade"/>. It begins where the retail's begins, rises to
@@ -82,10 +83,13 @@ public readonly record struct RetailFog(Vector4 Colour, float Near, float Far, f
         if (!Shown)
         {
             field.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
+            field.SetDisplayFog(new Rgba32(0, 0, 0, 255), 0f, 0f, 0f, 0f);
             return;
         }
         var colour = new Rgba32((byte)Math.Clamp(Colour.X * 255f + 0.5f, 0f, 255f), (byte)Math.Clamp(Colour.Y * 255f + 0.5f, 0f, 255f),
             (byte)Math.Clamp(Colour.Z * 255f + 0.5f, 0f, 255f), 255);
+        // The map's unshaded surfaces take the fog as the GS mixes it, exactly; the lit ones keep the fitted depth fog.
+        field.SetDisplayFog(colour, Near, Far, NearDensity, FarDensity);
         float b = Near * Far * (FarDensity - NearDensity) / (Far - Near);
         float a = 1f - NearDensity - b / Near;
         if (b <= 0f)
