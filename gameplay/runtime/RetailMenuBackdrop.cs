@@ -30,7 +30,7 @@ public sealed class RetailMenuBackdrop
 
     private readonly Bar[] _bars = new Bar[16];
     private readonly List<PortableScreenPolygon> _polygons = new();
-    private bool _pictureGiven;
+    private readonly HashSet<string> _given = new(StringComparer.Ordinal);
 
     /// <summary>
     /// The bars' picture: 64 by 8 random greys, magnified <see cref="Magnified"/> times as the GS reads it (TEX1 0x60:
@@ -74,9 +74,10 @@ public sealed class RetailMenuBackdrop
     /// Shows the background as it stands <paramref name="frame"/> frames after it began on <paramref name="field"/>'s
     /// screen, in front of its scene, just past its camera's <paramref name="near"/> plane (the battle camera's is 0.2;
     /// a field's comes from its stage's Camera.setClipRange); the screen's 320-by-224 layer seen at 4:3. Behind the bars the
-    /// scene shows darkened by <paramref name="cover"/> (1: black).
+    /// scene shows darkened by <paramref name="cover"/> (1: black). In front of the bars stand <paramref name="front"/>,
+    /// drawn with <paramref name="frontPictures"/>.
     /// </summary>
-    public void Show(IPortableFieldPresentation field, int frame, float near = 0.2f, float cover = 1f)
+    public void Show(IPortableFieldPresentation field, int frame, float near = 0.2f, float cover = 1f, IReadOnlyList<PortableScreenPolygon>? front = null, IReadOnlyDictionary<string, RasterImage>? frontPictures = null)
     {
         float Depth = near * PastNear;
         _polygons.Clear();
@@ -124,8 +125,16 @@ public sealed class RetailMenuBackdrop
         // The retail depth-tests the bars; drawn in the screen's list order, the farther faces go first.
         faces.Sort((p, q) => q.Far.CompareTo(p.Far));
         foreach (var face in faces) _polygons.Add(face.Polygon);
-        field.ShowScreenPolygons(Key, _polygons, _pictureGiven ? null : new Dictionary<string, RasterImage>(StringComparer.Ordinal) { [PictureName] = Picture });
-        _pictureGiven = true;
+        // What the screen shows in front of the bars, after them in the same list: the screen's polygons are ordered only
+        // within one list, and none of them hides another by depth.
+        if (front != null) _polygons.AddRange(front);
+        Dictionary<string, RasterImage>? fresh = null;
+        if (!_given.Contains(PictureName)) (fresh ??= new(StringComparer.Ordinal))[PictureName] = Picture;
+        if (frontPictures != null)
+            foreach (var (name, picture) in frontPictures)
+                if (!_given.Contains(name)) (fresh ??= new(StringComparer.Ordinal))[name] = picture;
+        field.ShowScreenPolygons(Key, _polygons, fresh);
+        if (fresh != null) _given.UnionWith(fresh.Keys);
     }
 
     /// <summary>Takes the background off <paramref name="field"/>.</summary>

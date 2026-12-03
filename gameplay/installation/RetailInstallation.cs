@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 50;
+    public const int Schema = 51;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -446,6 +446,33 @@ public sealed class RetailInstallation
                 progress("Converting the game's models…");
                 foreach (string model in models)
                     ConvertActor(_host, data, normals, model, Asset(model), stage, files, faceSheets.GetValueOrDefault(model));
+                // The main menu's formation cubes (MenuTairetuLoad): the floor (endou/poly/tai00) and the marker (tai01), each a
+                // model with its own sheet. The menu draws them itself, from their triangles and pictures.
+                var formation = new System.Text.StringBuilder();
+                foreach (var (part, name) in new[] { ("tai00", "floor"), ("tai01", "marker") })
+                {
+                    var converted = RetailModel.Convert(ArxArchive.Extract(data.Read($"endou/poly/{part}.lex")), normals);
+                    var sheet = new RetailSheet(ArxArchive.Extract(data.Read($"endou/poly/{part}.xtx")), _host.Graphics);
+                    foreach (var surface in converted.Surfaces)
+                    {
+                        string picture = surface.TextureName.Length > 0 ? $"menu_formation_{name}" : "";
+                        if (picture.Length > 0)
+                        {
+                            _host.SavePng(sheet.Picture(surface.Texture), Path.Combine(stage, picture + ".png"));
+                            files[picture] = picture + ".png";
+                        }
+                        formation.Append(name).Append('\t').Append(picture);
+                        for (int vertex = 0; vertex < surface.Vertices.Count; vertex++)
+                        {
+                            var (at, normal, uv) = (surface.Vertices[vertex], surface.Normals[vertex], surface.Uv[vertex]);
+                            formation.Append('\t').Append(string.Join(' ', new[] { at.X, at.Y, at.Z, normal.X, normal.Y, normal.Z, uv.X, uv.Y }
+                                .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
+                        }
+                        formation.Append('\n');
+                    }
+                }
+                File.WriteAllText(Path.Combine(stage, "menu_formation.txt"), formation.ToString());
+                files["menu_formation"] = "menu_formation.txt";
 
                 progress("Translating the game's stage scripts…");
                 Directory.CreateDirectory(Path.Combine(stage, "script"));

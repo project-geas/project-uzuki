@@ -260,6 +260,19 @@ public sealed class RetailCatalog : IDisposable
         ? new EtherMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3], lines[4].Split('\t'), lines[5])
         : null;
 
+    /// <summary>The main menu's formation cube's surfaces (its floor's and its marker's), or null when none are installed.</summary>
+    public RetailMenuFormation.Surface[]? FormationSurfaces() => InstalledPath("menu_formation") is { } path
+        ? File.ReadAllLines(path).Where(line => line.Length > 0).Select(line =>
+        {
+            var fields = line.Split('\t');
+            var corners = fields.Skip(2).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            return new RetailMenuFormation.Surface(fields[0], fields[1],
+                corners.Select(c => new System.Numerics.Vector3(c[0], c[1], c[2])).ToArray(),
+                corners.Select(c => new System.Numerics.Vector3(c[3], c[4], c[5])).ToArray(),
+                corners.Select(c => new System.Numerics.Vector2(c[6], c[7])).ToArray());
+        }).ToArray()
+        : null;
+
     public (float X, float Z)[]? BattlePlaces() => InstalledPath("battle/places") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(row => (
             float.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture),

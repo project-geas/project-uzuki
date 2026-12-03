@@ -45,6 +45,7 @@ public sealed class FieldMenuSession
     private int _cursor;
     private int _frame;
     private RetailMenuBackdrop? _backdrop;
+    private RetailMenuFormation? _formation;
     private IPortableFieldPresentation? _screenField;
     private readonly List<PortableScreenQuad> _quads = new();
     private readonly Dictionary<string, RasterImage> _pictures = new(StringComparer.Ordinal);
@@ -55,6 +56,9 @@ public sealed class FieldMenuSession
 
     /// <summary>The Ether screen's words, as the installation holds them (schema 49).</summary>
     public RetailCatalog.EtherMenuText? EtherMenu { get; set; }
+
+    /// <summary>The formation cubes' floor and marker, as the installation holds them (schema 51), or null to leave them out.</summary>
+    public RetailMenuFormation.Surface[]? FormationSurfaces { get; set; }
 
     /// <summary>
     /// Where the Ether screen stands: its menu (Use, Set, Use E.Pts, Cancel), the Use step's list of the member's ethers,
@@ -480,9 +484,22 @@ public sealed class FieldMenuSession
         // the bars (2226.6 to 2227.4 s).
         int frame = _frame++;
         _backdrop ??= new RetailMenuBackdrop(Random.Shared);
-        _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames));
+        IReadOnlyList<PortableScreenPolygon>? cubes = null;
         if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
-        else if (frame >= WindowsAt) MenuWindows(screen, (frame - WindowsAt) / 2);
+        else if (frame >= WindowsAt)
+        {
+            MenuWindows(screen, (frame - WindowsAt) / 2);
+            // The formation cubes beside the members' windows, each member on the place of its turn in the party.
+            if (FormationSurfaces != null && _state != null)
+            {
+                var places = new List<int>();
+                foreach (var slot in _state.PartyMembers)
+                    if (slot.Character > 0 && places.Count < 3) places.Add(places.Count + 1);
+                _formation ??= new RetailMenuFormation(FormationSurfaces, _pictures);
+                cubes = _formation.Polygons(places, (frame - WindowsAt) / 2, near * 1.1f);
+            }
+        }
+        _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames), cubes, _formation?.Pictures);
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _quads)
             if (quad.TextureName.Length > 0 && !_given.Contains(quad.TextureName) && _pictures.TryGetValue(quad.TextureName, out var image))
@@ -498,6 +515,7 @@ public sealed class FieldMenuSession
         field.HideScreenQuads("field_menu");
         if (_backdrop != null) RetailMenuBackdrop.Hide(field);
         _backdrop = null;
+        _formation = null;
         _screenField = null;
     }
 
