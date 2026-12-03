@@ -781,6 +781,7 @@ public sealed class FieldMapState
         {
             _scriptedCamera = false;
             _portableField.CameraScriptMode = false;
+            _portableField.SetCameraLensShift(System.Numerics.Vector2.Zero);
             ApplyCamera();
             return;
         }
@@ -828,13 +829,9 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// Sets the battle's camera from a view in the battle's own space (x toward the enemies, y up, z across), as the
-    /// battle map's camera program places it.
-    /// </summary>
-    /// <summary>
     /// Where battle unit <paramref name="unit"/>'s bone <paramref name="bone"/> (the model's own order) stands on the 512-by-448 frame the
-    /// battle's screen is laid out on (grBBCalc), or null when it is unseen. The camera's target lies at the screen's
-    /// middle, which gives the screen's size.
+    /// battle's screen is laid out on (grBBCalc), or null when it is unseen. The camera's target lies where the
+    /// battle's projection is centred (<see cref="BattleLensShift"/> from the middle), which gives the screen's size.
     /// </summary>
     public System.Numerics.Vector2? BattleUnitScreen(int unit, int bone)
     {
@@ -845,9 +842,14 @@ public sealed class FieldMapState
         var middle = _portableField.ProjectToScreen(_portableField.CameraTarget);
         if (middle.X <= 0f || middle.Y <= 0f) return null;
         var point = _portableField.ProjectToScreen(world);
-        return new System.Numerics.Vector2(point.X / (2f * middle.X) * 512f, point.Y / (2f * middle.Y) * 448f);
+        float width = 2f * middle.X / (1f + BattleLensShift.X), height = 2f * middle.Y / (1f + BattleLensShift.Y);
+        return new System.Numerics.Vector2(point.X / width * 512f, point.Y / height * 448f);
     }
 
+    /// <summary>
+    /// Sets the battle's camera from a view in the battle's own space (x toward the enemies, y up, z across), as the
+    /// battle map's camera program places it, with its vertical field of view in degrees.
+    /// </summary>
     public void SetBattleView(Vector3 eye, Vector3 target, float field)
     {
         if (_portableField == null) return;
@@ -859,8 +861,18 @@ public sealed class FieldMapState
         _portableField.CameraEye = World(eye);
         _portableField.CameraTarget = World(target);
         _portableField.SetCameraPerspective(field, 0.2f, _cameraFar);
+        _portableField.SetCameraLensShift(BattleLensShift);
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
+
+    /// <summary>
+    /// Where the battle's projection is centred, in halves of the view across and down. The engine projects about the
+    /// middle of its 640-by-480 window (xglCameraScreenInit, xglCameraViewScreen), while the battle draws on a
+    /// 512-by-448 frame from the GS's 1792, 1824 (grBBCalc), so the centre falls at 320, 240 of that frame: a quarter
+    /// of its half width right and a fourteenth of its half height down. The longplay's battle views stand so, 70 to
+    /// the right and 15 lower than a centred projection puts them (924 s).
+    /// </summary>
+    private static readonly System.Numerics.Vector2 BattleLensShift = new((320f - 256f) / 256f, (240f - 224f) / 224f);
 
     /// <summary>Where the battle being fought stands on the field and which way it faces, while it is fought.</summary>
     private (Vector3 Centre, Vector3 Toward)? _battleFrame;
