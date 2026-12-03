@@ -1463,9 +1463,8 @@ public sealed class BattleSession
         int mapTop = (int)_mapTop;
         // The battle map (menuMapDisp), which menuStatDispCreate places at 376 across and brings up to 300; its markers
         // sit 52 across, over the map and 129 below its top, tinted from 0xa46890 (blue, pink) by the side chosen.
-        // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44), about 0.63, on the PS2's encoded colours. The
-        // screen blends in linear light, where that alpha leaves the light battle floor showing through; at 0.85 the map
-        // takes the deep blue the longplay shows.
+        // The installer gives the map's texels the alpha that blends in linear light as menuMapDisp's does on the PS2's
+        // encoded colours.
         // The event slot's drum (menuEventTimerDispSub): twelve faces 18 wide around a radius of 28, centred 13 left of
         // the map and 101 below its top, three to a slot's face, turned about its axle by the drum's turn less π/4; only
         // the faces turned toward the screen are drawn, and the frame over them. No slot and slot 3 both show the coin.
@@ -1480,7 +1479,7 @@ public sealed class BattleSession
         Put("battle_slot_frame", 376 - 24, mapTop + 56, 24, 78);
         // Each half is its outer rows, as tall as the map's half-height, drawn against the middle: the upper ending 64 below
         // the map's top, the lower starting 76 below it (the quarters menuMapDisp mirrors from the same texels).
-        var mapTint = new System.Numerics.Vector4(1f, 1f, 1f, 1.35f);
+        var mapTint = System.Numerics.Vector4.One;
         float half = _mapHeight / 140f;
         _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 64 - _mapHeight) * Down),
             new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 0f, 1f, half), Tint: mapTint));
