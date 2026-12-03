@@ -849,7 +849,6 @@ public sealed class FieldMapState
         {
             _scriptedCamera = false;
             _portableField.CameraScriptMode = false;
-            _portableField.SetCameraLensShift(System.Numerics.Vector2.Zero);
             ApplyCamera();
             return;
         }
@@ -898,8 +897,8 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Where battle unit <paramref name="unit"/>'s bone <paramref name="bone"/> (the model's own order) stands on the 512-by-448 frame the
-    /// battle's screen is laid out on (grBBCalc), or null when it is unseen. The camera's target lies where the
-    /// battle's projection is centred (<see cref="BattleLensShift"/> from the middle), which gives the screen's size.
+    /// battle's screen is laid out on (grBBCalc), or null when it is unseen. The battle's projection is centred on the
+    /// camera's target, which gives the screen's size.
     /// </summary>
     public System.Numerics.Vector2? BattleUnitScreen(int unit, int bone)
     {
@@ -910,7 +909,7 @@ public sealed class FieldMapState
         var middle = _portableField.ProjectToScreen(_portableField.CameraTarget);
         if (middle.X <= 0f || middle.Y <= 0f) return null;
         var point = _portableField.ProjectToScreen(world);
-        float width = 2f * middle.X / (1f + BattleLensShift.X), height = 2f * middle.Y / (1f + BattleLensShift.Y);
+        float width = 2f * middle.X, height = 2f * middle.Y;
         return new System.Numerics.Vector2(point.X / width * 512f, point.Y / height * 448f);
     }
 
@@ -929,18 +928,8 @@ public sealed class FieldMapState
         _portableField.CameraEye = World(eye);
         _portableField.CameraTarget = World(target);
         _portableField.SetCameraPerspective(field, 0.2f, _cameraFar);
-        _portableField.SetCameraLensShift(BattleLensShift);
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
-
-    /// <summary>
-    /// Where the battle's projection is centred, in halves of the view across and down. The engine projects about the
-    /// middle of its 640-by-480 window (xglCameraScreenInit, xglCameraViewScreen), while the battle draws on a
-    /// 512-by-448 frame from the GS's 1792, 1824 (grBBCalc), so the centre falls at 320, 240 of that frame: a quarter
-    /// of its half width right and a fourteenth of its half height down. The longplay's battle views stand so, 70 to
-    /// the right and 15 lower than a centred projection puts them (924 s).
-    /// </summary>
-    private static readonly System.Numerics.Vector2 BattleLensShift = new((320f - 256f) / 256f, (240f - 224f) / 224f);
 
     /// <summary>Where the battle being fought stands on the field and which way it faces, while it is fought.</summary>
     private (Vector3 Centre, Vector3 Toward)? _battleFrame;
@@ -962,13 +951,14 @@ public sealed class FieldMapState
     /// Each unit's model, place, and the weapons it carries: each one's model, the accessory it hangs on and whether it
     /// is drawn as the battle starts.
     /// </param>
-    public void StandBattle(IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
+    public void StandBattle(int map, IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
     {
         if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
         _battleFrame = null;
         var (centre, toward) = BattleFrame();
         _battleFrame = (centre, toward);
         var across = new Vector3(toward.Z, 0f, -toward.X);
+        ShowBattleMap(map, centre, toward);
         string playerKey = _playerId.ToString();
         _battleUnits.Clear();
         foreach (var (model, place, weapons) in units)
@@ -1181,10 +1171,35 @@ public sealed class FieldMapState
     /// <summary>The effects the battle has started, which leave with it.</summary>
     private readonly List<object> _battleEffects = new();
 
+    /// <summary>
+    /// Draws the battle on its own map in place of the field's (entryPhase20 loads it): the battle map's floor stands
+    /// at the battle's centre, its x axis toward the enemies.
+    /// </summary>
+    private void ShowBattleMap(int map, Vector3 centre, Vector3 toward)
+    {
+        string name = $"BM{map:000}";
+        if (_portableField == null || _catalog == null || !_catalog.HasAsset($"map/{name}")) return;
+        var held = _catalog.Map(name);
+        string prefix = $"map/{name}/";
+        var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+        foreach (var surface in held.Surfaces)
+            if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
+                textures[prefix + surface.TextureName] = _loadImage!($"map/{name}/{surface.TextureName}");
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false) }, textures)) return;
+        var rot = RetailJoint.JointBasis.RotationY(MathF.Atan2(toward.Z, toward.X) * -1f);
+        var basis = new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f);
+        const string id = "battlemap";
+        if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, centre, basis)) return;
+        _portableField.SetActorBasisTransform(id, centre, basis);
+        _battleActors.Add(id);
+        _portableField.SetActorVisible("0", false);
+    }
+
     /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
     public void LeaveBattle()
     {
         if (_portableField == null) return;
+        ApplyStageVisibility();
         foreach (string id in _battleActors)
         {
             _rigs.Remove(id);

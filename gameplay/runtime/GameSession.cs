@@ -700,7 +700,7 @@ public sealed class GameSession : IDisposable
         Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
         if (_catalog.BattleModels() is { } battleModels)
             // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
-            _field.StandBattle(Battle.Party.Concat(Battle.Enemies)
+            _field.StandBattle(Battle.Map, Battle.Party.Concat(Battle.Enemies)
                 .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
                     (IReadOnlyList<(string, int, bool)>)(Battle.Party.Contains(fighter) && _field.State.Units is { } units
                         ? units.Weapons(fighter.CharacterId).Select(w => (_catalog.WeaponModel(w.Weapon) ?? "", w.Accessory, units.WeaponDrawn(w.Weapon))).Where(w => w.Item1.Length > 0).ToList()

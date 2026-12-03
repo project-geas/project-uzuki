@@ -37,6 +37,13 @@ public sealed class RetailMonsterSets
     /// <summary>How many sets the file holds.</summary>
     public int Count => _count;
 
+    /// <summary>
+    /// The battle map set <paramref name="set"/> is fought on (thinkInit gives it to mapNoSet), or
+    /// <paramref name="caller"/>, the map the battle was called on, when the set does not name one.
+    /// </summary>
+    public int Map(int set, int caller) =>
+        set >= 0 && set < _count && BitConverter.ToInt16(_data, _table + set * 10 + 2) is var map and not 0 ? map : caller;
+
     /// <summary>The enemies of set <paramref name="set"/>, in the order the file lists them; empty when it has none.</summary>
     public IReadOnlyList<Member> Members(int set)
     {

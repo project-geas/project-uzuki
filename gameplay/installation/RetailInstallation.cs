@@ -377,6 +377,21 @@ public sealed class RetailInstallation
                 var normals = RetailModel.Normals(executable);
                 foreach (string map in maps)
                     ConvertMap(_host, data, normals, map, stage, files);
+                // The battle maps' own floors: a battle map's first section (at the offset in its third word) is the
+                // model the battle stands on, and its second (at the offset in its fourth word) the sheet it is drawn
+                // with. Each is installed as the map BMnnn.
+                for (int number = 0; number < 100; number++)
+                {
+                    string mapFile = $"yamamoto/map/map{number:000}.bin";
+                    if (!data.Contains(mapFile)) continue;
+                    byte[] battleMap = data.Read(mapFile);
+                    if (battleMap.Length < 0x14 || BitConverter.ToUInt32(battleMap, 0) < 3) continue;
+                    int model = (int)BitConverter.ToUInt32(battleMap, 0x8), sheet = (int)BitConverter.ToUInt32(battleMap, 0xc);
+                    if (model <= 0 || sheet <= model || sheet >= battleMap.Length) continue;
+                    int sheetEnd = (int)BitConverter.ToUInt32(battleMap, 0x10) is var camera && camera > sheet && camera <= battleMap.Length ? camera : battleMap.Length;
+                    WriteMapModel(_host, RetailModel.Convert(battleMap[model..sheet], normals),
+                        new RetailSheet(battleMap[sheet..sheetEnd], _host.Graphics), $"BM{number:000}", stage, files);
+                }
 
                 progress("Converting the game's models…");
                 foreach (string model in models)
@@ -572,36 +587,8 @@ public sealed class RetailInstallation
     /// <param name="files">The assets the installation holds, which the map's own files are added to.</param>
     public static void ConvertMap(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string map, string stage, SortedDictionary<string, string> files)
     {
-        var model = RetailModel.Convert(ArxArchive.Extract(data.Read($"map/{map}.lex")), normals);
-        var sheet = new RetailSheet(ArxArchive.Extract(data.Read($"map/{map}.xtx")), host.Graphics);
-        string directory = Path.Combine(stage, "map", map);
-        Directory.CreateDirectory(directory);
-        string file = $"map/{map}.map";
-        files[$"map/{map}"] = file;
-        // A map that needs more surfaces than a mesh holds is drawn in fewer: two of its pictures are packed side by
-        // side into one picture, and the surfaces that draw them are drawn as one.
-        var packed = new Dictionary<string, Wol.Engine.Imaging.RasterImage>(StringComparer.Ordinal);
-        var surfaces = model.Surfaces.Count > RetailModel.MaxMeshSurfaces ? RetailModel.Packed(model.Surfaces, sheet, packed) : model.Surfaces;
-        // Every picture the map is drawn with is installed beside it, one file each. A picture that does not read is
-        // left out and the surface that draws it is drawn plain.
-        var drawn = new HashSet<string>(StringComparer.Ordinal);
-        var plain = new HashSet<string>(StringComparer.Ordinal);
-        int index = 0;
-        foreach (var surface in surfaces)
-        {
-            if (surface.TextureName.Length == 0 || !drawn.Add(surface.TextureName)) continue;
-            string picture = $"map/{map}/{index++}.png";
-            try
-            {
-                if (!packed.TryGetValue(surface.TextureName, out var image)) image = sheet.Picture(surface.Texture);
-                host.SavePng(image, Path.Combine(stage, picture));
-            }
-            catch { plain.Add(surface.TextureName); continue; }
-            files[$"map/{map}/{surface.TextureName}"] = picture;
-        }
-        foreach (var surface in surfaces)
-            if (plain.Contains(surface.TextureName)) surface.TextureName = "";
-        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(map, surfaces).Write(output);
+        WriteMapModel(host, RetailModel.Convert(ArxArchive.Extract(data.Read($"map/{map}.lex")), normals),
+            new RetailSheet(ArxArchive.Extract(data.Read($"map/{map}.xtx")), host.Graphics), map, stage, files);
         // The map's collision data: the walk floor the player walks on, as the engine's walkmesh.
         string collision = $"map/{map}.id";
         if (data.Contains(collision))
@@ -674,6 +661,42 @@ public sealed class RetailInstallation
                 files[$"map/{map}.cameras"] = cameraFile;
             }
         }
+    }
+
+    /// <summary>
+    /// Writes a map's geometry into the installation as a map file of its own, and each picture it is drawn with in a
+    /// file beside it.
+    /// </summary>
+    private static void WriteMapModel(IInstallHost host, RetailModel.Model model, RetailSheet sheet, string map, string stage, SortedDictionary<string, string> files)
+    {
+        string directory = Path.Combine(stage, "map", map);
+        Directory.CreateDirectory(directory);
+        string file = $"map/{map}.map";
+        files[$"map/{map}"] = file;
+        // A map that needs more surfaces than a mesh holds is drawn in fewer: two of its pictures are packed side by
+        // side into one picture, and the surfaces that draw them are drawn as one.
+        var packed = new Dictionary<string, Wol.Engine.Imaging.RasterImage>(StringComparer.Ordinal);
+        var surfaces = model.Surfaces.Count > RetailModel.MaxMeshSurfaces ? RetailModel.Packed(model.Surfaces, sheet, packed) : model.Surfaces;
+        // Every picture the map is drawn with is installed beside it, one file each. A picture that does not read is
+        // left out and the surface that draws it is drawn plain.
+        var drawn = new HashSet<string>(StringComparer.Ordinal);
+        var plain = new HashSet<string>(StringComparer.Ordinal);
+        int index = 0;
+        foreach (var surface in surfaces)
+        {
+            if (surface.TextureName.Length == 0 || !drawn.Add(surface.TextureName)) continue;
+            string picture = $"map/{map}/{index++}.png";
+            try
+            {
+                if (!packed.TryGetValue(surface.TextureName, out var image)) image = sheet.Picture(surface.Texture);
+                host.SavePng(image, Path.Combine(stage, picture));
+            }
+            catch { plain.Add(surface.TextureName); continue; }
+            files[$"map/{map}/{surface.TextureName}"] = picture;
+        }
+        foreach (var surface in surfaces)
+            if (plain.Contains(surface.TextureName)) surface.TextureName = "";
+        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(map, surfaces).Write(output);
     }
 
     /// <summary>

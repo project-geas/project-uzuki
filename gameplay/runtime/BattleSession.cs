@@ -174,18 +174,11 @@ public sealed class BattleSession
 
     /// <summary>
     /// The camera's angle of view as CAM_PERS sets it (cmdCamPers keeps a tenth of its operand; MCamSet reads 0 as
-    /// 40 degrees). The angle spans the PS2's screen across, 640 wide by 448 high, so the view's height takes
-    /// 448/640 of it: the longplay's battle views match this, not the angle taken upright.
+    /// 40 degrees). The angle spans the view upright, about its centre: the longplay's command view on map 1
+    /// (883.6 s) puts its five units within a few pixels of a centred 40-degree upright view.
     /// </summary>
     private float _perspective;
-    private float VerticalField
-    {
-        get
-        {
-            float across = (_perspective > 0 ? _perspective : 40f) * MathF.PI / 180f;
-            return 2f * MathF.Atan(MathF.Tan(across / 2f) * 448f / 640f) * 180f / MathF.PI;
-        }
-    }
+    private float VerticalField => _perspective > 0 ? _perspective : 40f;
 
     /// <summary>
     /// The battle's own script: the monster set's code, which the tutorial battles use to show their messages.
@@ -581,8 +574,14 @@ public sealed class BattleSession
         return lines.ToArray();
     }
 
-    /// <summary>Loads the battle's programs: the map's camera and the monster set's own code.</summary>
-    private void LoadPrograms(int map, int set)
+    /// <summary>The battle map the battle is fought on: its floor and its camera program.</summary>
+    public int Map { get; private set; }
+
+    /// <summary>
+    /// Loads the battle's programs: battle map <paramref name="map"/>'s camera, and the monster set's own code from
+    /// the AI file of <paramref name="caller"/>, the map the battle was called on (thinkMapGet).
+    /// </summary>
+    private void LoadPrograms(int caller, int map, int set)
     {
         _camera = null;
         _setProgram = null;
@@ -637,9 +636,11 @@ public sealed class BattleSession
                 ["think/CAM_SET_POS(III)V"] = (_, call) => { var at = Point(call); SetBase((at, 0f)); Put(at); },
                 // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
                 // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
-                // from the first, turned along the line between them; CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
+                // from the first, turned along the line from the first to the second (the longplay's Needle, 928.5 s,
+                // looks past KOS-MOS's back at its target); CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
                 // then puts it a length (hundredths) from that base, raised by one angle and turned by the other
-                // (degrees) from the base's own.
+                // (degrees) back from the base's own, against the way a unit's angle runs: map 1's command view (event 6,
+                // turned 312 from a fixed point) then looks at the party from the enemies' side, as the longplay's does.
                 ["think/CAM_SET_ACT(IIIII)V"] = (_, call) =>
                 {
                     var b = UnitBase(context!.Value(call.Ints[0]), context.Value(call.Ints[1]));
@@ -650,7 +651,7 @@ public sealed class BattleSession
                 {
                     var first = UnitBase(context!.Value(call.Ints[0]), context.Value(call.Ints[1]));
                     var second = UnitBase(context.Value(call.Ints[2]), context.Value(call.Ints[3]));
-                    var along = first.At - second.At;
+                    var along = second.At - first.At;
                     var b = (Vector3.Lerp(first.At, second.At, context.Value(call.Ints[7]) * Unit), MathF.Atan2(along.X, along.Z));
                     SetBase(b);
                     Put(b.Item1 + Turned(new Vector3(context.Value(call.Ints[4]), context.Value(call.Ints[5]), context.Value(call.Ints[6])) * Unit, b.Item2));
@@ -659,7 +660,7 @@ public sealed class BattleSession
                 {
                     var b = _cameraMode is 1 or -2 ? _targetBase : _eyeBase;
                     float length = context!.Value(call.Ints[0]) * Unit, rise = context.Value(call.Ints[1]) * MathF.PI / 180f;
-                    float turn = b.Angle + context.Value(call.Ints[2]) * MathF.PI / 180f;
+                    float turn = b.Angle - context.Value(call.Ints[2]) * MathF.PI / 180f;
                     Put(b.At + length * new Vector3(MathF.Sin(turn) * MathF.Cos(rise), MathF.Sin(rise), MathF.Cos(turn) * MathF.Cos(rise)));
                 },
                 ["think/CAM_PERS(I)V"] = (_, call) => _perspective = context!.Value(call.Ints[0]) * 0.1f,
@@ -689,7 +690,7 @@ public sealed class BattleSession
             context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives, this);
             _camera = context;
         }
-        int file = _catalog.MonsterSetsFile(map);
+        int file = _catalog.MonsterSetsFile(caller);
         if (file >= 0 && _catalog.InstalledPath($"battle/think/{file:000}") is { } thinkPath && _catalog.InstalledPath($"battle/think/{file:000}.flows") is { } thinkFlows)
         {
             byte[] image = System.IO.File.ReadAllBytes(thinkPath);
@@ -860,9 +861,11 @@ public sealed class BattleSession
         }
         _targetIndex = 0;
         _active = true;
-        // The battle map is the location's (the tutorial fights at 36, on map036); its camera program opens the battle
-        // with camera event 4, which ends behind the enemies looking back at the party.
-        LoadPrograms(state.Location, encounter.Group);
+        // The battle map is the set's own when it names one (thinkInit's mapNoSet: the tutorial's sets, called at 36,
+        // fight on map 1, the Vector floor), else the location's; its camera program opens the battle with camera
+        // event 4.
+        Map = _catalog?.MonsterSets(state.Location)?.Map(encounter.Group, state.Location) ?? state.Location;
+        LoadPrograms(state.Location, Map, encounter.Group);
         CameraEvent(4);
         _entryFrames = EntryFrames;
         // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
