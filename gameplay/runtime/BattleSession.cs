@@ -282,9 +282,10 @@ public sealed class BattleSession
 
     /// <summary>
     /// The motions the units are to play, by their number among the party and then the enemies, as unitMotSet names
-    /// them: number n is the n-th motion of the unit's battle pack; 1 is its stand, 4 a hit.
+    /// them: number n is the n-th motion of the unit's battle pack; 1 is its stand, 4 a hit. A motion may name one its
+    /// weapons play with it from the same pack (unitCmdBtst gives Shion's case 47 beside her entry, 35), or 0.
     /// </summary>
-    private readonly List<(int Unit, int Motion, bool Loop)> _motions = new();
+    private readonly List<(int Unit, int Motion, bool Loop, int Weapon)> _motions = new();
 
     /// <summary>
     /// The units that have come onto or left the field, by their number, not yet handed over: a member is unseen until
@@ -333,17 +334,17 @@ public sealed class BattleSession
 
     private readonly List<(int Effect, int Source, int Target)> _effectsStarted = new();
 
-    public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeMotions()
+    public IReadOnlyList<(int Unit, int Motion, bool Loop, int Weapon)> TakeMotions()
     {
         var taken = _motions.ToArray();
         _motions.Clear();
         return taken;
     }
 
-    private void Play(BattleCombatant unit, int motion, bool loop = false)
+    private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0)
     {
         int index = UnitIndex(unit);
-        if (index >= 0 && motion > 0) _motions.Add((index, motion, loop));
+        if (index >= 0 && motion > 0) _motions.Add((index, motion, loop, weapon));
     }
 
     /// <summary>The unit's number among the party and then the enemies, or -1.</summary>
@@ -377,6 +378,12 @@ public sealed class BattleSession
     /// entry motion, and that motion's length.
     /// </summary>
     private readonly Dictionary<BattleCombatant, (int Arrives, int Frames)> _entering = new();
+
+    /// <summary>
+    /// The motion a member enters in and the one its weapons play with it (unitCmdBtst: 35 and 47, one-based in the
+    /// member's pack; Shion's case swings open on 47).
+    /// </summary>
+    private const int EntryMotion = 35, EntryWeaponMotion = 47;
 
     /// <summary>
     /// When the members enter (entryPhase26 loads each one's unit file in turn and gives it its entry command): the
@@ -503,7 +510,7 @@ public sealed class BattleSession
             if (arrives > 0)
             {
                 _entering[member] = (arrives - 1, frames);
-                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, 35); }
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); }
             }
             else if (frames > 1) _entering[member] = (0, frames - 1);
             else { _entering.Remove(member); Play(member, 1, loop: true); }
@@ -878,7 +885,7 @@ public sealed class BattleSession
         {
             var member = _party[order];
             if (entryModels != null && member.CharacterId > 0 && member.CharacterId < entryModels.Length
-                && _catalog!.BattleMotionTiming(entryModels[member.CharacterId], 35) is { Frames: > 0 } entry
+                && _catalog!.BattleMotionTiming(entryModels[member.CharacterId], EntryMotion) is { Frames: > 0 } entry
                 && UnitIndex(member) is >= 0 and var unit)
             {
                 _entering[member] = (FirstEntryFrames + EntryLoadFrames * order, entry.Frames * 2);

@@ -242,7 +242,7 @@ public sealed class GameSession : IDisposable
         {
             Battle.Step();
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target, view.Field);
-            foreach (var (unit, motion, loop) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop);
+            foreach (var (unit, motion, loop, weapon) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop, weapon);
             foreach (var (effect, source, target) in Battle.TakeEffects()) _field.PlayBattleEffect(effect, source, target, Battle.UnitSize(target));
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
         }

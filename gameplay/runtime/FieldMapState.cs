@@ -1102,9 +1102,10 @@ public sealed class FieldMapState
     /// Plays a battle unit's motion (unitMotSet): number <paramref name="motion"/> of its battle pack, from 1, when the
     /// pack's motion moves the unit's own skeleton. The pack is the model's own (dataUnitFileLoad), and a motion may
     /// carry an older name for the skeleton (the Attack Drone's FEMA001 moves by UTMA003): one moving as many joints
-    /// as the skeleton's body has moves it.
+    /// as the skeleton's body has moves it. Its weapons play motion <paramref name="weapon"/> of the same pack with it,
+    /// when it names one that moves their skeleton.
     /// </summary>
-    public void PlayBattleMotion(int unit, int motion, bool loop)
+    public void PlayBattleMotion(int unit, int motion, bool loop, int weapon = 0)
     {
         if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || motion < 1 || motion > held.Pack.Count) return;
         if (!_rigs.TryGetValue(held.Actor, out var rig) || held.Pack.Motions[motion - 1] is not { } curve
@@ -1115,6 +1116,13 @@ public sealed class FieldMapState
             && _catalog?.BattleMotionTiming(model, motion) is { } timing)
             _weaponCues[held.Actor] = (timing.Draws, timing.Stows, -1f);
         else _weaponCues.Remove(held.Actor);
+        if (weapon < 1 || weapon > held.Pack.Count || held.Pack.Motions[weapon - 1] is not { } carried) return;
+        foreach (var (actor, holder, _) in _battleWeapons)
+            if (holder == held.Actor && _rigs.TryGetValue(actor, out var weaponRig) && RetailJoint.SkeletonMatches(carried.Name, weaponRig.Skeleton))
+            {
+                weaponRig.Play(carried, -1, -1, 1f, loop);
+                SyncRig(actor, weaponRig);
+            }
     }
 
     /// <summary>
