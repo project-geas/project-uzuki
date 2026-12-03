@@ -1193,12 +1193,25 @@ public sealed class FieldMapState
         _portableField.SetActorBasisTransform(id, centre, basis);
         _battleActors.Add(id);
         _portableField.SetActorVisible("0", false);
+        _battleMapShown = true;
+        foreach (var (_, nodeId) in _actorNodes)
+            if (HiddenByBattle(nodeId) && _portableField.HasActor(nodeId)) _portableField.SetActorVisible(nodeId, false);
     }
+
+    /// <summary>Whether the battle's own map is drawn in place of the field's, with only the battle's units on it.</summary>
+    private bool _battleMapShown;
+
+    /// <summary>
+    /// Whether a field actor is hidden while the battle stands on its own map: the retail draws the battle map and the
+    /// battle's units alone, so every actor of the field but the player, who fights in the party, is out of sight.
+    /// </summary>
+    private bool HiddenByBattle(string nodeId) => _battleMapShown && nodeId != _playerId.ToString();
 
     /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
     public void LeaveBattle()
     {
         if (_portableField == null) return;
+        _battleMapShown = false;
         ApplyStageVisibility();
         foreach (string id in _battleActors)
         {
@@ -1744,7 +1757,7 @@ public sealed class FieldMapState
             {
                 var scale = actor.SymmetryY ? new Vector3(-MathF.Abs(actor.Scale.X), actor.Scale.Y, actor.Scale.Z) : actor.Scale;
                 SetActorPose(nodeId, WorldPosition(actor), actor.Turn, scale);
-                _portableField.SetActorVisible(nodeId, actor.Visible && !actor.Gone);
+                _portableField.SetActorVisible(nodeId, actor.Visible && !actor.Gone && !HiddenByBattle(nodeId));
             }
             if (actor.Gaze.Target != GazeTarget.Default) ApplyActorGaze(actor, nodeId);
         }
