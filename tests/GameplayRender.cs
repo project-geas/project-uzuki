@@ -203,7 +203,8 @@ public partial class GameplayRender : Node
             if (!title.Session.Battle.Victorious) throw new InvalidOperationException("The won battle's party should take its victory pose.");
             await Frames(4);
             await Capture(Path.Combine(outDir, "saga-live-3c-victory-start.png"), "VictoryStart");
-            await Frames(130);
+            // The longplay's shot fades out about 1.4 s in (972.2 s), from her head to her hips as she turns away.
+            await Frames(80);
             await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
             // Shion's victory motion (36) puts her case away at its frame 35; a fallen Shion takes no pose.
             var shion = title.Session.Battle.Party[0];
