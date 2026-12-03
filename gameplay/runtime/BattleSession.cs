@@ -836,8 +836,15 @@ public sealed class BattleSession
         // The result screen's circle turns its page (○ Next) and closes it from the last (○ End), once it has faded in.
         if (_resultPage > 0)
         {
-            if (_resultFrames < 2 * ResultFade) return true;
+            if (_resultFrames < ResultShown) return true;
             _resultPage = _resultPage == 1 ? 2 : 0;
+            return true;
+        }
+        // A press ends the victory before its motions do (battleAfter's dataPadRead): the longplay's player cuts KOS-MOS's
+        // victory to black 72 frames in (971.85 s).
+        if (_victory)
+        {
+            _showFrames = 0;
             return true;
         }
         if (Message is not { Waiting: true } window) return false;
@@ -1966,8 +1973,12 @@ public sealed class BattleSession
         if (fresh != null) _statusGiven.UnionWith(fresh.Keys);
     }
 
-    /// <summary>The frames the result screen takes to come up out of black.</summary>
-    private const int ResultFade = 30;
+    /// <summary>
+    /// The frames the battle's scene takes to go to black, the frames it stays black and the frames the result screen
+    /// then takes to come up out of it, as the longplay's do (971.85 to 972.9 s, to 973.75 s, to 974.1 s).
+    /// </summary>
+    private const int ResultFadeOut = 63, ResultBlack = 51, ResultFadeIn = 21;
+    private const int ResultShown = ResultFadeOut + ResultBlack + ResultFadeIn;
 
     /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>
     private static readonly (int X, int Width)[] Capitals =
@@ -1996,9 +2007,9 @@ public sealed class BattleSession
         void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null) =>
             _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
         // The battle's scene first goes to black (SeisanFadeMain), then the screen comes up out of it.
-        if (_resultFrames < ResultFade)
+        if (_resultFrames < ResultFadeOut + ResultBlack)
         {
-            Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, _resultFrames / (float)ResultFade));
+            Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, Math.Min(1f, _resultFrames / (float)ResultFadeOut)));
             return;
         }
         void Fill(bool dark, float x, float y, float width, float height)
@@ -2085,7 +2096,7 @@ public sealed class BattleSession
         int seconds = _clearFrames / 60;
         at = Figures($"{Pad(seconds / 3600, 2)}:{Pad(seconds / 60 % 60, 2)}:{Pad(seconds % 60, 2)}", at, 41, spacing: 1) + 6;
         at = Letters("Money", at, 39) + 6;
-        float count = Math.Clamp((_resultFrames - 2 * ResultFade - 15) / 30f, 0f, 1f);
+        float count = Math.Clamp((_resultFrames - ResultShown - 15) / 30f, 0f, 1f);
         int purse = _state?.Gold ?? 0;
         at = Figures(Pad(purse, 9), at, 41, spacing: 1) + 4;
         Figures($"(+{Pad(RewardMoney, 9)})", at, 41, spacing: 1);
@@ -2139,7 +2150,7 @@ public sealed class BattleSession
         }
         Quad("result_circle", 386, 422, 16, 17, white);
         Name(_resultPage == 1 ? ": Next" : ": End", 406, 420);
-        if (_resultFrames < 2 * ResultFade) Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, 2f - _resultFrames / (float)ResultFade));
+        if (_resultFrames < ResultShown) Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, (ResultShown - _resultFrames) / (float)ResultFadeIn));
     }
 
     /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>

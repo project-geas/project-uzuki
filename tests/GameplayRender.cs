@@ -167,7 +167,9 @@ public partial class GameplayRender : Node
             bool comboPlayed = false;
             for (int turn = 0; turn < 80 && title.Session.Battle.Active; turn++)
             {
-                for (int wait = 0; wait < 600 && title.Session.Battle.Active && (title.Session.Battle.Busy || title.Session.Battle.Message is { Waiting: true }); wait++)
+                // A member's turn stays open for a second key until its technique has played: a command before then
+                // would end it and act for the next unit.
+                for (int wait = 0; wait < 600 && title.Session.Battle.Active && (title.Session.Battle.Busy || title.Session.Battle.ComboOpen || title.Session.Battle.Message is { Waiting: true }); wait++)
                 {
                     title.Session.Battle.Confirm();
                     await Frames(1);
@@ -189,7 +191,8 @@ public partial class GameplayRender : Node
                     title.Session.Battle.Combo(4);
                     if (title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Lightning Blast should end her combo.");
                     for (int wait = 0; wait < 900 && title.Session.Battle.Busy; wait++) await Frames(1);
-                    title.Session.Battle.Dice = Random.Shared;
+                    // A fixed share keeps the rest of the battle the same each run.
+                    title.Session.Battle.Dice = new ShareDice(0.5);
                     continue;
                 }
                 // As in the longplay (961 s), KOS-MOS deals the last blow: with one enemy left, Shion guards.
@@ -203,13 +206,16 @@ public partial class GameplayRender : Node
             if (!title.Session.Battle.Victorious) throw new InvalidOperationException("The won battle's party should take its victory pose.");
             await Frames(4);
             await Capture(Path.Combine(outDir, "saga-live-3c-victory-start.png"), "VictoryStart");
-            // The longplay's shot fades out about 1.4 s in (972.2 s), from her head to her hips as she turns away.
-            await Frames(80);
-            await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
             // Shion's victory motion (36) puts her case away at its frame 35; a fallen Shion takes no pose.
+            await Frames(68);
             var shion = title.Session.Battle.Party[0];
             if (shion.Alive && title.Field.BattleWeaponsDrawn(0) != false)
                 throw new InvalidOperationException($"Shion's victory motion should have put her case away (HP {shion.Hp}, drawn {title.Field.BattleWeaponsDrawn(0)}).");
+            // The longplay's player presses 72 frames into the victory (971.85 s), which ends it: the shot, from her
+            // head to her hips as she turns away, is going to black 21 frames later (972.2 s).
+            if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("A press should end the victory.");
+            await Frames(21);
+            await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
             for (int wait = 0; wait < 900 && title.Session.Battle.ResultPage == 0; wait++) await Frames(1);
             if (title.Session.Battle.ResultPage != 1) throw new InvalidOperationException("The won battle should show its result screen.");
             await Frames(120);
