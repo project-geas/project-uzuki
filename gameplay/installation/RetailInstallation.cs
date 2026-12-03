@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 36;
+    public const int Schema = 37;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -1076,11 +1076,7 @@ public sealed class RetailInstallation
             }
         }
         // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44) on the PS2's encoded colours, where a texel of
-        // alpha a lets 1 - a of the floor through. The screen blends in linear light, where the floor's share of a
-        // bright floor comes to about (1 - a)^2.2, so each texel's alpha is the one that lets that share through: the
-        // map's lines (0x60) stand only a little darker than its fill (0x50), as the longplay's do.
-        for (int at = 3; at < map.Length; at += 4)
-            if (map[at] > 0) map[at] = (byte)Math.Round(255 * (1 - Math.Pow(1 - map[at] / 255.0, 2.2)));
+        // alpha a lets 1 - a of the floor through; the battle draws it so (the display blend), and its texels keep it.
         yield return ("battle_map", new RasterImage(127, 140, RasterFormat.Rgba8, map));
         foreach (var (name, top) in new[] { ("battle_map_over", 64), ("battle_map_under", 75) })
         {

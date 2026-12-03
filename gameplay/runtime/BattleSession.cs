@@ -1620,8 +1620,7 @@ public sealed class BattleSession
         int mapTop = (int)_mapTop;
         // The battle map (menuMapDisp), which menuStatDispCreate places at 376 across and brings up to 300; its markers
         // sit 52 across, over the map and 129 below its top, tinted from 0xa46890 (blue, pink) by the side chosen.
-        // The installer gives the map's texels the alpha that blends in linear light as menuMapDisp's does on the PS2's
-        // encoded colours.
+        // menuMapDisp blends it by its texels' alpha in the PS2's encoded colours: the display blend.
         // The event slot's drum (menuEventTimerDispSub): twelve faces 18 wide around a radius of 28, centred 13 left of
         // the map and 101 below its top, three to a slot's face, turned about its axle by the drum's turn less π/4; only
         // the faces turned toward the screen are drawn, and the frame over them. No slot and slot 3 both show the coin.
@@ -1639,9 +1638,9 @@ public sealed class BattleSession
         var mapTint = System.Numerics.Vector4.One;
         float half = _mapHeight / 140f;
         _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 64 - _mapHeight) * Down),
-            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 0f, 1f, half), Tint: mapTint));
+            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 0f, 1f, half), Tint: mapTint, Blend: "display"));
         _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 76) * Down),
-            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 1f - half, 1f, half), Tint: mapTint));
+            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 1f - half, 1f, half), Tint: mapTint, Blend: "display"));
         Put("battle_map_over", 376 + 52, mapTop + 64 - _mapHeight, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
         Put("battle_map_under", 376 + 52, mapTop + 65 + _mapHeight, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
         // The units on the map (menuMapItemDisp): each side's living units as triangles at their battle places, the
