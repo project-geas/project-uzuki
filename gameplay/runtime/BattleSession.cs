@@ -188,6 +188,7 @@ public sealed class BattleSession
     /// swing, 100 steps, runs from 878.0 s to 881.3 s of the longplay.
     /// </summary>
     private const int CameraStepFrames = 2;
+    private bool _cameraPass;
 
     /// <summary>
     /// The battle camera's eye and target in battle space, and its vertical field of view in degrees; null while the
@@ -598,7 +599,9 @@ public sealed class BattleSession
             show.Start?.Invoke();
             _showFrames = show.Frames;
         }
-        _camera?.Script.Advance();
+        // The camera's program runs once a pass of the battle's loop (battleProc's thinkProcessExec), 30 times a second,
+        // so its waits count passes of two frames: Firecracker's close-up holds its 24 before the next roll.
+        if (_cameraPass = !_cameraPass) _camera?.Script.Advance();
         foreach (var member in _entering.Keys.ToList())
         {
             var (arrives, frames) = _entering[member];
