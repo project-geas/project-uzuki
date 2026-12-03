@@ -191,7 +191,7 @@ public sealed class GameSession : IDisposable
     {
         // The battle's status panels are drawn on the field the battle is fought on.
         if ((Battle.Active || Battle.Busy) && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
-            Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15));
+            Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise));
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.
         if (_movieShown > 0) _movieClock += Math.Min(delta, 0.1);

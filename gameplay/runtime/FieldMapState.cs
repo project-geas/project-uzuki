@@ -905,7 +905,28 @@ public sealed class FieldMapState
         if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || !_portableField.HasActor(held.Actor)) return null;
         var local = _rigs.TryGetValue(held.Actor, out var rig) && bone >= 0 && bone < rig.Bones ? rig.WorldPose(bone).Origin : Vector3.Zero;
         var world = _portableField.ActorPosition(held.Actor) + Vector3.TransformNormal(local, _portableField.ActorWorldMatrix(held.Actor));
-        if (_portableField.IsBehindCamera(world)) return null;
+        return BattleScreen(world);
+    }
+
+    /// <summary>
+    /// Where battle unit <paramref name="unit"/>'s null point <paramref name="point"/> stands on the battle's 512-by-448
+    /// frame (sefGetNullPosition: the joint of its accessory from the eighth, or twenty hundredths above its feet when it
+    /// has none), raised by <paramref name="rise"/>, or null when it is unseen.
+    /// </summary>
+    public System.Numerics.Vector2? BattleUnitNullScreen(int unit, int point, float rise)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || !_portableField.HasActor(held.Actor)) return null;
+        var frame = _portableField.ActorWorldMatrix(held.Actor);
+        var world = _rigs.TryGetValue(held.Actor, out var rig) && rig.AccessoryJoint(point + 8) is >= 0 and var joint
+            ? Vector3.Transform(rig.JointPose(joint).Origin, frame)
+            : Vector3.Transform(new Vector3(0f, 20f * EffectDefinition.Hundredth, 0f), frame);
+        return BattleScreen(world + Vector3.UnitY * rise);
+    }
+
+    /// <summary>Where a point of the world stands on the battle's 512-by-448 frame, or null when it is unseen.</summary>
+    private System.Numerics.Vector2? BattleScreen(Vector3 world)
+    {
+        if (_portableField == null || _portableField.IsBehindCamera(world)) return null;
         var middle = _portableField.ProjectToScreen(_portableField.CameraTarget);
         if (middle.X <= 0f || middle.Y <= 0f) return null;
         var point = _portableField.ProjectToScreen(world);

@@ -146,6 +146,11 @@ public sealed class RetailInstallation
                     _host.SavePng(picture, Path.Combine(stage, name + ".png"));
                     files[name] = name + ".png";
                 }
+                foreach (var (name, picture) in BattleCursorPictures(new RetailSheet(data.Read(BattleCursorSheet), _host.Graphics), _host.Graphics))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
                 Directory.CreateDirectory(Path.Combine(stage, "battle"));
                 File.WriteAllLines(Path.Combine(stage, "battle", "techniques.txt"), TechniqueNames(battleOverlay));
                 files["battle/techniques"] = "battle/techniques.txt";
@@ -955,6 +960,30 @@ public sealed class RetailInstallation
 
     /// <summary>The battle overlay's status sheet.</summary>
     public const string BattleHudSheet = "yamamoto/stat/stat.xtx";
+
+    /// <summary>The battle overlay's target cursor sheet.</summary>
+    public const string BattleCursorSheet = "yamamoto/stat/cur.xtx";
+
+    /// <summary>The frames of the target cursor's turn.</summary>
+    public const int BattleCursorFrames = 6;
+
+    /// <summary>
+    /// The target cursor's frames, as objDispCurSubEn draws them: the sheet's 8-bit texels at block 0x3800 in a
+    /// 1024-wide buffer (curEnvMake's TEX0), with the palette at block 0x3820 (the sheet's byte 0x2000; the green one
+    /// at 0x2800 marks a party member), six cells 37 by 51, three to a row.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> BattleCursorPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        const int Width = 1024, Height = 128, CellWidth = 37, CellHeight = 51;
+        var all = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2000) ?? throw new InvalidDataException("The battle's cursor sheet does not match the retail disc.");
+        for (int frame = 0; frame < BattleCursorFrames; frame++)
+        {
+            var pixels = new byte[CellWidth * CellHeight * 4];
+            for (int row = 0; row < CellHeight; row++)
+                Buffer.BlockCopy(all.Pixels, ((frame / 3 * CellHeight + row) * Width + frame % 3 * CellWidth) * 4, pixels, row * CellWidth * 4, CellWidth * 4);
+            yield return ($"battle_cursor_{frame}", new RasterImage(CellWidth, CellHeight, RasterFormat.Rgba8, pixels));
+        }
+    }
 
     /// <summary>The number of portraits the status sheet holds, six to a row.</summary>
     public const int BattleHudFaces = 12;

@@ -1348,6 +1348,7 @@ public sealed class BattleSession
         for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
         foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3", "battle_slot_frame", "battle_slot_0", "battle_slot_1", "battle_slot_2", "battle_slot_3" }) yield return name;
         for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
+        for (int frame = 0; frame < 6; frame++) yield return $"battle_cursor_{frame}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
@@ -1369,7 +1370,7 @@ public sealed class BattleSession
     /// x + 66, y + 34, lit while points remain; the boost gauge at x + 68, y + 48 with its pink fill (255, 32, 128)
     /// from x + 73, y + 54 to y + 58, and the boosts in one small digit at x + 130, y + 48.
     /// </summary>
-    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null)
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null, Func<int, float, System.Numerics.Vector2?>? targetScreen = null)
     {
         if (!_active && !Busy) { Withdraw(); return; }
         if (!ReferenceEquals(field, _statusField) || !_statusPictures)
@@ -1550,6 +1551,12 @@ public sealed class BattleSession
             Number(target.Hp, 4, true, 376 + 0x48, mapTop - 0x12);
             Put($"battle_map_kind_{target.Kind}", 376 + 0x70, mapTop - 0x12, 16, 16);
         }
+        // The target cursor (objDispCurSubEn): 36 by 50 with its point 18 right of its corner and 50 below it, on the
+        // target's first null point raised by its size (curMove2Pos: 1 for a unit smaller than 3, none for 3, 2.5 for a
+        // larger one); its six frames turn a frame every four. The longplay's stands over the Drone's back.
+        if (target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var aimed
+            && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
+            Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
         if (target != null && mapOpen && !entering)
