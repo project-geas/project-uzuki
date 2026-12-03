@@ -2411,6 +2411,9 @@ public sealed class FieldMapState
                 if (!paused) { rig.Advance(); SyncRig(nodeId, rig); }
             }
         }
+        // The faces and weapons go with the bodies their rigs have just moved: a battle's motions run while the field's
+        // script, which places its actors, waits.
+        FollowFaces();
         FollowWeapons();
     }
 
