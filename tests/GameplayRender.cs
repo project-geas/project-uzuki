@@ -121,7 +121,8 @@ public partial class GameplayRender : Node
             // 160. The dice roll at a share of their range that gives these.
             title.Session.Battle.Dice = new ShareDice(0.3);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
-            await Frames(6);
+            // The encounter swirl twists the field's last picture while the battle loads; the battle begins as it unwinds.
+            for (int wait = 0; wait < 240 && !title.Session.Battle.Active; wait++) await Frames(1);
             if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9001 did not start BattleEncounter.");
             // The tutorial's opening: the camera's move (140 frames) and the heading (60 frames) play out, and the player
             // goes on past the second message to the third, as the longplay's frame at 900 s shows it.

@@ -229,6 +229,15 @@ public sealed class GameSession : IDisposable
             Follow();
             return;
         }
+        if (Stage == GameStage.Field) _field.StepEncounterSwirl();
+        // The swirl twists the field's last picture while the battle loads; the battle begins as it unwinds.
+        if (_swirlEncounter is { } loading && Stage == GameStage.Field && --_swirlLoading <= 0)
+        {
+            _swirlEncounter = null;
+            StartBattle(loading);
+            _field.UnwindEncounterSwirl();
+            return;
+        }
         if (Stage == GameStage.Field && (Battle.Active || Battle.Busy))
         {
             Battle.Step();
@@ -243,19 +252,13 @@ public sealed class GameSession : IDisposable
             _battleFinish = null;
             LeaveBattle(finished.Outcome, finished.Encounter, finished.PlaceId);
         }
-        if (Stage == GameStage.Field && !Battle.Active && _battleFinish == null && _field.PendingBattle is { } encounter)
+        if (Stage == GameStage.Field && !Battle.Active && _battleFinish == null && _swirlEncounter == null && _field.PendingBattle is { } encounter)
         {
             _field.ClearPendingBattle();
             SetFieldOverlay(true);
-            _field.SetBattleCamera(true);
-            Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
-            if (_catalog.BattleModels() is { } battleModels)
-                // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
-                _field.StandBattle(Battle.Party.Concat(Battle.Enemies)
-                    .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
-                        (IReadOnlyList<(string, int, bool)>)(Battle.Party.Contains(fighter) && _field.State.Units is { } units
-                            ? units.Weapons(fighter.CharacterId).Select(w => (_catalog.WeaponModel(w.Weapon) ?? "", w.Accessory, units.WeaponDrawn(w.Weapon))).Where(w => w.Item1.Length > 0).ToList()
-                            : new List<(string, int, bool)>()))));
+            _field.BeginEncounterSwirl();
+            _swirlEncounter = encounter;
+            _swirlLoading = SwirlLoadFrames;
             return;
         }
         if (Stage == GameStage.Field && !Battle.Active && !FieldMenu.ShopOpen && _field.PendingShop >= 0)
@@ -678,6 +681,30 @@ public sealed class GameSession : IDisposable
         Battle.Cancel();
         _script!.Finished();
         Follow();
+    }
+
+    /// <summary>The encounter the swirl is loading the battle of, and the frames it has left to load.</summary>
+    private BattleTrigger? _swirlEncounter;
+    private int _swirlLoading;
+
+    /// <summary>
+    /// The frames the swirl twists the field's last picture while the battle loads (entryPhase10 to entryPhase20): the
+    /// longplay's swirl turns for 103 frames before it unwinds over the battle (876.3 s to 878.0 s).
+    /// </summary>
+    private const int SwirlLoadFrames = 103;
+
+    /// <summary>Begins the battle with the encounter: its camera, its fighters and their stands on the field.</summary>
+    private void StartBattle(BattleTrigger encounter)
+    {
+        _field.SetBattleCamera(true);
+        Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
+        if (_catalog.BattleModels() is { } battleModels)
+            // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
+            _field.StandBattle(Battle.Party.Concat(Battle.Enemies)
+                .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
+                    (IReadOnlyList<(string, int, bool)>)(Battle.Party.Contains(fighter) && _field.State.Units is { } units
+                        ? units.Weapons(fighter.CharacterId).Select(w => (_catalog.WeaponModel(w.Weapon) ?? "", w.Accessory, units.WeaponDrawn(w.Weapon))).Where(w => w.Item1.Length > 0).ToList()
+                        : new List<(string, int, bool)>()))));
     }
 
     private void SetFieldOverlay(bool open)

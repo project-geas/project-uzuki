@@ -772,6 +772,74 @@ public sealed class FieldMapState
     }
 
     /// <summary>
+    /// The encounter swirl's phase (encEffObj): -1 when none, 0 while it twists the field's last picture as the
+    /// battle loads, 1 while it unwinds over the battle as it is drawn, then 2 for its last four frames.
+    /// </summary>
+    private int _swirlPhase = -1, _swirlLast;
+
+    /// <summary>The swirl's turn (radians at ring 8) and its colour (128 leaves the picture as it is).</summary>
+    private float _swirlTurn;
+    private int _swirlColour;
+
+    /// <summary>How far the swirl turns a frame (0x3d060a92), its turn wrapping at a full turn.</summary>
+    private const float SwirlTurnStep = 0.0327249f;
+
+    /// <summary>Whether the encounter swirl is shown.</summary>
+    public bool EncounterSwirling => _swirlPhase >= 0;
+
+    /// <summary>
+    /// Begins the encounter swirl over the picture last shown (cfSnap, then encEffObjInit): from the next frame it
+    /// twists that picture, further each frame, and brightens it toward white.
+    /// </summary>
+    public void BeginEncounterSwirl()
+    {
+        if (_portableField == null) return;
+        _swirlPhase = 0;
+        _swirlTurn = 0f;
+        _swirlColour = 0x80;
+        if (!_portableField.SetScreenTwist(new System.Numerics.Vector2(512f, 448f), 0f, 1f, true)) _swirlPhase = -1;
+    }
+
+    /// <summary>The battle is loaded: the swirl unwinds over the battle as it is drawn (entryPhase20).</summary>
+    public void UnwindEncounterSwirl()
+    {
+        if (_swirlPhase == 0) _swirlPhase = 1;
+    }
+
+    /// <summary>
+    /// Advances the encounter swirl a frame (encEffObj): twisting, its turn grows by <see cref="SwirlTurnStep"/> and its
+    /// colour by 4 to 248; unwinding, both fall back, the turn to none and the colour to 128, and four frames after the
+    /// turn is undone the swirl is gone.
+    /// </summary>
+    public void StepEncounterSwirl()
+    {
+        if (_swirlPhase < 0 || _portableField == null) return;
+        if (_swirlPhase == 0)
+        {
+            _swirlTurn += SwirlTurnStep;
+            if (_swirlTurn > MathF.Tau) _swirlTurn -= MathF.Tau;
+            _swirlColour = Math.Min(_swirlColour + 4, 0xf8);
+        }
+        else if (_swirlPhase == 1)
+        {
+            _swirlTurn -= SwirlTurnStep;
+            if (_swirlTurn <= 0f) { _swirlTurn = 0f; _swirlPhase = 2; _swirlLast = 4; }
+            _swirlColour = Math.Max(_swirlColour - 4, 0x80);
+        }
+        else
+        {
+            _swirlColour = Math.Max(_swirlColour - 4, 0x80);
+            if (--_swirlLast == 0)
+            {
+                _swirlPhase = -1;
+                _portableField.StopScreenTwist();
+                return;
+            }
+        }
+        _portableField.SetScreenTwist(new System.Numerics.Vector2(512f, 448f), _swirlTurn, _swirlColour / 128f, _swirlPhase == 0);
+    }
+
+    /// <summary>
     /// Switches between a low-angle 3/4 combat framing (during active battles) and the place's follow camera.
     /// </summary>
     public void SetBattleCamera(bool active)
