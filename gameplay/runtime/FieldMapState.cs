@@ -1276,6 +1276,58 @@ public sealed class FieldMapState
     /// </summary>
     private bool HiddenByBattle(string nodeId) => _battleMapShown && nodeId != _playerId.ToString();
 
+    /// <summary>
+    /// Turns the target cursor's floor marker under battle unit <paramref name="unit"/>, or takes it away (curPutSub): a
+    /// square a unit wide on the floor, a hundredth above it, drawn from the cursor sheet's corner, turned a degree further
+    /// each frame.
+    /// </summary>
+    public void MarkBattleUnit(int? unit)
+    {
+        if (_portableField == null) return;
+        bool shown = unit is { } at && at >= 0 && at < _battleUnits.Count && _battleUnits[at] is { } held && _portableField.HasActor(held.Actor);
+        if (!shown)
+        {
+            if (_portableField.HasActor(MarkerActor)) _portableField.SetActorVisible(MarkerActor, false);
+            return;
+        }
+        if (!_portableField.HasActor(MarkerActor))
+        {
+            if (_loadImage == null || _catalog?.InstalledPath(RetailInstallation.BattleMarkerPicture) == null) return;
+            var square = new PortableSurface
+            {
+                TextureName = RetailInstallation.BattleMarkerPicture, Unshaded = true, Unlit = true, DoubleSided = true, Mipmapped = false,
+                Positions = new[] { new Vector3(-0.5f, 0f, -0.5f), new Vector3(0.5f, 0f, -0.5f), new Vector3(-0.5f, 0f, 0.5f), new Vector3(0.5f, 0f, 0.5f) },
+                Normals = new[] { Vector3.UnitY, Vector3.UnitY, Vector3.UnitY, Vector3.UnitY },
+                Uvs = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f) },
+                Colours = new[] { new Rgba32(255, 255, 255, 255), new Rgba32(255, 255, 255, 255), new Rgba32(255, 255, 255, 255), new Rgba32(255, 255, 255, 255) },
+                Indices = new[] { 0, 1, 2, 1, 3, 2 },
+            };
+            // The GS mixes it by its texels' alpha in the values it shows, where a texel of alpha a lets 1 - a of the floor
+            // through; the field mixes in linear light, where that share of a bright floor comes to about (1 - a)^2.2, so
+            // each texel takes the alpha that lets the PS2's share through.
+            var picture = _loadImage(RetailInstallation.BattleMarkerPicture);
+            var pixels = (byte[])picture.Pixels.Clone();
+            for (int texel = 3; texel < pixels.Length; texel += 4)
+                if (pixels[texel] > 0) pixels[texel] = (byte)Math.Round(255 * (1 - Math.Pow(1 - pixels[texel] / 255.0, 2.2)));
+            var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal)
+                { [RetailInstallation.BattleMarkerPicture] = new RasterImage(picture.Width, picture.Height, picture.Format, pixels) };
+            if (!_portableField.LoadModels(new[] { new PortableModel { Surfaces = new[] { square } } }, textures)
+                || !_portableField.AddActor(MarkerActor, _portableField.LoadedModels - 1, Vector3.Zero)) return;
+            _battleActors.Add(MarkerActor);
+        }
+        var target = _battleUnits[unit!.Value]!.Value;
+        float turn = _markerTurn++ % 360 * MathF.PI / 180f;
+        var place = _portableField.ActorPosition(target.Actor) + new Vector3(0f, 0.01f, 0f);
+        var basis = System.Numerics.Matrix4x4.CreateRotationY(turn);
+        _portableField.SetActorBasisTransform(MarkerActor, place, basis);
+        _portableField.SetActorVisible(MarkerActor, true);
+    }
+
+    private const string MarkerActor = "battlemarker";
+
+    /// <summary>The frames the marker has turned for (frameCntGet's count, a degree each).</summary>
+    private int _markerTurn;
+
     /// <summary>Takes the battle's own actors away and puts the player back where the battle found it.</summary>
     public void LeaveBattle()
     {

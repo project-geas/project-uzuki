@@ -1711,6 +1711,7 @@ public sealed class BattleSession
         // The target cursor (objDispCurSubEn): 36 by 50 with its point 18 right of its corner and 50 below it, on the
         // target's first null point raised by its size (curMove2Pos: 1 for a unit smaller than 3, none for 3, 2.5 for a
         // larger one); its six frames turn a frame every four. The longplay's stands over the Drone's back.
+        MarkedUnit = target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var marked ? marked : null;
         if (target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
@@ -1939,6 +1940,9 @@ public sealed class BattleSession
         Name(_resultPage == 1 ? ": Next" : ": End", 406, 420);
         if (_resultFrames < 2 * ResultFade) Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, 2f - _resultFrames / (float)ResultFade));
     }
+
+    /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>
+    public int? MarkedUnit { get; private set; }
 
     /// <summary>The share of the message window's colour over the scene under it, mixed in the values shown.</summary>
     private const float WindowShare = 0.9f;

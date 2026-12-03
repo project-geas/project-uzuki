@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 37;
+    public const int Schema = 38;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -983,7 +983,17 @@ public sealed class RetailInstallation
                 Buffer.BlockCopy(all.Pixels, ((frame / 3 * CellHeight + row) * Width + frame % 3 * CellWidth) * 4, pixels, row * CellWidth * 4, CellWidth * 4);
             yield return ($"battle_cursor_{frame}", new RasterImage(CellWidth, CellHeight, RasterFormat.Rgba8, pixels));
         }
+        // The floor marker under the target (curPutSub): the same texels and palette, its quad's ST from 0.7795 to 1 of
+        // the 128-texel page across and down (the table at 0xa3d850), texels 100 to 127.
+        const int MarkerFrom = 100, MarkerSide = 128 - MarkerFrom;
+        var marker = new byte[MarkerSide * MarkerSide * 4];
+        for (int row = 0; row < MarkerSide; row++)
+            Buffer.BlockCopy(all.Pixels, ((MarkerFrom + row) * Width + MarkerFrom) * 4, marker, row * MarkerSide * 4, MarkerSide * 4);
+        yield return (BattleMarkerPicture, new RasterImage(MarkerSide, MarkerSide, RasterFormat.Rgba8, marker));
     }
+
+    /// <summary>The floor marker's picture, as the installer saves it.</summary>
+    public const string BattleMarkerPicture = "battle_marker";
 
     /// <summary>The number of portraits the status sheet holds, six to a row.</summary>
     public const int BattleHudFaces = 12;
