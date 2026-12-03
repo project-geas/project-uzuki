@@ -320,8 +320,10 @@ public sealed class BattleSession
         var first = UnitBase(point.First, point.FirstJoint);
         if (point.Second < 0) return first;
         var second = UnitBase(point.Second, point.SecondJoint);
+        // MCamCalcBaseCoord blends from the second unit toward the first by the share, and turns along the line from the
+        // first to the second (MMathVectorInterpolation, MMathCalcDir).
         var along = second.At - first.At;
-        return (Vector3.Lerp(first.At, second.At, point.Share), MathF.Atan2(along.X, along.Z));
+        return (Vector3.Lerp(second.At, first.At, point.Share), MathF.Atan2(along.X, along.Z));
     }
 
     /// <summary>Where a camera point stands now.</summary>
@@ -793,8 +795,8 @@ public sealed class BattleSession
                 ["think/CAM_SET_POS(III)V"] = (_, call) => Put(CameraPoint.At(Point(call))),
                 // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
                 // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
-                // from the first, turned along the line from the first to the second (the longplay's Needle, 928.5 s,
-                // looks past KOS-MOS's back at its target); CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
+                // from the second toward the first, turned along the line from the first to the second (Firecracker's
+                // wide shot, event 3's a1ea4, looks from beside Shion across at the soldier and her Drone, 947.6 s); CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
                 // then puts it a length (hundredths) from that base, raised by one angle and turned by the other
                 // (degrees) back from the base's own, against the way a unit's angle runs: map 1's command view (event 6,
                 // turned 312 from a fixed point) then looks at the party from the enemies' side, as the longplay's does.
