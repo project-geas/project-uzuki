@@ -313,11 +313,11 @@ public sealed class SceneStageState
                 ground.Add(surface);
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
-            models.Add(RetailModel.ToPortableModel(ground, prefix, culled: false));
+            models.Add(RetailModel.ToPortableModel(ground, prefix, culled: false, fogged: true));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
             if (sky.Count > 0)
             {
-                models.Add(RetailModel.ToPortableModel(sky, prefix, culled: false));
+                models.Add(RetailModel.ToPortableModel(sky, prefix, culled: false, fogged: true));
                 objects.Add(new PortableSceneObject(SkyActor, 1, Vector3.Zero, Vector3.Zero, Vector3.One, true));
             }
         }

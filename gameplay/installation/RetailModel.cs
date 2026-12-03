@@ -1218,7 +1218,11 @@ public static class RetailModel
     /// stage's point lights alone, never by its ambient or directional lights; where the stage places no point light
     /// they show their own colours, as the longplay's place 210 floor does (texel × colour, 872 s).
     /// </param>
-    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true)
+    /// <param name="fogged">
+    /// Whether the scene's fog covers the surfaces. The retail's camera fog covers the map; each actor is drawn with its
+    /// own fog settings (ACT_setDrawEnv), which leave the longplay's distant soldiers at place 210 unfogged.
+    /// </param>
+    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true, bool fogged = false)
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
@@ -1269,6 +1273,7 @@ public static class RetailModel
                 // The retail's textures hold one picture each and the PS2 draws from it at every distance, so the
                 // fences' thin wires stay drawn far off instead of fading into a mipmap.
                 Mipmapped = false,
+                Fogged = fogged,
                 FloatColours = floatColors,
                 Bones = bones,
                 Weights = weights,

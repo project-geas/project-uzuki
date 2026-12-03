@@ -445,7 +445,7 @@ public sealed class FieldMapState
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
             BuildOccluders(map.Surfaces, textures, mapPrefix);
-            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix, culled: false, lit: _pointLights.Count > 0));
+            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix, culled: false, lit: _pointLights.Count > 0, fogged: true));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
         }
         else
@@ -1292,7 +1292,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"map/{name}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false) }, textures)) return;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: true) }, textures)) return;
         var rot = RetailJoint.JointBasis.RotationY(MathF.Atan2(toward.Z, toward.X) * -1f);
         var basis = new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f);
         const string id = "battlemap";
