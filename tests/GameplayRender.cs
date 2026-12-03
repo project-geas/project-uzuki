@@ -71,7 +71,8 @@ public partial class GameplayRender : Node
             await Frames(2);
             if (title.Session.Current != "Field") throw new InvalidOperationException($"ps_cross left Field stage: {title.Session.Current}");
             Press("ps_triangle");
-            await Frames(4);
+            // The menu's screen comes up over about a second and a half, as the longplay's (2226.5 to 2228 s).
+            await Frames(90);
             if (!title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_triangle did not open Field Menu.");
             await Capture(Path.Combine(outDir, "saga-live-2-fieldmenu.png"), "FieldMenu");
             Press("ps_cross");

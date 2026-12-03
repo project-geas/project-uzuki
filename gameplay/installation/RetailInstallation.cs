@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 44;
+    public const int Schema = 45;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -139,6 +139,17 @@ public sealed class RetailInstallation
                 files["system_font_metrics"] = "system_font.json";
                 _host.SavePng(systemFont.PausePicture(executable), Path.Combine(stage, "pause_picture.png"));
                 files["pause_picture"] = "pause_picture.png";
+                // The field menu's entries (12-byte rows from 0x36c2d8, a name first, ending at an empty one) and each one's
+                // help line (pointers from 0x36c298), as the main menu lists them.
+                var menuEntries = new List<string>();
+                for (uint entry = 0; entry < 16; entry++)
+                {
+                    uint name = BitConverter.ToUInt32(executable.Data(0x36c2d8 + entry * 12, 4));
+                    if (name == 0 || executable.String(name).Length == 0) break;
+                    menuEntries.Add($"{executable.String(name)}\t{executable.String(BitConverter.ToUInt32(executable.Data(0x36c298 + entry * 4, 4)))}");
+                }
+                File.WriteAllLines(Path.Combine(stage, "menu_entries.txt"), menuEntries);
+                files["menu_entries"] = "menu_entries.txt";
                 // The battle's status panels, as the battle overlay draws them from its sheet.
                 byte[] battleOverlay = disc.ReadFile(BattleOverlay);
                 foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))

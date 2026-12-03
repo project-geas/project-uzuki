@@ -1714,9 +1714,7 @@ public sealed class BattleSession
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
-        foreach (string name in new[] { "result_fill_light", "result_fill_dark", "result_letters", "result_digits", "result_circle" }) yield return name;
-        for (int face = 0; face < 6; face++) yield return $"result_face_{face}";
-        yield return FontPicture;
+        foreach (string name in RetailMenuScreen.Pictures()) yield return name;
     }
 
     /// <summary>
@@ -2013,18 +2011,6 @@ public sealed class BattleSession
         return at;
     }
 
-    /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>
-    private static readonly (int X, int Width)[] Capitals =
-    {
-        (0, 10), (10, 10), (20, 10), (30, 10), (40, 9), (49, 9), (58, 10), (68, 10), (78, 6), (84, 8), (92, 10), (102, 9), (111, 13),
-        (124, 12), (136, 10), (146, 9), (155, 10), (165, 10), (175, 10), (185, 10), (195, 10), (205, 10), (215, 13), (228, 10), (238, 10), (248, 11),
-    };
-    private static readonly (int X, int Width)[] SmallCapitals =
-    {
-        (0, 8), (8, 8), (16, 8), (24, 8), (32, 7), (39, 7), (46, 8), (54, 8), (62, 5), (67, 6), (73, 8), (81, 7), (88, 10),
-        (98, 9), (107, 8), (115, 8), (123, 8), (131, 8), (139, 8), (147, 7), (154, 8), (162, 9), (171, 11), (182, 9), (191, 8), (199, 8),
-    };
-
     /// <summary>
     /// Draws the battle's result screen (tskSeisanStatus) in the 512-by-448 frame. The party's window stands 480 by 28
     /// at 16, 33 under its title, with the clear time and the purse and what the battle added to it; each member's
@@ -2035,161 +2021,88 @@ public sealed class BattleSession
     /// </summary>
     private void ResultScreen()
     {
-        const float Across = 320f / 512f, Down = 224f / 448f;
+        var screen = new RetailMenuScreen(_statusQuads, _statusImages, _catalog?.SystemFont);
         var white = System.Numerics.Vector4.One;
-        float slideX = 0f, slideY = 0f;
-        void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null) =>
-            _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2((x + slideX) * Across, (y + slideY) * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
         // The battle's scene first goes to black (SeisanFadeMain), then the screen comes up out of it.
         if (_resultFrames < ResultShown)
         {
-            Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, Math.Min(1f, _resultFrames / (float)ResultFadeOut)));
+            screen.Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, Math.Min(1f, _resultFrames / (float)ResultFadeOut)));
             return;
         }
-        void Fill(bool dark, float x, float y, float width, float height)
-        {
-            // The striped fill is cropped, not stretched, so its stripes keep their pitch.
-            for (float top = y; top < y + height; top += 128)
-            {
-                float rows = Math.Min(128, y + height - top);
-                Quad(dark ? "result_fill_dark" : "result_fill_light", x, top, width, rows, dark ? new System.Numerics.Vector4(0.55f, 0.55f, 0.55f, 1f) : new System.Numerics.Vector4(0.62f, 0.62f, 0.62f, 1f), new System.Numerics.Vector4(0f, 0f, width / 128f > 1f ? 1f : width / 128f, rows / 128f));
-            }
-        }
-        void Edge(float x, float y, float width, float height)
-        {
-            var light = new System.Numerics.Vector4(0.62f, 0.62f, 0.64f, 1f);
-            Quad("", x, y, width, 1, light); Quad("", x, y + height - 1, width, 1, light);
-            Quad("", x, y, 1, height, light); Quad("", x + width - 1, y, 1, height, light);
-        }
-        float Letters(string text, float x, float y)
-        {
-            foreach (char character in text)
-            {
-                if (character is >= 'A' and <= 'Z')
-                {
-                    var (gx, gw) = Capitals[character - 'A'];
-                    Quad("result_letters", x, y, gw, 16, white, new System.Numerics.Vector4(gx / 259f, 0f, gw / 259f, 16 / 27f));
-                    x += gw;
-                }
-                else if (character is >= 'a' and <= 'z')
-                {
-                    var (gx, gw) = SmallCapitals[character - 'a'];
-                    Quad("result_letters", x, y + 5, gw, 11, white, new System.Numerics.Vector4(gx / 259f, 16 / 27f, gw / 259f, 11 / 27f));
-                    x += gw;
-                }
-                else if (character == '.') { Quad("", x + 1, y + 13, 2, 2, new System.Numerics.Vector4(0.85f, 0.85f, 0.85f, 1f)); x += 4; }
-                else x += 7;
-            }
-            return x;
-        }
-        float Figures(string text, float x, float y, bool large = false, int spacing = 0)
-        {
-            foreach (char character in text)
-            {
-                (int gx, int gy, int gw, int gh) = character switch
-                {
-                    >= '0' and <= '9' when large => (11 * (character - '0'), 16, 11, 16),
-                    >= '0' and <= '9' => (10 * (character - '0'), 32, 10, 13),
-                    ':' => (100, 32, 10, 13),
-                    '/' => (112, 32, 7, 13),
-                    '+' => (0, 0, 11, 16),
-                    '-' => (11, 0, 11, 16),
-                    '(' => (33, 0, 11, 16),
-                    ')' => (44, 0, 11, 16),
-                    _ => (-1, 0, 6, 0),
-                };
-                if (gx >= 0) Quad("result_digits", x, gh == 16 && !large ? y - 2 : y, gw, gh, white, new System.Numerics.Vector4(gx / 124f, gy / 45f, gw / 124f, gh / 45f));
-                x += gw + spacing;
-            }
-            return x;
-        }
-        void Name(string text, float x, float y)
-        {
-            if (_catalog == null || !_statusImages.TryGetValue(FontPicture, out var atlas)) return;
-            var font = _catalog.SystemFont;
-            var lines = MessageLayout.Layout(text, font, 400, 1);
-            if (lines.Count == 0) return;
-            foreach (var placed in lines[0].Glyphs)
-            {
-                var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
-                Quad(FontPicture, x + placed.X, y, sw, sh, white, new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height));
-            }
-        }
-        static string Pad(int value, int digits) => Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1).ToString(new string('0', digits), System.Globalization.CultureInfo.InvariantCulture);
 
         // Behind the windows: SeisanInit's copy of the battle's last frame, already black, fading on to black
         // (endBackTexDraw), and the menus' background (RetailMenuBackdrop), drawn in Present.
         int shown = _resultFrames - ResultShown;
-        slideY = Slid(ResultPartyFrom, shown / 2);
-        var title = new System.Numerics.Vector4(0.02f, 0.16f, 0.24f, 1f);
+        screen.Offset = new System.Numerics.Vector2(0f, Slid(ResultPartyFrom, shown / 2));
+        var title = RetailMenuScreen.TitleColour;
         // The party's window: the clear time and the purse.
-        Quad("", 64, 16, 432, 17, title);
-        Letters("Party", 24, 18);
-        Fill(false, 16, 33, 480, 28);
-        Edge(16, 33, 480, 28);
-        float at = Letters("Clear Time", 18, 39) + 6;
+        screen.Quad("", 64, 16, 432, 17, title);
+        screen.Letters("Party", 24, 18);
+        screen.Fill(false, 16, 33, 480, 28);
+        screen.Edge(16, 33, 480, 28);
+        float at = screen.Letters("Clear Time", 18, 39) + 6;
         int seconds = _clearFrames / 60;
-        at = Figures($"{Pad(seconds / 3600, 2)}:{Pad(seconds / 60 % 60, 2)}:{Pad(seconds % 60, 2)}", at, 41, spacing: 1) + 6;
-        at = Letters("Money", at, 39) + 6;
+        at = screen.Figures($"{RetailMenuScreen.Pad(seconds / 3600, 2)}:{RetailMenuScreen.Pad(seconds / 60 % 60, 2)}:{RetailMenuScreen.Pad(seconds % 60, 2)}", at, 41, spacing: 1) + 6;
+        at = screen.Letters("Money", at, 39) + 6;
         // SeisanCountMain steps each figure toward its total once a 30 Hz frame: experience by 2, the rest by 1.
         int counted = shown < ResultCount ? 0 : (shown - ResultCount) / 2 + 1;
         int purse = _state?.Gold ?? 0;
-        at = Figures(Pad(purse, 9), at, 41, spacing: 1) + 4;
-        Figures($"(+{Pad(RewardMoney, 9)})", at, 41, spacing: 1);
-        slideY = 0f;
+        at = screen.Figures(RetailMenuScreen.Pad(purse, 9), at, 41, spacing: 1) + 4;
+        screen.Figures($"(+{RetailMenuScreen.Pad(RewardMoney, 9)})", at, 41, spacing: 1);
+        screen.Offset = System.Numerics.Vector2.Zero;
         if (_resultPage == 1)
         {
-            slideX = Slid(ResultSlideFrom, shown / 2);
+            screen.Offset = new System.Numerics.Vector2(Slid(ResultSlideFrom, shown / 2), 0f);
             for (int index = 0; index < _resultRows.Count && index < 3; index++)
             {
                 var row = _resultRows[index];
                 float y = 88 + 116 * index;
                 int Shown(int total, int by = 1) => Math.Min(total, counted * by);
-                Quad("", 64, y - 16, 432, 16, title);
-                Letters("Combatant", 24, y - 15);
-                Fill(false, 16, y, 480, 99);
-                Fill(true, 17, y + 2, 15, 22); Fill(true, 17, y + 26, 15, 32); Fill(true, 17, y + 60, 15, 37);
-                Fill(true, 96, y + 2, 399, 22);
-                Fill(true, 96, y + 60, 222, 37);
-                Edge(16, y, 480, 99);
-                Quad("", 318, y + 25, 1, 72, new System.Numerics.Vector4(0.62f, 0.62f, 0.64f, 1f));
-                int face = row.Character switch { 3 => 0, 2 => 1, _ => -1 };
-                if (face >= 0) Quad($"result_face_{face}", 32, y + 2, 64, 93, white);
-                Name(GameState.CharacterName(row.Character), 97, y + 1);
-                Letters("Lv", 203, y + 5);
-                Figures(Pad(row.Level, 2), 228, y + 5, large: true);
+                screen.Quad("", 64, y - 16, 432, 16, title);
+                screen.Letters("Combatant", 24, y - 15);
+                screen.Fill(false, 16, y, 480, 99);
+                screen.Fill(true, 17, y + 2, 15, 22); screen.Fill(true, 17, y + 26, 15, 32); screen.Fill(true, 17, y + 60, 15, 37);
+                screen.Fill(true, 96, y + 2, 399, 22);
+                screen.Fill(true, 96, y + 60, 222, 37);
+                screen.Edge(16, y, 480, 99);
+                screen.Quad("", 318, y + 25, 1, 72, new System.Numerics.Vector4(0.62f, 0.62f, 0.64f, 1f));
+                int face = RetailMenuScreen.Face(row.Character);
+                if (face >= 0) screen.Quad($"result_face_{face}", 32, y + 2, 64, 93, white);
+                screen.Text(GameState.CharacterName(row.Character), 97, y + 1);
+                screen.Letters("Lv", 203, y + 5);
+                screen.Figures(RetailMenuScreen.Pad(row.Level, 2), 228, y + 5, large: true);
                 // The figures sit 2 below their labels; what the battle added stands in brackets from x 237.
-                Letters("Hp", 112, y + 31);
-                Figures($"{Pad(row.Hp, 4)}/{Pad(row.MaxHp, 4)}", 138, y + 33);
-                Figures("(-----)", 237, y + 33);
-                Letters("Ep", 112, y + 45);
-                Figures($"{Pad(row.Ep, 2)}/{Pad(row.MaxEp, 2)}", 157, y + 47);
-                Figures("(---)", 237, y + 47);
-                Letters("Nextlv", 103, y + 62);
+                screen.Letters("Hp", 112, y + 31);
+                screen.Figures($"{RetailMenuScreen.Pad(row.Hp, 4)}/{RetailMenuScreen.Pad(row.MaxHp, 4)}", 138, y + 33);
+                screen.Figures("(-----)", 237, y + 33);
+                screen.Letters("Ep", 112, y + 45);
+                screen.Figures($"{RetailMenuScreen.Pad(row.Ep, 2)}/{RetailMenuScreen.Pad(row.MaxEp, 2)}", 157, y + 47);
+                screen.Figures("(---)", 237, y + 47);
+                screen.Letters("Nextlv", 103, y + 62);
                 int gained = Shown(row.Gain.Experience, 2);
-                Figures(Pad(row.Next + row.Gain.Experience - gained, 6), 162, y + 64);
-                Figures($"({(gained > 0 ? '-' : '+')}{Pad(gained, 5)})", 237, y + 64);
-                Letters("Exp", 128, y + 77);
-                Figures(Pad(row.Experience - row.Gain.Experience + gained, 7), 162, y + 79);
-                Figures($"(+{Pad(gained, 5)})", 237, y + 79);
+                screen.Figures(RetailMenuScreen.Pad(row.Next + row.Gain.Experience - gained, 6), 162, y + 64);
+                screen.Figures($"({(gained > 0 ? '-' : '+')}{RetailMenuScreen.Pad(gained, 5)})", 237, y + 64);
+                screen.Letters("Exp", 128, y + 77);
+                screen.Figures(RetailMenuScreen.Pad(row.Experience - row.Gain.Experience + gained, 7), 162, y + 79);
+                screen.Figures($"(+{RetailMenuScreen.Pad(gained, 5)})", 237, y + 79);
                 foreach (var (label, total, gain, line) in new[] { ("T.Pts", row.Tech, row.Gain.Tech, 0), ("E.Pts", row.Ether, row.Gain.Ether, 1), ("S.Pts", row.Skill, row.Gain.Skill, 2) })
                 {
-                    Letters(label, 322, y + 28 + 17 * line);
-                    string added = Shown(gain) > 0 ? $"(+{Pad(Shown(gain), 4)})" : "(-----)";
-                    Figures(Pad(total - gain + Shown(gain), 4), 368, y + 31 + 17 * line);
-                    Figures(added, 418, y + 31 + 17 * line);
+                    screen.Letters(label, 322, y + 28 + 17 * line);
+                    string added = Shown(gain) > 0 ? $"(+{RetailMenuScreen.Pad(Shown(gain), 4)})" : "(-----)";
+                    screen.Figures(RetailMenuScreen.Pad(total - gain + Shown(gain), 4), 368, y + 31 + 17 * line);
+                    screen.Figures(added, 418, y + 31 + 17 * line);
                 }
             }
         }
         else
         {
-            Fill(false, 112, 128, 288, 28);
-            Edge(112, 128, 288, 28);
-            Name("No items.", 228, 131);
+            screen.Fill(false, 112, 128, 288, 28);
+            screen.Edge(112, 128, 288, 28);
+            screen.Text("No items.", 228, 131);
         }
-        slideX = 0f;
-        Quad("result_circle", 386, 422, 16, 17, white);
-        Name(_resultPage == 1 ? ": Next" : ": End", 406, 420);
+        screen.Offset = System.Numerics.Vector2.Zero;
+        screen.Quad("result_circle", 386, 422, 16, 17, white);
+        screen.Text(_resultPage == 1 ? ": Next" : ": End", 406, 420);
     }
 
     /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>

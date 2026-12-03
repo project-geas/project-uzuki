@@ -21,8 +21,8 @@ public sealed class RetailMenuBackdrop
     public const string PictureName = "menu_backdrop";
 
     private const float TurnX = -0.42479878f, TurnZ = 2.7841938f, Distance = 7.055951f, Field = 40f;
-    /// <summary>How far before the eye the background stands: just past the battle camera's near plane (0.2), in front of its scene.</summary>
-    private const float Depth = 0.25f;
+    /// <summary>How much farther than the camera's near plane the background stands, in front of the scene.</summary>
+    private const float PastNear = 1.25f;
     private const float Length = 7f, Half = 0.4f, Thickness = 0.8f, Spacing = 0.8f, Closing = 0.7f, Settled = 0.001f;
 
     /// <summary>A bar: where its halves meet along it, its height, its halves' depths, how far short they start, after how many frames, and where on the picture it reads.</summary>
@@ -72,10 +72,12 @@ public sealed class RetailMenuBackdrop
 
     /// <summary>
     /// Shows the background as it stands <paramref name="frame"/> frames after it began on <paramref name="field"/>'s
-    /// screen, in front of its scene; the screen's 320-by-224 layer seen at 4:3.
+    /// screen, in front of its scene, just past its camera's <paramref name="near"/> plane (the battle camera's is 0.2;
+    /// a field's comes from its stage's Camera.setClipRange); the screen's 320-by-224 layer seen at 4:3.
     /// </summary>
-    public void Show(IPortableFieldPresentation field, int frame)
+    public void Show(IPortableFieldPresentation field, int frame, float near = 0.2f)
     {
+        float Depth = near * PastNear;
         _polygons.Clear();
         var black = new Vector4(0f, 0f, 0f, 1f);
         _polygons.Add(new PortableScreenPolygon(new[] { new Vector2(0f, 0f), new Vector2(320f, 0f), new Vector2(0f, 224f), new Vector2(320f, 224f) },

@@ -84,6 +84,9 @@ public sealed class GameState
     /// <summary>The party's currency (gold), as <c>Runtime.checkGold</c> and <c>Runtime.removeGold</c> read and spend it.</summary>
     public int Gold { get; private set; }
 
+    /// <summary>How long the game has been played, as the menu's clock shows it.</summary>
+    public double PlaySeconds { get; set; }
+
     /// <summary>Whether the field menu is locked (<c>Runtime.setMenuLock</c>).</summary>
     public bool MenuLocked { get; set; }
 
@@ -396,6 +399,7 @@ public sealed class GameState
         _location = 0;
         _mask = 0;
         Gold = 0;
+        PlaySeconds = 0;
         MenuLocked = false;
         ShootEnabled = true;
         ShootRange = 5f;
@@ -454,6 +458,7 @@ public sealed class GameState
             ["location"] = _location,
             ["mask"] = _mask,
             ["gold"] = Gold,
+            ["playSeconds"] = PlaySeconds,
             ["flags"] = Convert.ToBase64String(_flags),
             ["party"] = Convert.ToBase64String(_party),
             ["registers"] = registers,
@@ -503,6 +508,7 @@ public sealed class GameState
         _location = (int)document["location"]!;
         _mask = (int)document["mask"]!;
         Gold = (int)document["gold"]!;
+        PlaySeconds = document["playSeconds"] is JsonValue played ? (double)played : 0;
         if (document["items"] is JsonArray savedItems)
             foreach (var entry in savedItems)
                 AddItem((int)entry!["id"]!, (int)entry["count"]!);

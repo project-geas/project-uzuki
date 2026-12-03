@@ -118,6 +118,7 @@ public sealed class GameSession : IDisposable
         Slots.Closed += () => SetFieldOverlay(false);
 
         FieldMenu = new FieldMenuSession(fieldMenuOverlay);
+        FieldMenu.Entries = _catalog.MenuEntries() ?? Array.Empty<(string, string)>();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
         FieldMenu.Closed += () => SetFieldOverlay(false);
         FieldMenu.SaveRequested += SaveGame;
@@ -194,6 +195,9 @@ public sealed class GameSession : IDisposable
         if ((Battle.Active || Battle.Busy) && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
             Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise));
             _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null);
+        if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
+        if (_field.Presentation is { } menuField && _field.ImageLoader is { } menuImages)
+            FieldMenu.Present(menuField, menuImages, name => _catalog.InstalledPath(name) != null, _catalog.SystemFont, _field.CameraNear);
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.
         if (_movieShown > 0) _movieClock += Math.Min(delta, 0.1);
@@ -424,10 +428,12 @@ public sealed class GameSession : IDisposable
                     SetFieldMenuOpen(!FieldMenu.MenuOpen);
                     return true;
                 }
-                if (action == GameAction.Cross && FieldMenu.MenuOpen)
+                if (FieldMenu.MenuOpen)
                 {
-                    SetFieldMenuOpen(false);
-                    return true;
+                    // The main menu's cursor walks its list; the circle chooses and the cross steps back out.
+                    if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveCursor(action == GameAction.Up ? -1 : 1); return true; }
+                    if (action == GameAction.Circle) { FieldMenu.Choose(); return true; }
+                    if (action == GameAction.Cross) { FieldMenu.Back(); return true; }
                 }
                 return false;
 

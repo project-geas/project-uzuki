@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using Wol.Engine.Imaging;
 using Wol.Engine.UI;
+using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -38,6 +40,24 @@ public sealed class FieldMenuSession
     private int _activeLoadSlot = 1;
     private string _status = "";
     private bool _minigamesView;
+    private bool _optionsView;
+    private int _cursor;
+    private int _frame;
+    private RetailMenuBackdrop? _backdrop;
+    private IPortableFieldPresentation? _screenField;
+    private readonly List<PortableScreenQuad> _quads = new();
+    private readonly Dictionary<string, RasterImage> _pictures = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _given = new(StringComparer.Ordinal);
+
+    /// <summary>The retail main menu's entries and help lines (the installer's menu_entries), or empty to draw the plain panel.</summary>
+    public (string Name, string Help)[] Entries { get; set; } = Array.Empty<(string, string)>();
+
+    /// <summary>What each of the retail main menu's entries does here, by its place; null for one that cannot be chosen.</summary>
+    private static readonly string?[] EntryActions = { "heal", "medica", "train", "train", "equip", null, "leader", "umn", "options" };
+    private static readonly (string Name, string Action)[] OptionEntries =
+        { ("Settings", "settings"), ("Save", "save"), ("Load", "load"), ("Mini-games", "minigames"), ("Title", "title") };
+    private static readonly (string Name, string Action)[] GameEntries =
+        { ("Casino Poker", "poker"), ("Xenocard", "xenocard"), ("A.G.W.S. Arena", "arena"), ("Casino Slots", "slots") };
 
     public FieldMenuSession(IUIOverlay? overlay = null)
     {
@@ -68,6 +88,9 @@ public sealed class FieldMenuSession
         ShopOpen = false;
         MenuOpen = true;
         _minigamesView = false;
+        _optionsView = false;
+        _cursor = 0;
+        _frame = 0;
         _status = "";
         RefreshMenu();
     }
@@ -284,7 +307,14 @@ public sealed class FieldMenuSession
             case "minigames":
                 ConfirmSoundRequested?.Invoke();
                 _minigamesView = true;
+                _cursor = 0;
                 RefreshMenu();
+                break;
+            case "options":
+                ConfirmSoundRequested?.Invoke();
+                _optionsView = true;
+                _cursor = 0;
+                _status = "";
                 break;
             case "menu_back":
                 ConfirmSoundRequested?.Invoke();
@@ -311,9 +341,184 @@ public sealed class FieldMenuSession
         }
     }
 
+    /// <summary>The list the cursor stands in: the main menu's entries, the game options or the mini-games.</summary>
+    private (string Name, string? Action)[] CurrentList()
+    {
+        if (_minigamesView) return Array.ConvertAll(GameEntries, entry => (entry.Name, (string?)entry.Action));
+        if (_optionsView) return Array.ConvertAll(OptionEntries, entry => (entry.Name, (string?)entry.Action));
+        var list = new (string, string?)[Entries.Length];
+        for (int index = 0; index < list.Length; index++) list[index] = (Entries[index].Name, index < EntryActions.Length ? EntryActions[index] : null);
+        return list;
+    }
+
+    /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
+    public void MoveCursor(int step)
+    {
+        int count = CurrentList().Length;
+        if (!MenuOpen || count == 0) return;
+        _cursor = ((_cursor + step) % count + count) % count;
+        _status = "";
+    }
+
+    /// <summary>Chooses the entry under the cursor.</summary>
+    public void Choose()
+    {
+        var list = CurrentList();
+        if (!MenuOpen || _cursor >= list.Length || list[_cursor].Action is not { } action) return;
+        OnAction(action);
+    }
+
+    /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
+    public void Back()
+    {
+        if (_minigamesView) { _minigamesView = false; _cursor = 3; _status = ""; }
+        else if (_optionsView) { _optionsView = false; _cursor = 8; _status = ""; }
+        else CloseMenu();
+    }
+
+    /// <summary>
+    /// Draws the open menu on <paramref name="field"/>'s screen as the retail's main menu stands (longplay 2228 s): the
+    /// menus' background over the field, each member's window down the left, the list of entries on the right with
+    /// the play time and the purse under it, and the help line along the bottom. Before the pictures are installed the
+    /// plain panel stays.
+    /// </summary>
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, RetailFontMetrics font, float near)
+    {
+        if (!MenuOpen || _state == null || Entries.Length == 0) { Withdraw(); return; }
+        if (!ReferenceEquals(field, _screenField))
+        {
+            _pictures.Clear();
+            _given.Clear();
+            foreach (string name in RetailMenuScreen.Pictures())
+            {
+                if (!installed(name)) return;
+                _pictures[name] = loadImage(name);
+            }
+            _screenField = field;
+            _overlay?.Hide();
+        }
+        _quads.Clear();
+        var screen = new RetailMenuScreen(_quads, _pictures, font);
+        // The field goes to black, then the background's bars come in and the windows over them.
+        const int FadeFrames = 16, WindowsAt = 24;
+        int frame = _frame++;
+        if (frame < FadeFrames) screen.Quad("", 0, 0, 512, 448, new Vector4(0f, 0f, 0f, (frame + 1) / (float)FadeFrames));
+        else
+        {
+            _backdrop ??= new RetailMenuBackdrop(Random.Shared);
+            _backdrop.Show(field, frame - FadeFrames, near);
+        }
+        if (frame >= WindowsAt) MenuWindows(screen);
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var quad in _quads)
+            if (quad.TextureName.Length > 0 && !_given.Contains(quad.TextureName) && _pictures.TryGetValue(quad.TextureName, out var image))
+                (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = image;
+        field.ShowScreenQuads("field_menu", _quads, fresh, Vector2.Zero);
+        if (fresh != null) _given.UnionWith(fresh.Keys);
+    }
+
+    /// <summary>Takes the menu's screen away once it has closed.</summary>
+    public void Withdraw()
+    {
+        if (_screenField is not { } field) return;
+        field.HideScreenQuads("field_menu");
+        if (_backdrop != null) RetailMenuBackdrop.Hide(field);
+        _backdrop = null;
+        _screenField = null;
+    }
+
+    /// <summary>The windows' fills, measured from the longplay (2228 s): the members' light grey, the list's blue-grey and its lighter column.</summary>
+    private static readonly Vector4 MemberFill = new(0.86f, 0.86f, 0.86f, 1f), ListFill = new(0.57f, 0.62f, 0.68f, 1f), ListColumn = new(0.8f, 0.77f, 0.75f, 1f);
+
+    /// <summary>The main menu's windows in the 512-by-448 frame, placed as the longplay's (2228 s).</summary>
+    private void MenuWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        int member = 0;
+        foreach (var slot in _state.PartyMembers)
+        {
+            if (slot.Character <= 0 || member >= 3) continue;
+            var v = _state.Vitals(slot.Character);
+            float y = 29 + 121 * member++;
+            screen.Quad("", 64, y - 16, 190, 16, RetailMenuScreen.TitleColour);
+            screen.Letters("Combatant", 24, y - 15);
+            screen.Fill(false, 16, y, 238, 96, MemberFill);
+            screen.Fill(true, 17, y + 2, 15, 22); screen.Fill(true, 17, y + 26, 15, 32); screen.Fill(true, 17, y + 60, 15, 34);
+            screen.Fill(true, 96, y + 2, 157, 22);
+            screen.Fill(true, 96, y + 60, 62, 34);
+            screen.Edge(16, y, 238, 96);
+            int face = RetailMenuScreen.Face(slot.Character);
+            if (face >= 0) screen.Quad($"result_face_{face}", 32, y + 2, 64, 93, white);
+            screen.Text(v.Name, 97, y + 1);
+            screen.Letters("Lv", 203, y + 5);
+            screen.Figures(RetailMenuScreen.Pad(v.Level, 2), 228, y + 5, large: true);
+            screen.Letters("Hp", 136, y + 31);
+            screen.Figures($"{RetailMenuScreen.Pad(v.Hp, 4)}/{RetailMenuScreen.Pad(v.MaxHp, 4)}", 162, y + 33);
+            screen.Letters("Ep", 136, y + 45);
+            screen.Figures($"{RetailMenuScreen.Pad(v.Ep, 2)}/{RetailMenuScreen.Pad(v.MaxEp, 2)}", 181, y + 47);
+            screen.Letters("Nextlv", 103, y + 62);
+            screen.Figures(RetailMenuScreen.Pad(v.ToNextLevel(_state.Units), 6), 162, y + 64);
+            screen.Letters("Exp", 128, y + 77);
+            screen.Figures(RetailMenuScreen.Pad(v.Exp, 7), 162, y + 79);
+        }
+
+        // The list, its window running off the screen's right edge.
+        var list = CurrentList();
+        screen.Quad("", 365, 13, 147, 15, RetailMenuScreen.TitleColour);
+        screen.Letters(_minigamesView ? "Games" : _optionsView ? "Options" : "Menu", 325, 13);
+        float height = 4 + 24 * Math.Max(list.Length, 1) - 1;
+        screen.Fill(false, 317, 28, 195, height, ListFill);
+        screen.Fill(false, 318, 30, 15, height - 4, ListColumn);
+        screen.Edge(317, 28, 200, height);
+        for (int index = 0; index < list.Length; index++)
+        {
+            float top = 31 + 24 * index;
+            screen.Text(list[index].Name, 336, top, list[index].Action == null ? new Vector4(0.45f, 0.45f, 0.45f, 1f) : null, edged: true);
+            if (index != _cursor) continue;
+            // The cursor: an orange point aimed at the entry.
+            for (int row = 0; row < 10; row += 2)
+            {
+                float width = 16f * (1f - MathF.Abs(row + 1f - 5f) / 5f);
+                screen.Quad("", 318, top + 5 + row, width, 2, new Vector4(0.95f, 0.62f - 0.03f * row, 0.32f, 1f));
+            }
+        }
+
+        // The play time and the purse, in violet bands lightest at the top.
+        void Band(float y)
+        {
+            for (int row = 0; row < 26; row += 2)
+            {
+                float share = row / 26f;
+                screen.Quad("", 312, y + row, 200, 2, new Vector4((50 - 20 * share) / 255f, (42 - 11 * share) / 255f, (60 - 21 * share) / 255f, 1f));
+            }
+        }
+        Band(255);
+        screen.Letters("Time", 348, 259);
+        long seconds = (long)_state.PlaySeconds;
+        screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 386, 262, spacing: 1);
+        Band(288);
+        screen.Letters("Money", 334, 292);
+        float end = screen.Figures(RetailMenuScreen.Pad(_state.Gold, 9), 386, 295, spacing: 1);
+        screen.Letters("G", end, 292);
+
+        // The help line: what the entry under the cursor does, or what choosing it did.
+        for (int row = 0; row < 68; row += 4)
+        {
+            float share = row / 68f;
+            screen.Quad("", 8, 380 + row, 504, 4, new Vector4((70 - 36 * share) / 255f, (56 - 24 * share) / 255f, (57 - 22 * share) / 255f, 1f));
+        }
+        screen.Quad("", 8, 379, 504, 2, new Vector4(120 / 255f, 62 / 255f, 60 / 255f, 1f));
+        screen.Quad("", 8, 381, 7, 67, new Vector4(118 / 255f, 66 / 255f, 61 / 255f, 1f));
+        string help = _status.Length > 0 ? _status
+            : !_optionsView && !_minigamesView && _cursor < Entries.Length ? Entries[_cursor].Help
+            : _cursor < list.Length ? list[_cursor].Name : "";
+        screen.Text(help, 19, 386, edged: true, width: 480, pitch: 25);
+    }
+
     private void RefreshMenu()
     {
-        if (_overlay == null || !MenuOpen || _state == null) return;
+        if (_overlay == null || !MenuOpen || _state == null || _screenField != null) return;
         int leaderId = _state.LeaderMember;
         var v = _state.Vitals(leaderId);
         string body =

@@ -300,6 +300,9 @@ public sealed class FieldMapState
 
     /// <summary>The scene the field is drawn on, while it is shown.</summary>
     public IPortableFieldPresentation? Presentation => _portableField;
+    /// <summary>The near plane the field's camera was last given.</summary>
+    public float CameraNear => _shownNear;
+    private float _shownNear = 0.05f;
 
     /// <summary>Reads an installed picture by its name, while the field is shown.</summary>
     public Func<string, RasterImage>? ImageLoader => _loadImage;
@@ -587,7 +590,7 @@ public sealed class FieldMapState
         ApplyLighting();
         _portableField.ClearActorShadows();
         UpdateRadar();
-        _portableField.SetCameraPerspective(60f, 0.05f, 10000f);
+        _portableField.SetCameraPerspective(60f, _shownNear = 0.05f, 10000f);
         ApplyCamera();
     }
 
@@ -643,14 +646,14 @@ public sealed class FieldMapState
             _portableField.CameraScriptMode = true;
             _portableField.CameraEye = pedestalEye;
             _portableField.CameraTarget = target;
-            _portableField.SetCameraPerspective(Math.Clamp(preset.Field, 1f, 179f), 0.25f, _cameraFar);
+            _portableField.SetCameraPerspective(Math.Clamp(preset.Field, 1f, 179f), _shownNear = 0.25f, _cameraFar);
             _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
             ApplyFog(camera);
             return;
         }
         _portableField.CameraScriptMode = false;
         float near = Math.Clamp(preset.Distance * 0.2f, 0.5f, 1.5f);
-        _portableField.SetCameraPerspective(preset.Field, near, _cameraFar);
+        _portableField.SetCameraPerspective(preset.Field, _shownNear = near, _cameraFar);
         _portableField.SetCameraFocusHeight(FollowFocusHeight);
         float ticks = !snap && _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
         // The retail's camera watches the player wherever it stands (GetCenter); only setCFLock holds it on an axis.
@@ -816,7 +819,7 @@ public sealed class FieldMapState
         _portableField.CameraScriptMode = true;
         _portableField.CameraEye = eye;
         _portableField.CameraTarget = mid;
-        _portableField.SetCameraPerspective(42f, 0.2f, _cameraFar);
+        _portableField.SetCameraPerspective(42f, _shownNear = 0.2f, _cameraFar);
         _portableField.SetCameraTransform(eye, mid, Vector3.UnitY);
     }
 
@@ -924,7 +927,7 @@ public sealed class FieldMapState
         _portableField.CameraScriptMode = true;
         _portableField.CameraEye = World(eye);
         _portableField.CameraTarget = World(target);
-        _portableField.SetCameraPerspective(field, 0.2f, _cameraFar);
+        _portableField.SetCameraPerspective(field, _shownNear = 0.2f, _cameraFar);
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
 
@@ -2854,7 +2857,7 @@ public sealed class FieldMapState
 
             // The stage script's own camera: where it stands, how it is turned, how much it sees and how near it
             // looks.
-            ["xeno/Camera.setFov(F)V"] = (_, call) => { _cameraFov = Math.Clamp(call.Floats[0], 1f, 179f); _portableField?.SetCameraPerspective(_cameraFov, _cameraNear, _cameraFar); },
+            ["xeno/Camera.setFov(F)V"] = (_, call) => { _cameraFov = Math.Clamp(call.Floats[0], 1f, 179f); _portableField?.SetCameraPerspective(_cameraFov, _shownNear = _cameraNear, _cameraFar); },
             ["xeno/Camera.getFov()F"] = (_, call) => call.Float = _cameraFov,
             ["xeno/Camera.setRotate(FFF)V"] = (_, call) => _cameraTurn = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]),
             ["xeno/Camera.getRotateX()F"] = (_, call) => call.Float = _cameraTurn.X,
@@ -2871,7 +2874,7 @@ public sealed class FieldMapState
                 _cameraNear = MathF.Max(call.Floats[0], 0.001f);
                 _cameraFar = MathF.Max(call.Floats[1], _cameraNear + 0.1f);
                 Defocus.ClipNear = call.Floats[0]; Defocus.ClipFar = call.Floats[1];
-                _portableField?.SetCameraPerspective(_cameraFov, _cameraNear, _cameraFar);
+                _portableField?.SetCameraPerspective(_cameraFov, _shownNear = _cameraNear, _cameraFar);
             },
             ["xeno/Camera.setMode(I)V"] = (_, call) => _cameraMode = call.Ints[0],
             ["xeno/Camera.resetFog(I)V"] = (_, call) => { _fogs.Remove(call.Ints[0]); if (call.Ints[0] == _camera) ApplyFog(_camera); },
@@ -3682,7 +3685,7 @@ public sealed class FieldMapState
                 DegToRad(-(_cameraTurn.Z + _cameraRoll)));
             _portableField.SetCameraTransform(_cameraPlace, _cameraPlace - b.Z, b.Y);
         }
-        _portableField.SetCameraPerspective(Math.Clamp(_cameraFov, 1f, 179f), _cameraNear, _cameraFar);
+        _portableField.SetCameraPerspective(Math.Clamp(_cameraFov, 1f, 179f), _shownNear = _cameraNear, _cameraFar);
     }
 
 
