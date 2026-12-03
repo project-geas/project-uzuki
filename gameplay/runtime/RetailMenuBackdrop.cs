@@ -86,7 +86,7 @@ public sealed class RetailMenuBackdrop
         Span<Vector3> seen = stackalloc Vector3[8];
         foreach (var bar in _bars)
         {
-            int steps = frame - 1 - bar.Delay;
+            int steps = frame - Lead - bar.Delay;
             float left = bar.Short;
             for (int step = 0; step < steps && left > 0f; step++) left = left * Closing < Settled ? 0f : left * Closing;
             foreach (float side in stackalloc[] { 1f, -1f })
@@ -129,6 +129,13 @@ public sealed class RetailMenuBackdrop
     public static void Hide(IPortableFieldPresentation field) => field.HideScreenPolygons(Key);
 
     private const string Key = "menu_backdrop";
+
+    /// <summary>
+    /// The frames before the bars' first move, counted from the screen's first frame: one for the task's first pass,
+    /// and five more the longplay shows (its lower left fills 12% at frame 10, half at 16 and wholly by 30, which the
+    /// 60 Hz moves follow when they start five frames later; at 30 Hz they fill far too slowly).
+    /// </summary>
+    private const int Lead = 6;
 
     /// <summary>The faces drawn (the top, the front, the bottom, the meeting end): their level and corners in strip order.</summary>
     private static readonly (int Level, int A, int B, int C, int D)[] Faces = { (0xb0, 1, 3, 0, 2), (0x80, 3, 5, 2, 4), (0x50, 5, 7, 4, 6), (0x40, 0, 2, 6, 4) };
