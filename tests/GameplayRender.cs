@@ -174,6 +174,8 @@ public partial class GameplayRender : Node
                     title.Session.Battle.ExecuteAction(title.Session.Battle.Enemies.Count(e => e.Alive) == 1 && title.Session.Battle.Acting?.CharacterId == 3
                         ? BattleActionKind.Guard : BattleActionKind.Attack);
             }
+            // The longplay's victory camera (970.7 s): event 5's roll of 20 to 59 out of 160 for KOS-MOS, a1298.
+            title.Session.Battle.Dice = new ShareDice(0.3);
             for (int wait = 0; wait < 900 && !title.Session.Battle.Victorious; wait++) await Frames(1);
             if (!title.Session.Battle.Victorious) throw new InvalidOperationException("The won battle's party should take its victory pose.");
             await Frames(4);

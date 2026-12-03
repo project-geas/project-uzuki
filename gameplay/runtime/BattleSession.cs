@@ -280,9 +280,9 @@ public sealed class BattleSession
     /// <summary>
     /// Where the camera finds a unit (MCamGetActorCoord): at its place in battle space, the party's rows mirrored, or at
     /// a null point of its model as its motion poses it (its second operand, when not zero, counts them from 1), else at
-    /// about a body's middle; and the angle it turns offsets by, the way the unit faces (the party faces the enemies along
-    /// x, the enemies the party). The longplay's victory (970.7 s) and technique close-ups (945 s) look at the unit's
-    /// face from an offset turned about 180 degrees.
+    /// about a body's middle; and the angle it turns offsets by, a half-turn from the way the unit faces (the party
+    /// faces the enemies along x, the enemies the party). An offset turned about 180 degrees then looks at the unit's
+    /// face: Shion's Firecracker close-up (945 s) and KOS-MOS's victory (970.7 s), which she turns away from.
     /// </summary>
     private (Vector3 At, float Angle) UnitBase(int number, int joint)
     {
@@ -291,7 +291,7 @@ public sealed class BattleSession
         bool party = _party.Contains(unit);
         var at = new Vector3(party ? -x : x, joint != 0 ? 0.9f : 0f, z);
         if (joint != 0 && UnitJoint?.Invoke(UnitIndex(unit), joint - 1) is { } posed) at = posed;
-        return (at, party ? MathF.PI / 2 : -MathF.PI / 2);
+        return (at, party ? -MathF.PI / 2 : MathF.PI / 2);
     }
 
     /// <summary>Where a unit's null point stands in battle space (by the unit's index among the party and then the enemies), as the field poses it.</summary>
