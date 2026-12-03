@@ -1149,6 +1149,32 @@ public sealed class FieldMapState
         PlayBattleMotion(_battleUnits.Count - 1, 1, loop: true);
     }
 
+    /// <summary>
+    /// Turns battle unit <paramref name="unit"/> to face battle unit <paramref name="toward"/> where it stands (unitCmdTurn),
+    /// or, with -1, back the way it faced before it first turned.
+    /// </summary>
+    public void TurnBattleUnit(int unit, int toward)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
+        var at = _portableField.ActorPosition(held.Actor);
+        if (toward < 0)
+        {
+            if (_battleFacings.Remove(held.Actor, out var before)) _portableField.SetActorBasisTransform(held.Actor, at, before);
+            return;
+        }
+        if (toward >= _battleUnits.Count || _battleUnits[toward] is not { } faced || toward == unit) return;
+        var along = _portableField.ActorPosition(faced.Actor) - at;
+        if (along.X * along.X + along.Z * along.Z < 1e-6f) return;
+        var frame = _portableField.ActorWorldMatrix(held.Actor);
+        _battleFacings.TryAdd(held.Actor, frame with { M41 = 0f, M42 = 0f, M43 = 0f });
+        var rot = RetailJoint.JointBasis.RotationY(MathF.Atan2(along.X, along.Z));
+        _portableField.SetActorBasisTransform(held.Actor, at,
+            new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f));
+    }
+
+    /// <summary>The way each turned battle unit faced at its place, by its actor.</summary>
+    private readonly Dictionary<string, System.Numerics.Matrix4x4> _battleFacings = new(StringComparer.Ordinal);
+
     /// <summary>Brings a battle unit onto the field (its entry) or takes it off (unitTelOut).</summary>
     public void ShowBattleUnit(int unit, bool shown)
     {
@@ -1340,6 +1366,7 @@ public sealed class FieldMapState
             _portableField.RemoveActor(id);
         }
         _battleActors.Clear();
+        _battleFacings.Clear();
         _battleUnits.Clear();
         _battleWeapons.Clear();
         _weaponsDrawn.Clear();

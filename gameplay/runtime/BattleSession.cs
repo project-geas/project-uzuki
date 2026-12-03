@@ -402,6 +402,20 @@ public sealed class BattleSession
         return taken;
     }
 
+    /// <summary>
+    /// The units to turn, by their number, each toward the unit it acts on (unitCmdTurn) or, with -1, back to the way
+    /// its place faces: the longplay's Shion turns from the camera to aim her case at Drone F (924.9 s).
+    /// </summary>
+    private readonly List<(int Unit, int Toward)> _turns = new();
+
+    /// <summary>Hands over the turns the units are to make, oldest first.</summary>
+    public IReadOnlyList<(int Unit, int Toward)> TakeTurns()
+    {
+        var taken = _turns.ToArray();
+        _turns.Clear();
+        return taken;
+    }
+
     private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0)
     {
         int index = UnitIndex(unit);
@@ -535,6 +549,7 @@ public sealed class BattleSession
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
         _shows.Enqueue((special ? 3 : 2, actor, technique, target, at, () =>
         {
+            if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
             Play(actor, motion);
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp).
             int slot = _state?.Units?.Techniques(actor.CharacterId) is { } slots ? Array.IndexOf(slots, technique) : -1;
@@ -573,6 +588,7 @@ public sealed class BattleSession
         int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
         _shows.Enqueue((1, actor, technique, null, 30, () =>
         {
+            if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
             Play(actor, 1, loop: true);
             _comboMember = null;
             if (!kills) Play(target, 1, loop: true);
