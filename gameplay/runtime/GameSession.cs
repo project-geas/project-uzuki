@@ -102,6 +102,7 @@ public sealed class GameSession : IDisposable
         _field = field;
 
         Battle = new BattleSession(battleOverlay, catalog);
+        Battle.UnitJoint = (unit, joint) => _field.BattleUnitJoint(unit, joint);
         Battle.Finished += OnBattleFinished;
 
         Poker = new PokerSession(pokerOverlay);

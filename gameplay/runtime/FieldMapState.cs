@@ -923,6 +923,22 @@ public sealed class FieldMapState
         return BattleScreen(world + Vector3.UnitY * rise);
     }
 
+    /// <summary>
+    /// Where bone <paramref name="joint"/> of battle unit <paramref name="unit"/>'s model stands, as its motion poses it,
+    /// in the battle's own space (x toward the enemies, y up, z across), the bones counted as the rig links them (Shion's
+    /// sixteenth is at her head, where the longplay's technique close-ups look); null when the unit has no rig or no such bone.
+    /// </summary>
+    public Vector3? BattleUnitJoint(int unit, int joint)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || !_portableField.HasActor(held.Actor)
+            || !_rigs.TryGetValue(held.Actor, out var rig) || joint < 0 || joint >= rig.Bones) return null;
+        var world = Vector3.Transform(rig.JointPose(rig.Joint(joint)).Origin, _portableField.ActorWorldMatrix(held.Actor));
+        var (centre, toward) = BattleFrame();
+        var across = new Vector3(toward.Z, 0f, -toward.X);
+        var offset = world - centre;
+        return new Vector3(Vector3.Dot(offset, toward), offset.Y, Vector3.Dot(offset, across));
+    }
+
     /// <summary>Where a point of the world stands on the battle's 512-by-448 frame, or null when it is unseen.</summary>
     private System.Numerics.Vector2? BattleScreen(Vector3 world)
     {

@@ -273,17 +273,24 @@ public sealed class BattleSession
         number < 3 ? (number >= 0 && number < _party.Count ? _party[number] : null) : number - 3 < _enemies.Count ? _enemies[number - 3] : null;
 
     /// <summary>
-    /// Where the camera finds a unit (MCamGetActorCoord): at its place in battle space, the party's rows mirrored, and
-    /// a joint of it (its second operand, when not zero) at about a body's middle; and the angle it turns offsets by,
-    /// the way the unit faces turned half round (the party faces the enemies along x, the enemies the party).
+    /// Where the camera finds a unit (MCamGetActorCoord): at its place in battle space, the party's rows mirrored, or at
+    /// a joint of its model as its motion poses it (its second operand, when not zero, counts the joints from 1), else at
+    /// about a body's middle; and the angle it turns offsets by, the way the unit faces (the party faces the enemies along
+    /// x, the enemies the party). The longplay's victory (970.7 s) and technique close-ups (945 s) look at the unit's
+    /// face from an offset turned about 180 degrees.
     /// </summary>
     private (Vector3 At, float Angle) UnitBase(int number, int joint)
     {
         if (UnitOf(number) is not { } unit || _places == null || Math.Abs(unit.Place) >= _places.Length) return (Vector3.Zero, 0f);
         var (x, z) = _places[Math.Abs(unit.Place)];
         bool party = _party.Contains(unit);
-        return (new Vector3(party ? -x : x, joint != 0 ? 0.9f : 0f, z), (party ? MathF.PI / 2 : -MathF.PI / 2) + MathF.PI);
+        var at = new Vector3(party ? -x : x, joint != 0 ? 0.9f : 0f, z);
+        if (joint != 0 && UnitJoint?.Invoke(UnitIndex(unit), joint - 1) is { } posed) at = posed;
+        return (at, party ? MathF.PI / 2 : -MathF.PI / 2);
     }
+
+    /// <summary>Where a unit's model joint stands in battle space (by the unit's index among the party and then the enemies), as the field poses it.</summary>
+    public Func<int, int, Vector3?>? UnitJoint { get; set; }
 
     /// <summary>An offset turned by <paramref name="angle"/> about the upright (MMathCalcOffsetXYZ).</summary>
     private static Vector3 Turned(Vector3 offset, float angle) =>
