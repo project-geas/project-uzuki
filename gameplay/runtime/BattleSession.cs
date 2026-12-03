@@ -1709,7 +1709,7 @@ public sealed class BattleSession
         for (int frame = 0; frame < 6; frame++) yield return $"battle_cursor_{frame}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
-        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
+        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
         foreach (string name in new[] { "result_fill_light", "result_fill_dark", "result_letters", "result_digits", "result_circle" }) yield return name;
@@ -1923,6 +1923,12 @@ public sealed class BattleSession
         if (target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
+        // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
+        // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
+        // over Shion's head while her commands are up (884.5 s).
+        if (target != null && mapOpen && !entering && active != null && UnitIndex(active) is >= 0 and var acting
+            && targetScreen?.Invoke(acting, 1.3f) is { } over)
+            Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
         if (target != null && mapOpen && !entering)

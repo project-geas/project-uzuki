@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 39;
+    public const int Schema = 40;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -1078,6 +1078,8 @@ public sealed class RetailInstallation
                 Buffer.BlockCopy(quarter.Pixels, ((y < 11 ? y : 21 - y) * 56 + (x < 56 ? x : 111 - x)) * 4, bar, (y * 112 + x) * 4, 4);
         yield return ("battle_bar", new RasterImage(112, 22, RasterFormat.Rgba8, bar));
         yield return ("battle_guide", Cut(stat, 76, 175, 178, 11));
+        // The acting member's marker (menuActCurPut, in menuStatEnvMake's colours): eight 16-by-16 frames along row 128.
+        for (int frame = 0; frame < 8; frame++) yield return ($"battle_turn_{frame}", Cut(stat, frame * 16, 128, 16, 16));
 
         // The battle map (menuMapDisp): the sheet's second rectangle lands at block 0x38c0, the overlay's texture slot
         // 4, which is texel 768 of the 1024-wide buffer; menuMapDisp's menuATBEnvPalSet(0) colours it with the palette at
