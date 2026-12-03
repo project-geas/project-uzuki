@@ -989,9 +989,10 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Puts one of the battle's own actors on the field, drawn with <paramref name="model"/> and given its skeleton's
-    /// rig when it has one; null when the model is not installed or cannot be drawn.
+    /// rig when it has one; null when the model is not installed or cannot be drawn. A <paramref name="carried"/> actor is
+    /// placed by the unit holding it, so its motions move its bones and never the whole of it.
     /// </summary>
-    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis)
+    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false)
     {
         if (_portableField == null || _catalog == null || !_catalog.HasAsset($"actor/{model}")) return null;
         var held = _catalog.Actor(model);
@@ -1007,7 +1008,7 @@ public sealed class FieldMapState
         _portableField.SetActorBasisTransform(id, at, basis);
         if (Skeleton(model) is { } skeleton)
         {
-            var rig = new RetailRigState(skeleton);
+            var rig = new RetailRigState(skeleton, carried);
             _rigs[id] = rig;
             _portableField.BindActorRig(id, rig.BuildPortableRest());
         }
@@ -1022,7 +1023,7 @@ public sealed class FieldMapState
     {
         if (!_rigs.TryGetValue(unit, out var rig)) return;
         foreach (var (model, accessory, drawn) in weapons)
-            if (rig.AccessoryJoint(accessory) is var joint and >= 0 && AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity) is { } id)
+            if (rig.AccessoryJoint(accessory) is var joint and >= 0 && AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity, carried: true) is { } id)
             {
                 _battleWeapons.Add((id, unit, joint));
                 _weaponsDrawn[unit] = drawn;
@@ -1068,7 +1069,8 @@ public sealed class FieldMapState
             var holder = new RetailJoint.JointTransform(
                 new RetailJoint.JointBasis(new Vector3(m.M11, m.M12, m.M13), new Vector3(m.M21, m.M22, m.M23), new Vector3(m.M31, m.M32, m.M33)),
                 new Vector3(m.M41, m.M42, m.M43));
-            var place = holder * rig.JointPose(joint);
+            // A weapon's own motion may stand it in the unit's space rather than in its hand.
+            var place = holder * (_rigs.TryGetValue(actor, out var carried) && carried.Placed is { } placed ? placed : rig.JointPose(joint));
             var b = place.Basis;
             _portableField.SetActorBasisTransform(actor, place.Origin,
                 new System.Numerics.Matrix4x4(b.X.X, b.X.Y, b.X.Z, 0f, b.Y.X, b.Y.Y, b.Y.Z, 0f, b.Z.X, b.Z.Y, b.Z.Z, 0f, 0f, 0f, 0f, 1f));

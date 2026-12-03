@@ -25,22 +25,42 @@ public sealed class RetailRigState
     private readonly int _head;
     private readonly int _face;
     private readonly int[] _eyes;
+    private readonly int _holder = -1;
     private RetailMotion.CurveSet? _motion;
     private int _first, _last;
     private float _speed = 1f;
     private bool _loop;
     private float _frame;
 
-    public RetailRigState(RetailJoint skeleton)
+    /// <param name="held">
+    /// Whether something else places the rig, as a unit places the weapon in its hand. The motion's own placing of the
+    /// joint the bones hang from is then taken out of the bones and given as <see cref="Placed"/>: Shion's case's
+    /// motion 47 stands the whole case on her shoulder, in her own space, while its bones move against it.
+    /// </param>
+    public RetailRigState(RetailJoint skeleton, bool held = false)
     {
         _skeleton = skeleton;
         var links = new List<int>();
         for (int index = 0; index < skeleton.Channels.Count; index++)
             if (skeleton.Channels[index].Kind == RetailJoint.Kind.Link) links.Add(index);
+        // After the links comes the joint the chains hang from, just under the skeleton's root: a rigid model's part
+        // that no link holds (the body of Shion's case) follows it.
+        if (links.Count > 0)
+        {
+            int top = links[0];
+            while (skeleton.Channels[top].Parent is var above and > 0 && above < top) top = above;
+            if (top != links[0] && skeleton.Channels[top].Kind != RetailJoint.Kind.Link)
+            {
+                links.Add(top);
+                if (held) _holder = top;
+            }
+        }
         _joints = links.ToArray();
         _parents = new int[_joints.Length];
+        // The links hang from one another alone: the joint after them is posed after them, so it is no link's parent.
         var bone = new Dictionary<int, int>();
-        for (int index = 0; index < _joints.Length; index++) bone[_joints[index]] = index;
+        for (int index = 0; index < _joints.Length; index++)
+            if (skeleton.Channels[_joints[index]].Kind == RetailJoint.Kind.Link) bone[_joints[index]] = index;
         for (int index = 0; index < _joints.Length; index++)
         {
             int parent = -1;
@@ -75,6 +95,12 @@ public sealed class RetailRigState
         _eyes = eyes.ToArray();
         Apply();
     }
+
+    /// <summary>
+    /// Where the motion places a held rig in its holder's space, when it places it at all; null while the rig stands
+    /// where its holder holds it.
+    /// </summary>
+    public RetailJoint.JointTransform? Placed { get; private set; }
 
     public string Skeleton => _skeleton.Name;
     /// <summary>The skeleton's body joints, the joints its motions move.</summary>
@@ -158,6 +184,7 @@ public sealed class RetailRigState
     public void Stop()
     {
         _motion = null;
+        Placed = null;
         if (_global.Length != _skeleton.Rest.Length) _global = new RetailJoint.JointTransform[_skeleton.Rest.Length];
         Array.Copy(_skeleton.Rest, _global, _skeleton.Rest.Length);
         Apply();
@@ -169,6 +196,9 @@ public sealed class RetailRigState
         _frame += _speed;
         if (_frame > _last)
         {
+            // A held rig goes back to its holder's hand when its motion is done (Shion's case, closed at her side by
+            // 882 s of the longplay); anything else holds the motion's last frame.
+            if (!_loop && _holder >= 0) { Stop(); return; }
             if (!_loop) { _frame = _last; Sample(); return; }
             float span = _last - _first + 1;
             _frame = _first + (_frame - _first) % span;
@@ -181,6 +211,13 @@ public sealed class RetailRigState
         if (_motion == null) return;
         var pose = _motion.Sample(_skeleton, _frame / 30.0);
         _global = _skeleton.Compose(pose);
+        if (_holder >= 0 && _holder < _global.Length)
+        {
+            var placed = _global[_holder] * _skeleton.Rest[_holder].Inverse();
+            Placed = placed.Basis.IsEqualApprox(RetailJoint.JointBasis.Identity) && placed.Origin.LengthSquared() < 1e-10f ? null : placed;
+            var undo = placed.Inverse();
+            for (int index = 0; index < _global.Length; index++) _global[index] = undo * _global[index];
+        }
         Apply();
     }
 

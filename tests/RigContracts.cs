@@ -53,9 +53,11 @@ public partial class RigContracts : Node
                     foreach (int bone in surface.Bones) if (bone >= 0 && bone < links) bound++;
                 if (bound == 0) throw new InvalidOperationException($"The model {model} binds no vertex to a joint.");
                 // The character stands as it was made: the portable rest table binds every bone by the inverse of its own rest pose.
+                // Its bones are the links and, after them, the joint the chains hang from, which a rigid model's loose
+                // parts follow.
                 var portableRest = built.BuildPortableRest();
-                if (portableRest.Length != links)
-                    throw new InvalidOperationException($"The rig of {model} binds {portableRest.Length} joints, not {links}.");
+                if (portableRest.Length != links + 1)
+                    throw new InvalidOperationException($"The rig of {model} binds {portableRest.Length} joints, not its {links} links and the joint they hang from.");
                 GD.Print($"RIG_CONTRACTS: {model} is {bones.Name} with {links} joints, bound to {bound} vertices");
             }
 

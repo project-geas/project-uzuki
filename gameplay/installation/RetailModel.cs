@@ -168,11 +168,26 @@ public static class RetailModel
         var bindings = new RetailJoint.JointTransform[samples];
         for (int index = 0; index < samples; index++) bindings[index] = Matrix(model, Word(model, MatrixBinding) + index * 64);
         // A model without skin joints (a map, or an object drawn whole) holds each group in the space of the part it
-        // is drawn as, and the group stands where that part's matrix places it.
-        if (samples == 0)
+        // is drawn as, and the group stands where that part's matrix places it. So does a model with skin joints whose
+        // groups name none (Shion's case): each of its parts is rigid, and follows the skin joint that rests where the
+        // part's matrix places it. A part no skin joint rests at (the case's body) follows the joint they all hang from,
+        // which the rig counts after them.
+        bool rigid = samples > 0 && groups.All(group => group.Bones.Count == 0);
+        if (samples == 0 || rigid)
             foreach (var group in groups)
             {
                 var place = Matrix(model, Word(model, PartMatrices) + group.Part * 64);
+                int follows = -1;
+                if (rigid)
+                {
+                    float nearest = float.MaxValue;
+                    for (int index = 0; index < samples; index++)
+                    {
+                        float off = (bindings[index].Inverse().Origin - place.Origin).Length();
+                        if (off < nearest) { nearest = off; follows = index; }
+                    }
+                    if (nearest > 0.01f) follows = samples;
+                }
                 foreach (var part in group.Parts)
                 {
                     for (int index = 0; index < part.Vertices.Count; index++)
@@ -182,6 +197,15 @@ public static class RetailModel
                         var turned = place.Basis.Transform(part.Normals[index]);
                         if (turned.LengthSquared() > 0f) part.Normals[index] = Vector3.Normalize(turned);
                     }
+                    if (!rigid) continue;
+                    part.Bones.Clear();
+                    part.Weights.Clear();
+                    for (int index = 0; index < part.Vertices.Count; index++)
+                        for (int lane = 0; lane < BoneLanes; lane++)
+                        {
+                            part.Bones.Add(lane == 0 ? follows : 0);
+                            part.Weights.Add(lane == 0 ? 1f : 0f);
+                        }
                 }
             }
         // The model's bones: the skin joints its vertices are bound to are counted from the base the retail counts
@@ -238,6 +262,12 @@ public static class RetailModel
                     if (part.Bones.Count != part.Vertices.Count * BoneLanes)
                         throw new InvalidDataException($"The group {groups[index].Name} holds a strip whose bones do not go with its vertices.");
                     foreach (int bone in part.Bones) surface.Bones.Add(bone == 0 ? 0 : bone - lowest);
+                    surface.Weights.AddRange(part.Weights);
+                }
+                else if (part.Bones.Count == part.Vertices.Count * BoneLanes && part.Bones.Count > 0)
+                {
+                    // A rigid part already names the skin joint it follows, counted from the first.
+                    surface.Bones.AddRange(part.Bones);
                     surface.Weights.AddRange(part.Weights);
                 }
             }
