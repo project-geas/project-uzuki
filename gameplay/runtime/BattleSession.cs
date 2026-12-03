@@ -2115,7 +2115,7 @@ public sealed class BattleSession
         // SeisanInit copies the battle's last frame (endPrintDirectFrameCopy) and draws it darkened behind the windows
         // (endBackTexDraw): the scene still standing behind the screen, darkened, takes its place.
         int shown = _resultFrames - ResultShown;
-        Quad("", 0, 0, 512, 448, shown < ResultBackdrop ? new System.Numerics.Vector4(0f, 0f, 0f, 1f) : new System.Numerics.Vector4(0.05f, 0.05f, 0.06f, 0.96f));
+        Quad("", 0, 0, 512, 448, shown < ResultBackdrop ? new System.Numerics.Vector4(0f, 0f, 0f, 1f) : new System.Numerics.Vector4(0.07f, 0.07f, 0.07f, 0.98f));
         slideY = Slid(ResultPartyFrom, shown / 2);
         var title = new System.Numerics.Vector4(0.02f, 0.16f, 0.24f, 1f);
         // The party's window: the clear time and the purse.
