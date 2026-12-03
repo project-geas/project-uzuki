@@ -453,6 +453,8 @@ public sealed class FieldMenuSession
             screen.Text(v.Name, 97, y + 1);
             screen.Letters("Lv", 203, y + 5);
             screen.Figures(RetailMenuScreen.Pad(v.Level, 2), 228, y + 5, large: true);
+            // The leading member's mark, left of the HP.
+            if (slot.Character == _state.LeaderMember) screen.Quad("menu_leader", 100, y + 32, 36, 23, white);
             screen.Letters("Hp", 136, y + 31);
             screen.Figures($"{RetailMenuScreen.Pad(v.Hp, 4)}/{RetailMenuScreen.Pad(v.MaxHp, 4)}", 162, y + 33);
             screen.Letters("Ep", 136, y + 45);
@@ -476,12 +478,8 @@ public sealed class FieldMenuSession
             float top = 31 + 24 * index;
             screen.Text(list[index].Name, 336, top, list[index].Action == null ? new Vector4(0.45f, 0.45f, 0.45f, 1f) : null, edged: true);
             if (index != _cursor) continue;
-            // The cursor: an orange point aimed at the entry.
-            for (int row = 0; row < 10; row += 2)
-            {
-                float width = 16f * (1f - MathF.Abs(row + 1f - 5f) / 5f);
-                screen.Quad("", 318, top + 5 + row, width, 2, new Vector4(0.95f, 0.62f - 0.03f * row, 0.32f, 1f));
-            }
+            // The cursor: the orange point aimed at the entry, turning through its eight frames at 15 a second.
+            screen.Quad($"menu_arrow_{_frame / 4 % 8}", 318, top + 2, 16, 16, white);
         }
 
         // The play time and the purse, in violet bands lightest at the top.

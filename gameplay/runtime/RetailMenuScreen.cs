@@ -24,6 +24,8 @@ public sealed class RetailMenuScreen
     {
         foreach (string name in new[] { "result_fill_light", "result_fill_dark", "result_letters", "result_digits", "result_circle" }) yield return name;
         for (int face = 0; face < 6; face++) yield return $"result_face_{face}";
+        for (int frame = 0; frame < 8; frame++) yield return $"menu_arrow_{frame}";
+        yield return "menu_leader";
         yield return FontPicture;
     }
 

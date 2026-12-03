@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 45;
+    public const int Schema = 46;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -992,6 +992,10 @@ public sealed class RetailInstallation
         yield return ("result_digits", Cut(grey, 88, 211, 124, 45));
         yield return ("result_circle", Cut(light, 0, 208, 22, 24));
         for (int face = 0; face < 6; face++) yield return ($"result_face_{face}", Cut(faces, 512 + 64 * face, 0, 64, 93));
+        // The field menu's cursor, an orange point aimed right in eight frames 16 apart from 0, 192, and the mark beside
+        // the leading member's HP, 36 by 23 at 208, 231.
+        for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
+        yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
     }
 
     /// <summary>The battle overlay's status sheet.</summary>
