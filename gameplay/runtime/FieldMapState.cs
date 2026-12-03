@@ -278,6 +278,14 @@ public sealed class FieldMapState
     private static readonly Vector2 RetailScreen = new(640, 448);
     /// <summary>Where the retail puts a window its script gives no location.</summary>
     private static readonly Vector2 DefaultWindowLocation = new(36, 350);
+    /// <summary>Where that window ends across (the longplay's tutorial windows, 811 s: 37 to 617 of 640).</summary>
+    private const float DefaultWindowRight = 616f;
+    /// <summary>The field window's text: its place inside the window, its size and its lines' spacing, in the 320-by-224 layer.</summary>
+    private static readonly System.Numerics.Vector2 WindowTextPadding = new(8f, 2f);
+    private const int WindowFontSize = 10;
+    private const float WindowLineHeight = 12f;
+    private static readonly System.Numerics.Vector2 WindowMarkerOffset = new(6f, 5.6f), WindowMarkerSize = new(9f, 6f);
+    private static readonly Rgba32 WindowMarkerTint = new(215, 175, 130, 255);
 
     /// <summary>The channel the field's window speaks in, in the engine's own dialogue layer.</summary>
     private const string WindowChannel = "window";
@@ -1970,14 +1978,23 @@ public sealed class FieldMapState
             var location = window.X > 0 || window.Y > 0 ? new Vector2(window.X, window.Y) : DefaultWindowLocation;
             Vector2? pos = location / 2f;
             // A window with a size of its own (the battle's messages) keeps it.
+            // The retail's own window ends at 616 across, not as far in from the right as it starts from the left.
             Vector2? size = window.Width > 0 && window.Height > 0 ? new Vector2(window.Width, window.Height) / 2f : new Vector2(
-                MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
+                location == DefaultWindowLocation ? (DefaultWindowRight - location.X) / 2f : MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
                 MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 40f));
             var markerSize = size.Value;
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
-            string text = window.Text.Trim('\r', '\n');
+            // A blank first line is the retail's own (place 210's "Virtual Tutorial" stands on the second line); only the end is trimmed.
+            string text = window.Text.TrimEnd('\r', '\n');
             string body = window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text;
-            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines));
+            // The field's own windows set their lines as the retail does: three to a window 82 high, 26 of the frame's 480
+            // lines apart, the first a little under the window's top (the longplay's tutorial windows, 811 and 814 s).
+            // Its wait marker is a gold arrow just after the last word (811 s: 6 after "Virtual Tutorial", 9 by 6).
+            bool fieldWindow = !(window.Width > 0 && window.Height > 0);
+            if (fieldWindow && window.Waiting) marker = WindowMarkerOffset;
+            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines,
+                TextPadding: fieldWindow ? WindowTextPadding : null, FontSize: fieldWindow ? WindowFontSize : 0, LineHeight: fieldWindow ? WindowLineHeight : 0f,
+                MarkerAfterText: fieldWindow, MarkerTint: fieldWindow ? WindowMarkerTint : null, MarkerSize: fieldWindow ? WindowMarkerSize : null));
             _windowOpen = true;
         }
         else if (_windowOpen)

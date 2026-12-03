@@ -107,8 +107,11 @@ public sealed class FieldWindow
     {
         foreach (string line in lines)
         {
-            foreach (Part part in Parts(line)) _queue.Enqueue(part);
-            _queue.Enqueue(new Part("eol", "", 0));
+            // A string's own line end is the line's end, not one more: place 210's "\n" is a single blank line, and
+            // its "Virtual Tutorial\n" stands on the second (the longplay, 811 s).
+            bool ended = line.EndsWith('\n');
+            foreach (Part part in Parts(ended ? line[..^1] : line)) _queue.Enqueue(part);
+            _queue.Enqueue(new Part(ended ? "newline" : "eol", "", 0));
         }
         if (_ended) _ended = false;
         Take();
@@ -173,6 +176,10 @@ public sealed class FieldWindow
                 case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; break;
                 case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _queue.Clear(); return;
                 case "eol": _lineOpen = false; break;
+                case "newline":
+                    if (!_lineOpen) _buffer.Add("");
+                    _lineOpen = false;
+                    break;
                 case "":
                     if (part.Text.Length == 0) break;
                     if (_lineOpen && _buffer.Count > 0) _buffer[^1] += part.Text;
