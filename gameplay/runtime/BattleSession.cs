@@ -836,7 +836,7 @@ public sealed class BattleSession
         // The result screen's circle turns its page (○ Next) and closes it from the last (○ End), once it has faded in.
         if (_resultPage > 0)
         {
-            if (_resultFrames < ResultShown) return true;
+            if (_resultFrames < ResultShown + ResultSettled) return true;
             _resultPage = _resultPage == 1 ? 2 : 0;
             return true;
         }
@@ -1974,11 +1974,33 @@ public sealed class BattleSession
     }
 
     /// <summary>
-    /// The frames the battle's scene takes to go to black, the frames it stays black and the frames the result screen
-    /// then takes to come up out of it, as the longplay's do (971.85 to 972.9 s, to 973.75 s, to 974.1 s).
+    /// The frames the battle's scene takes to go to black and the frames it stays black before the result screen comes
+    /// up, as the longplay's do (971.85 to 972.9 s, to 973.73 s).
     /// </summary>
-    private const int ResultFadeOut = 63, ResultBlack = 51, ResultFadeIn = 21;
-    private const int ResultShown = ResultFadeOut + ResultBlack + ResultFadeIn;
+    private const int ResultFadeOut = 63, ResultBlack = 51;
+    private const int ResultShown = ResultFadeOut + ResultBlack;
+
+    /// <summary>
+    /// The result screen's timing from its first frame: its windows slide in from where they start (tskSeisanStatus:
+    /// the members' from 672 to the right, the party's from 64 above), the scene behind comes up 16 frames in, and the
+    /// figures count from 50 frames in, as the longplay's (973.73 s; the background 974.0 s, the count 974.575 s).
+    /// </summary>
+    private const int ResultSlideFrom = 672, ResultPartyFrom = -64, ResultBackdrop = 16, ResultCount = 50, ResultSettled = 26;
+
+    /// <summary>
+    /// Where a sliding window stands after <paramref name="steps"/> of the screen's 30 Hz steps (MoveSlide with 3): each
+    /// step takes a third of the way left, and a step and a half more, rounded toward the window's place.
+    /// </summary>
+    private static int Slid(int from, int steps)
+    {
+        int at = from;
+        for (int step = 0; step < steps && at != 0; step++)
+        {
+            int move = (int)(at / 3.0 + (at > 0 ? 1.5 : -1.5));
+            at = at > 0 ? Math.Max(0, at - move) : Math.Min(0, at - move);
+        }
+        return at;
+    }
 
     /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>
     private static readonly (int X, int Width)[] Capitals =
@@ -2004,10 +2026,11 @@ public sealed class BattleSession
     {
         const float Across = 320f / 512f, Down = 224f / 448f;
         var white = System.Numerics.Vector4.One;
+        float slideX = 0f, slideY = 0f;
         void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null) =>
-            _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
+            _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2((x + slideX) * Across, (y + slideY) * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint));
         // The battle's scene first goes to black (SeisanFadeMain), then the screen comes up out of it.
-        if (_resultFrames < ResultFadeOut + ResultBlack)
+        if (_resultFrames < ResultShown)
         {
             Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, Math.Min(1f, _resultFrames / (float)ResultFadeOut)));
             return;
@@ -2085,7 +2108,9 @@ public sealed class BattleSession
 
         // SeisanInit copies the battle's last frame (endPrintDirectFrameCopy) and draws it darkened behind the windows
         // (endBackTexDraw): the scene still standing behind the screen, darkened, takes its place.
-        Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0.05f, 0.05f, 0.06f, 0.96f));
+        int shown = _resultFrames - ResultShown;
+        Quad("", 0, 0, 512, 448, shown < ResultBackdrop ? new System.Numerics.Vector4(0f, 0f, 0f, 1f) : new System.Numerics.Vector4(0.05f, 0.05f, 0.06f, 0.96f));
+        slideY = Slid(ResultPartyFrom, shown / 2);
         var title = new System.Numerics.Vector4(0.02f, 0.16f, 0.24f, 1f);
         // The party's window: the clear time and the purse.
         Quad("", 64, 16, 432, 17, title);
@@ -2096,17 +2121,20 @@ public sealed class BattleSession
         int seconds = _clearFrames / 60;
         at = Figures($"{Pad(seconds / 3600, 2)}:{Pad(seconds / 60 % 60, 2)}:{Pad(seconds % 60, 2)}", at, 41, spacing: 1) + 6;
         at = Letters("Money", at, 39) + 6;
-        float count = Math.Clamp((_resultFrames - ResultShown - 15) / 30f, 0f, 1f);
+        // SeisanCountMain steps each figure toward its total once a 30 Hz frame: experience by 2, the rest by 1.
+        int counted = shown < ResultCount ? 0 : (shown - ResultCount) / 2 + 1;
         int purse = _state?.Gold ?? 0;
         at = Figures(Pad(purse, 9), at, 41, spacing: 1) + 4;
         Figures($"(+{Pad(RewardMoney, 9)})", at, 41, spacing: 1);
+        slideY = 0f;
         if (_resultPage == 1)
         {
+            slideX = Slid(ResultSlideFrom, shown / 2);
             for (int index = 0; index < _resultRows.Count && index < 3; index++)
             {
                 var row = _resultRows[index];
                 float y = 88 + 116 * index;
-                int Shown(int total) => (int)MathF.Round(total * count);
+                int Shown(int total, int by = 1) => Math.Min(total, counted * by);
                 Quad("", 64, y - 16, 432, 16, title);
                 Letters("Combatant", 24, y - 15);
                 Fill(false, 16, y, 480, 99);
@@ -2128,11 +2156,12 @@ public sealed class BattleSession
                 Figures($"{Pad(row.Ep, 2)}/{Pad(row.MaxEp, 2)}", 157, y + 47);
                 Figures("(---)", 237, y + 47);
                 Letters("Nextlv", 103, y + 62);
-                Figures(Pad(row.Next + row.Gain.Experience - Shown(row.Gain.Experience), 6), 162, y + 64);
-                Figures($"(-{Pad(Shown(row.Gain.Experience), 5)})", 237, y + 64);
+                int gained = Shown(row.Gain.Experience, 2);
+                Figures(Pad(row.Next + row.Gain.Experience - gained, 6), 162, y + 64);
+                Figures($"({(gained > 0 ? '-' : '+')}{Pad(gained, 5)})", 237, y + 64);
                 Letters("Exp", 128, y + 77);
-                at = Figures(Pad(row.Experience - row.Gain.Experience + Shown(row.Gain.Experience), 7), 162, y + 79);
-                Figures($"(+{Pad(Shown(row.Gain.Experience), 5)})", at, y + 79);
+                Figures(Pad(row.Experience - row.Gain.Experience + gained, 7), 162, y + 79);
+                Figures($"(+{Pad(gained, 5)})", 237, y + 79);
                 foreach (var (label, total, gain, line) in new[] { ("T.Pts", row.Tech, row.Gain.Tech, 0), ("E.Pts", row.Ether, row.Gain.Ether, 1), ("S.Pts", row.Skill, row.Gain.Skill, 2) })
                 {
                     Letters(label, 322, y + 28 + 17 * line);
@@ -2148,9 +2177,9 @@ public sealed class BattleSession
             Edge(112, 128, 288, 28);
             Name("No items.", 228, 131);
         }
+        slideX = 0f;
         Quad("result_circle", 386, 422, 16, 17, white);
         Name(_resultPage == 1 ? ": Next" : ": End", 406, 420);
-        if (_resultFrames < ResultShown) Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, (ResultShown - _resultFrames) / (float)ResultFadeIn));
     }
 
     /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>
