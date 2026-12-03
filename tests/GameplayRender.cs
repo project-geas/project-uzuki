@@ -124,9 +124,9 @@ public partial class GameplayRender : Node
             // The encounter swirl twists the field's last picture while the battle loads; the battle begins as it unwinds.
             for (int wait = 0; wait < 240 && !title.Session.Battle.Active; wait++) await Frames(1);
             if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9001 did not start BattleEncounter.");
-            // The tutorial's opening: the camera's move (140 frames) and the heading (60 frames) play out, and the player
-            // goes on past the second message to the third, as the longplay's frame at 900 s shows it.
-            await Frames(240);
+            // The tutorial's opening: the units enter (286 frames), the heading (60 frames) plays out, and the player goes
+            // on past the second message to the third, as the longplay's frame at 900 s shows it.
+            await Frames(286 + 240);
             if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's second message should wait for the button.");
             await Frames(30);
             if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's third message should wait for the button.");

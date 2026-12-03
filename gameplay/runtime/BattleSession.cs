@@ -367,7 +367,24 @@ public sealed class BattleSession
     private const int MapOpen = 64, MapFolded = 20;
 
     /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
-    public bool Busy => _showFrames > 0 || _shows.Count > 0 || _resultPending || _resultPage > 0;
+    public bool Busy => _entryFrames > 0 || _showFrames > 0 || _shows.Count > 0 || _resultPending || _resultPage > 0;
+
+    /// <summary>
+    /// The frames the units take to enter (entryPhase25 to entryPhase45: each is loaded and plays its entry), during
+    /// which only the camera's program runs and the status panels, map and slot drum show. The longplay's battle
+    /// opens at 878.0 s and its set program first speaks at 882.77 s.
+    /// </summary>
+    private int _entryFrames;
+
+    /// <summary>The set program's handler for the battle's set, started when the units have entered.</summary>
+    private string _setHandler = "";
+    private const int EntryFrames = 286;
+
+    /// <summary>
+    /// The frames from the set program's start to the first turn's camera (camEventTurnStartSet, from battleCtrl):
+    /// the longplay cuts to it at 883.17 s.
+    /// </summary>
+    private const int FirstTurnFrames = 24;
 
     /// <summary>
     /// Shows <paramref name="actor"/> using <paramref name="technique"/> on <paramref name="target"/>: the technique's
@@ -471,8 +488,21 @@ public sealed class BattleSession
             _showFrames = show.Frames;
         }
         _camera?.Script.Advance();
-        _setProgram?.Script.Advance();
-        foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
+        // The units enter before the battle's programs start; the first turn then opens with its camera.
+        if (_entryFrames > 0 && --_entryFrames == 0)
+        {
+            _setProgram?.Script.InvokeHandler(_setHandler, null);
+            if (_stockAt < _stock.Count && _party.Contains(_stock[_stockAt]))
+            {
+                _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
+                _shows.Enqueue((6, _stock[_stockAt], 0, CurrentTarget(), 0, null));
+            }
+        }
+        if (_entryFrames == 0)
+        {
+            _setProgram?.Script.Advance();
+            foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
+        }
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
         if (Message != null) _messageTyped++;
         if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
@@ -640,7 +670,8 @@ public sealed class BattleSession
             ThinkContext? context = null;
             context = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => context!), this);
             _setProgram = context;
-            context.Script.InvokeHandler($"set{set}", null);
+            // The set's own code starts once the units have entered (thinkInitExec, entryPhase40).
+            _setHandler = $"set{set}";
             // Each enemy thinks with its own registers from its member's code (thinkUnitPtrGetReg names the unit).
             foreach (var enemy in _enemies)
             {
@@ -714,7 +745,9 @@ public sealed class BattleSession
             if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
             window.Print(lines);
             Message = window;
-            _messageTyped = 0;
+            // eBattleWinOpen4 types its text (window flags 0x22); eBattleWinOpen2's flags (0x20) leave the typing bit
+            // clear, so a window that closes by itself shows its text whole.
+            _messageTyped = frames == 0 ? 0 : 1 << 20;
             _messageFrames = frames;
         },
         ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
@@ -804,6 +837,7 @@ public sealed class BattleSession
         // with camera event 4, which ends behind the enemies looking back at the party.
         LoadPrograms(state.Location, encounter.Group);
         CameraEvent(4);
+        _entryFrames = EntryFrames;
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
         _stock.Clear();
         _stockAt = 0;
@@ -817,6 +851,7 @@ public sealed class BattleSession
     public void Cancel()
     {
         _active = false;
+        _entryFrames = 0;
         _shows.Clear();
         _showFrames = 0;
         _resultPending = false;
@@ -1308,7 +1343,9 @@ public sealed class BattleSession
         // once it runs and through the enemies' turns (menuMapHSet 1); menuATBObj moves it 8 a frame. The commands, the
         // target's name and line and the units on the map show only while a command is being chosen.
         bool choosing = !Busy && _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]);
-        _mapHeight = Math.Clamp(_mapHeight + Math.Sign((choosing ? MapOpen : MapFolded) - _mapHeight) * 8, MapFolded, MapOpen);
+        // While the units enter, the map stands open with their places, but nothing is being chosen.
+        bool entering = _entryFrames > 0;
+        _mapHeight = Math.Clamp(_mapHeight + Math.Sign((choosing || entering ? MapOpen : MapFolded) - _mapHeight) * 8, MapFolded, MapOpen);
         bool mapOpen = _mapHeight == MapOpen;
         // The drum turns one way, 0.1396 a frame, toward the slot's quarter turn (menuTimeSet: slot × π/2, wrapped).
         float drumTo = ((_eventSlot * MathF.PI / 2) % (2 * MathF.PI) + 2 * MathF.PI) % (2 * MathF.PI);
@@ -1395,7 +1432,7 @@ public sealed class BattleSession
         // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
         // 64 frames); the target's face stands 4 higher.
         int slot = 0;
-        foreach (var fighter in UpcomingTurns().Take(4))
+        foreach (var fighter in UpcomingTurns().Take(entering ? 0 : 4))
         {
             int faceX = 376 + 16 + 25 * slot, faceY = 300 + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
             string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
@@ -1412,7 +1449,7 @@ public sealed class BattleSession
         // The line to the target (menuTgtLineDisp, menuSelLine): from 128 across and 4 above the map's top, 58 to the left,
         // then down to the middle of the target's triangle, a pixel wide, in green while the target can be reached.
         // Over the map from 72 across and 18 above it stand the target's HP in the small digits and its kind's sign.
-        if (targetDot is { } dot && target != null && mapOpen)
+        if (targetDot is { } dot && target != null && mapOpen && !entering)
         {
             var line = new System.Numerics.Vector4(0f, 1f, 0.5f, 1f);
             void Pixel(float x, float y, float width, float height) =>
@@ -1428,7 +1465,7 @@ public sealed class BattleSession
         }
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
-        if (target != null && mapOpen)
+        if (target != null && mapOpen && !entering)
         {
             Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
@@ -1439,7 +1476,7 @@ public sealed class BattleSession
                 letter += 10;
             }
         }
-        if (active != null && mapOpen) Commands(active, 0, Put);
+        if (active != null && mapOpen && !entering) Commands(active, 0, Put);
         else if (_comboMember is { Alive: true } combo) Commands(combo, _comboStep, Put);
         if (_bannerX is { } bannerX)
         {
