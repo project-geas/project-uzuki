@@ -739,7 +739,6 @@ public sealed class FieldMapState
                 tri.Max.Y < rayMin.Y || tri.Min.Y > rayMax.Y ||
                 tri.Max.Z < rayMin.Z || tri.Min.Z > rayMax.Z)
                 continue;
-            if (Vector3.Dot(tri.Normal, dir) >= 0f) continue;
             var e1 = tri.B - tri.A;
             var e2 = tri.C - tri.A;
             var h = Vector3.Cross(dir, e2);
