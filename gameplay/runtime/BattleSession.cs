@@ -169,7 +169,12 @@ public sealed class BattleSession
     private ThinkContext? _camera;
     /// <summary>Which point CAM_SET_POS sets: 1 the target, 0 the eye, −2 the target's destination, −1 the eye's.</summary>
     private int _cameraMode;
-    private Vector3 _target, _eye, _targetFrom, _eyeFrom, _targetTo, _eyeTo;
+    private Vector3 _target, _eye, _targetFrom, _eyeFrom;
+    /// <summary>
+    /// Where each camera point stands and where it is moving to, as the program placed them: worked out afresh every
+    /// frame (MCamExec_SetParams_Base), so a point placed on a unit follows it as its motion carries it.
+    /// </summary>
+    private CameraPoint _targetPoint, _eyePoint, _targetTo, _eyeTo;
     private int _targetFrames, _targetElapsed, _eyeFrames, _eyeElapsed;
     /// <summary>
     /// How each point's move goes (CAM_MOVE's first two operands, MCamMove_Coord's path and curve): the point the move
@@ -296,8 +301,36 @@ public sealed class BattleSession
     private static Vector3 Turned(Vector3 offset, float angle) =>
         new(offset.X * MathF.Cos(angle) + offset.Z * MathF.Sin(angle), offset.Y, -offset.X * MathF.Sin(angle) + offset.Z * MathF.Cos(angle));
 
-    /// <summary>The points the camera's eye and target are measured from, with the angle their offsets turn by.</summary>
-    private (Vector3 At, float Angle) _eyeBase, _targetBase;
+    /// <summary>
+    /// A camera point as the program places it (MCamCalcCoord): its base, a fixed point or a unit (a joint of it) or the
+    /// way between two units, and then either an offset turned with the base or a length from the base, raised by one
+    /// angle and turned by the other (radians, back from the base's own angle).
+    /// </summary>
+    private readonly record struct CameraPoint(Vector3 Fixed, int First, int FirstJoint, int Second, int SecondJoint, float Share,
+        Vector3 Offset, float Length, float Rise, float Turn, bool Angled)
+    {
+        public static CameraPoint At(Vector3 point) => new(point, -1, 0, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false);
+    }
+
+    /// <summary>Where a camera point's base stands now, with the angle its offsets turn by.</summary>
+    private (Vector3 At, float Angle) Base(in CameraPoint point)
+    {
+        if (point.First < 0) return (point.Fixed, 0f);
+        var first = UnitBase(point.First, point.FirstJoint);
+        if (point.Second < 0) return first;
+        var second = UnitBase(point.Second, point.SecondJoint);
+        var along = second.At - first.At;
+        return (Vector3.Lerp(first.At, second.At, point.Share), MathF.Atan2(along.X, along.Z));
+    }
+
+    /// <summary>Where a camera point stands now.</summary>
+    private Vector3 Place(in CameraPoint point)
+    {
+        var (at, angle) = Base(point);
+        if (!point.Angled) return at + Turned(point.Offset, angle);
+        float turn = angle - point.Turn;
+        return at + point.Length * new Vector3(MathF.Sin(turn) * MathF.Cos(point.Rise), MathF.Sin(point.Rise), MathF.Cos(turn) * MathF.Cos(point.Rise));
+    }
 
     /// <summary>
     /// The camera events an action plays, one after another over the frames (scenarioCam, camEventTurnStartSet): the
@@ -597,8 +630,21 @@ public sealed class BattleSession
         }
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
         if (Message != null) _messageTyped++;
-        if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Moved(_targetFrom, _targetTo, _targetAround, _targetCurve, ++_targetElapsed, _targetFrames);
-        if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Moved(_eyeFrom, _eyeTo, _eyeAround, _eyeCurve, ++_eyeElapsed, _eyeFrames);
+        if (_camera != null)
+        {
+            if (_targetFrames > 0 && _targetElapsed < _targetFrames)
+            {
+                _target = Moved(_targetFrom, Place(_targetTo), _targetAround, _targetCurve, ++_targetElapsed, _targetFrames);
+                if (_targetElapsed == _targetFrames) _targetPoint = _targetTo;
+            }
+            else _target = Place(_targetPoint);
+            if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames)
+            {
+                _eye = Moved(_eyeFrom, Place(_eyeTo), _eyeAround, _eyeCurve, ++_eyeElapsed, _eyeFrames);
+                if (_eyeElapsed == _eyeFrames) _eyePoint = _eyeTo;
+            }
+            else _eye = Place(_eyePoint);
+        }
         if (_camera != null) View = (_eye, _target, VerticalField);
         if (!_active && !Busy) Withdraw();
     }
@@ -690,6 +736,7 @@ public sealed class BattleSession
         Message = null;
         _cameraMode = 0;
         _targetFrames = _eyeFrames = 0;
+        _targetPoint = _eyePoint = _targetTo = _eyeTo = CameraPoint.At(Vector3.Zero);
         _shows.Clear();
         _showFrames = 0;
         _motions.Clear();
@@ -722,16 +769,14 @@ public sealed class BattleSession
             // mirrored across its z axis. Map 1's opening (event 4, its last branch) then swings toward Shion near and
             // KOS-MOS behind her with the enemies out of sight, the longplay's close shot (880 s).
             Vector3 Point(NativeCall call) => new Vector3(-context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2])) * Unit;
-            void SetBase((Vector3 At, float Angle) b)
-            {
-                if (_cameraMode is 1 or -2) _targetBase = b; else _eyeBase = b;
-            }
-            void Put(Vector3 point)
+            // The point the mode names: the target or the eye (setting it stops its move), or where either is to move.
+            CameraPoint Named() => _cameraMode switch { 1 => _targetPoint, 0 => _eyePoint, -2 => _targetTo, _ => _eyeTo };
+            void Put(CameraPoint point)
             {
                 switch (_cameraMode)
                 {
-                    case 1: _target = point; _targetFrames = 0; break;
-                    case 0: _eye = point; _eyeFrames = 0; break;
+                    case 1: _targetPoint = point; _target = Place(point); _targetFrames = 0; break;
+                    case 0: _eyePoint = point; _eye = Place(point); _eyeFrames = 0; break;
                     case -2: _targetTo = point; break;
                     case -1: _eyeTo = point; break;
                 }
@@ -742,7 +787,7 @@ public sealed class BattleSession
                 ["think/CAM_CAM_MODE()V"] = (_, _) => _cameraMode = 0,
                 ["think/CAM_REF_MOVE_MODE()V"] = (_, _) => _cameraMode = -2,
                 ["think/CAM_CAM_MOVE_MODE()V"] = (_, _) => _cameraMode = -1,
-                ["think/CAM_SET_POS(III)V"] = (_, call) => { var at = Point(call); SetBase((at, 0f)); Put(at); },
+                ["think/CAM_SET_POS(III)V"] = (_, call) => Put(CameraPoint.At(Point(call))),
                 // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
                 // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
                 // from the first, turned along the line from the first to the second (the longplay's Needle, 928.5 s,
@@ -750,32 +795,25 @@ public sealed class BattleSession
                 // then puts it a length (hundredths) from that base, raised by one angle and turned by the other
                 // (degrees) back from the base's own, against the way a unit's angle runs: map 1's command view (event 6,
                 // turned 312 from a fixed point) then looks at the party from the enemies' side, as the longplay's does.
-                ["think/CAM_SET_ACT(IIIII)V"] = (_, call) =>
+                ["think/CAM_SET_ACT(IIIII)V"] = (_, call) => Put(new CameraPoint(Vector3.Zero, context!.Value(call.Ints[0]), context.Value(call.Ints[1]), -1, 0, 0f,
+                    new Vector3(context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[4])) * Unit, 0f, 0f, 0f, false)),
+                ["think/CAM_SET_ACT2(IIIIIIII)V"] = (_, call) => Put(new CameraPoint(Vector3.Zero, context!.Value(call.Ints[0]), context.Value(call.Ints[1]),
+                    context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[7]) * Unit,
+                    new Vector3(context.Value(call.Ints[4]), context.Value(call.Ints[5]), context.Value(call.Ints[6])) * Unit, 0f, 0f, 0f, false)),
+                ["think/CAM_OFFS_ANG(III)V"] = (_, call) => Put(Named() with
                 {
-                    var b = UnitBase(context!.Value(call.Ints[0]), context.Value(call.Ints[1]));
-                    SetBase(b);
-                    Put(b.At + Turned(new Vector3(context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[4])) * Unit, b.Angle));
-                },
-                ["think/CAM_SET_ACT2(IIIIIIII)V"] = (_, call) =>
-                {
-                    var first = UnitBase(context!.Value(call.Ints[0]), context.Value(call.Ints[1]));
-                    var second = UnitBase(context.Value(call.Ints[2]), context.Value(call.Ints[3]));
-                    var along = second.At - first.At;
-                    var b = (Vector3.Lerp(first.At, second.At, context.Value(call.Ints[7]) * Unit), MathF.Atan2(along.X, along.Z));
-                    SetBase(b);
-                    Put(b.Item1 + Turned(new Vector3(context.Value(call.Ints[4]), context.Value(call.Ints[5]), context.Value(call.Ints[6])) * Unit, b.Item2));
-                },
-                ["think/CAM_OFFS_ANG(III)V"] = (_, call) =>
-                {
-                    var b = _cameraMode is 1 or -2 ? _targetBase : _eyeBase;
-                    float length = context!.Value(call.Ints[0]) * Unit, rise = context.Value(call.Ints[1]) * MathF.PI / 180f;
-                    float turn = b.Angle - context.Value(call.Ints[2]) * MathF.PI / 180f;
-                    Put(b.At + length * new Vector3(MathF.Sin(turn) * MathF.Cos(rise), MathF.Sin(rise), MathF.Cos(turn) * MathF.Cos(rise)));
-                },
+                    Length = context!.Value(call.Ints[0]) * Unit, Rise = context.Value(call.Ints[1]) * MathF.PI / 180f,
+                    Turn = context.Value(call.Ints[2]) * MathF.PI / 180f, Angled = true,
+                }),
                 ["think/CAM_PERS(I)V"] = (_, call) => _perspective = context!.Value(call.Ints[0]) * 0.1f,
                 // CAM_LOCK holds the camera where it is now, in the point the mode names.
-                ["think/CAM_LOCK()V"] = (_, _) => Put(_cameraMode is 1 or -2 ? _target : _eye),
-                ["think/CAM_MOVE_STOP()V"] = (_, _) => { _targetFrames = 0; _eyeFrames = 0; },
+                ["think/CAM_LOCK()V"] = (_, _) => Put(CameraPoint.At(_cameraMode is 1 or -2 ? _target : _eye)),
+                ["think/CAM_MOVE_STOP()V"] = (_, _) =>
+                {
+                    if (_targetFrames > 0 && _targetElapsed < _targetFrames) _targetPoint = CameraPoint.At(_target);
+                    if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eyePoint = CameraPoint.At(_eye);
+                    _targetFrames = 0; _eyeFrames = 0;
+                },
                 // CAM_MOVE (cmdCamMove, MCamMove_Coord): its first operand the path (1 swings the point round the other
                 // point as it stands when the move begins, 0 goes straight), its second the curve, its third how many
                 // of the camera's steps, its last what moves (0: the point the move mode names).
