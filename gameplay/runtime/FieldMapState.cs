@@ -1649,6 +1649,9 @@ public sealed class FieldMapState
     private static readonly Vector2 RadarDots = new(425.5f, 360f);
     private int _radarPulse;
 
+    /// <summary>The radar's level (0 to 0x80), which GameRadarInit sets to 0 as a place begins.</summary>
+    private int _radarLevel;
+
     private static System.Numerics.Vector2 RadarPoint(float x, float y) => new(x * RadarLayer.X / RadarFrame.X, y * RadarLayer.Y / RadarFrame.Y);
 
     private void UpdateRadar()
@@ -1670,7 +1673,18 @@ public sealed class FieldMapState
             _radarMarksGiven.Clear();
             _radarPictures = true;
         }
-        var tint = new System.Numerics.Vector4(1f, 1f, 1f, RadarAlpha);
+        // GameRadarDraw's level: it halves each frame while a window is open (the place 210 intro's), and otherwise closes
+        // half its way to 0x80 (the whole way once within 8); at 0 the radar is not drawn. The panel's alpha and the
+        // marks scale with it.
+        if (Window is { Open: true }) _radarLevel >>= 1;
+        else _radarLevel += 0x80 - _radarLevel < 8 ? 0x80 - _radarLevel : (0x80 - _radarLevel) >> 1;
+        if (_radarLevel == 0)
+        {
+            _portableField.HideScreenQuads("radar");
+            return;
+        }
+        float level = _radarLevel / 128f;
+        var tint = new System.Numerics.Vector4(1f, 1f, 1f, RadarAlpha * level);
         _radarQuads.Clear();
         _radarQuads.Add(new PortableScreenQuad("radar_panel", RadarPoint(RadarPanel.X, RadarPanel.Y), RadarPoint(RadarSide, RadarSide), Tint: tint));
         _radarQuads.Add(new PortableScreenQuad("radar_bar_left", RadarPoint(RadarPanel.X - RadarBarWidth, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
@@ -1689,7 +1703,7 @@ public sealed class FieldMapState
             if (_radarMarksGiven.Add(turn))
                 (pictures ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[$"radar_mark_{turn}"] = RadarMark(turn);
             _radarQuads.Add(new PortableScreenQuad($"radar_mark_{turn}", RadarPoint(RadarDots.X + dx - RadarMarkSize / 2f, RadarDots.Y + dz - RadarMarkSize / 2f),
-                RadarPoint(RadarMarkSize, RadarMarkSize), Tint: colour));
+                RadarPoint(RadarMarkSize, RadarMarkSize), Tint: colour with { W = colour.W * level }));
         }
         foreach (var (_, actor) in _loaded)
         {
@@ -2573,6 +2587,7 @@ public sealed class FieldMapState
         PlayerPosition = null;
         // A place opens with no window and no menu: the script makes them when it has something to say.
         Window = null;
+        _radarLevel = 0;
         Menu = null;
         // The effects of the last place are the last place's: their particles go with them.
         if (_portableField != null) foreach (Effect effect in _effects.Values) _portableField.ClearEffectBillboards(effect.GroupId);
