@@ -88,6 +88,9 @@ public sealed class FieldActor
     /// <summary>The motion the actor is playing, and whether it loops.</summary>
     public int Motion { get; set; } = -1;
 
+    /// <summary>The motion pack the actor's script loaded for it (the place's <c>loadmot</c> buffer it names); empty when none.</summary>
+    public string MotionPack { get; set; } = "";
+
     /// <summary>Whether the motion loops.</summary>
     public bool Loops { get; set; }
 

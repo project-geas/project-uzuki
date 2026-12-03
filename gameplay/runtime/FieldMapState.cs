@@ -2378,6 +2378,7 @@ public sealed class FieldMapState
         foreach (var (actor, _) in _actorNodes)
         {
             if (actor.Motion >= 0) PlayActorMotion(actor);
+            else PlayStanding(actor);
             ApplyActorGroups(actor);
         }
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
@@ -2442,6 +2443,24 @@ public sealed class FieldMapState
         // script, which places its actors, waits.
         FollowFaces();
         FollowWeapons();
+    }
+
+    /// <summary>The motion packs the place's actors play, by name.</summary>
+    private readonly Dictionary<string, RetailMotion.Pack?> _actorPacks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Stands an actor in the first motion of its own pack, looping, as ACT_loadMotion starts every character
+    /// (ACT_setMotion 0x8000) once its motions are loaded: place 210's soldier holds his rifle across his hips.
+    /// </summary>
+    private void PlayStanding(FieldActor actor)
+    {
+        if (actor.MotionPack.Length == 0 || _catalog == null) return;
+        if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_rigs.TryGetValue(nodeId, out var rig)) return;
+        if (!_actorPacks.TryGetValue(actor.MotionPack, out var pack))
+            _actorPacks[actor.MotionPack] = pack = _catalog.MotionPack(actor.MotionPack) is { } bytes ? new RetailMotion.Pack(bytes) : null;
+        if (pack is not { Count: > 0 } || pack.Motions[0] is not { } curve || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        rig.Play(curve, -1, -1, 1f, true);
+        SyncRig(nodeId, rig);
     }
 
     private void PlayActorMotion(FieldActor actor, int start = -1, int end = -1, float speed = 1f)
@@ -3177,6 +3196,8 @@ public sealed class FieldMapState
             Serial = _cast.Count + 1,
             Enemy = peer is ScriptObject scriptPeer && scriptPeer.Class.Is("xeno/Enepc"),
         };
+        // The second number names the buffer of the place's list that holds the actor's motions (ACT_loadMotion).
+        if (call.Ints.Length > 1 && Place?.Motions.TryGetValue(call.Ints[1], out var pack) == true) actor.MotionPack = pack;
         _cast[peer] = actor;
         _loaded.Add((peer, actor));
     }

@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 43;
+    public const int Schema = 44;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -314,6 +314,8 @@ public sealed class RetailInstallation
                 var maps = new SortedSet<string>(StringComparer.Ordinal);
                 // The stage scripts the places run.
                 var scripts = new SortedSet<string>(StringComparer.Ordinal);
+                // The motion packs the places load for their actors (loadmot), installed under their own names.
+                var placeMotions = new SortedSet<string>(StringComparer.Ordinal);
                 // The models of the disc, by the file they are in.
                 var models = new SortedSet<string>(StringComparer.Ordinal);
                 // The model the retail's table names by each id a script may name it by.
@@ -371,6 +373,14 @@ public sealed class RetailInstallation
                         ["actors"] = new JsonArray(held.Select(name => (JsonNode)name).ToArray()),
                         ["faces"] = faces,
                     };
+                    var motions = new JsonObject();
+                    foreach (var (buffer, pack) in place.Motions)
+                    {
+                        if (!data.Contains($"motion/{pack}.fpk")) continue;
+                        motions[buffer.ToString(System.Globalization.CultureInfo.InvariantCulture)] = pack;
+                        placeMotions.Add(pack);
+                    }
+                    if (motions.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["motions"] = motions;
                     if (place.Map.Length > 0) maps.Add(place.Map);
                 }
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
@@ -431,7 +441,7 @@ public sealed class RetailInstallation
                     if (archive.Contains(volume))
                         ExtractStageCameras(ArxArchive.Extract(archive.Read(volume)), script, stage, files);
                 }
-                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf" })
+                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf" }.Union(placeMotions))
                 {
                     string member = $"motion/{packName}.fpk";
                     if (!data.Contains(member)) continue;

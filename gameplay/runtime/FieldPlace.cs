@@ -27,8 +27,15 @@ public sealed class FieldPlace
     /// </summary>
     public IReadOnlyDictionary<string, string> Faces { get; }
 
-    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces)
+    /// <summary>
+    /// The motion packs the place loads, by the buffer its list fills: an actor plays the pack its script names by
+    /// buffer, and stands in the pack's first motion until it is given another.
+    /// </summary>
+    public IReadOnlyDictionary<int, string> Motions { get; }
+
+    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions)
     {
+        Motions = motions;
         Id = id;
         Map = map;
         Stage = stage;

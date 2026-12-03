@@ -44,6 +44,12 @@ public sealed class RetailScene
     /// <summary>The ids of the faces the place loads, the names its <c>loadface</c> commands give.</summary>
     public IReadOnlyList<string> Faces { get; }
 
+    /// <summary>
+    /// The motion packs the place loads, by the buffer its <c>loadmot</c> command fills: a script's
+    /// <c>Toolkit.loadResource</c> names an actor's motions by that buffer (ACT_loadMotion's id 0x03000000 and up).
+    /// </summary>
+    public IReadOnlyDictionary<int, string> Motions { get; }
+
     private RetailScene(int id, List<Command> commands)
     {
         Id = id;
@@ -67,6 +73,11 @@ public sealed class RetailScene
                 }
         Actors = actors;
         Faces = faces;
+        var motions = new Dictionary<int, string>();
+        foreach (var command in commands)
+            if (command.Name == "loadmot" && command.Buffer >= 0 && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } pack)
+                motions[command.Buffer] = pack;
+        Motions = motions;
     }
 
     /// <summary>
