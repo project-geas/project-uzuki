@@ -363,6 +363,17 @@ public sealed class BattleSession
     private int _mapHeight = MapOpen;
     private const int MapOpen = 64, MapFolded = 20;
 
+    /// <summary>
+    /// Where the party's status panels and the battle map stand down the screen. menuStatDispCreate places the panels
+    /// at -88 (0xa46774) and the map at 608, below the screen; after a wait each moves an eighth of the way to its
+    /// place (16 and 300) a frame (objHatoVec 8) and stops within half a pixel. The longplay's panels begin to come
+    /// down 66 frames after the battle first shows (879.15 s).
+    /// </summary>
+    private float _panelTop = PanelFrom, _mapTop = MapFrom;
+    private int _panelWait;
+    private const float PanelFrom = -88f, PanelTo = 16f, MapFrom = 608f, MapTo = 300f;
+    private const int PanelWaitFrames = 66;
+
     /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
     public bool Busy => _entryFrames > 0 || _showFrames > 0 || _shows.Count > 0 || _resultPending || _resultPage > 0;
 
@@ -615,6 +626,9 @@ public sealed class BattleSession
         _shown.Clear();
         _bannerX = null;
         _mapHeight = MapOpen;
+        _panelTop = PanelFrom;
+        _mapTop = MapFrom;
+        _panelWait = PanelWaitFrames;
         _figures.Clear();
         _eventSlot = -1;
         _gained = default;
@@ -1377,6 +1391,12 @@ public sealed class BattleSession
             _overlay?.Hide();
         }
         _statusFrame++;
+        if (_panelWait > 0) _panelWait--;
+        else
+        {
+            _panelTop = MathF.Abs(PanelTo - _panelTop) < 0.5f ? PanelTo : _panelTop + (PanelTo - _panelTop) / 8f;
+            _mapTop = MathF.Abs(MapTo - _mapTop) < 0.5f ? MapTo : _mapTop + (MapTo - _mapTop) / 8f;
+        }
         const float Across = 320f / 512f, Down = 224f / 448f;
         void Put(string picture, float x, float y, float width, float height, System.Numerics.Vector4? tint = null, string blend = "mix")
             => _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: tint, Blend: blend));
@@ -1421,7 +1441,7 @@ public sealed class BattleSession
         for (int index = 0; index < _party.Count; index++)
         {
             var member = _party[index];
-            float x = 172 * index - 8, y = 16;
+            float x = 172 * index - 8, y = _panelTop;
             if (ReferenceEquals(member, active)) Put("battle_glow", x + 12, y - 12, 160, 88, new System.Numerics.Vector4(1f, 1f, 1f, glow), "add");
             if (member.CharacterId >= 1 && member.CharacterId <= 12) Put($"battle_face_{member.CharacterId - 1}", x + 16, y - 8, 40, 80);
             Put("battle_label_hp", x + 48, y, 18, 12);
@@ -1438,6 +1458,8 @@ public sealed class BattleSession
             Put("battle_boost", x + 68, y + 48, 60, 16);
             Number(member.BoostGauge, 1, true, x + 130, y + 48);
         }
+        // The map stands on whole pixels down the screen, where its markers and figures are placed.
+        int mapTop = (int)_mapTop;
         // The battle map (menuMapDisp), which menuStatDispCreate places at 376 across and brings up to 300; its markers
         // sit 52 across, over the map and 129 below its top, tinted from 0xa46890 (blue, pink) by the side chosen.
         // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44), about 0.63, on the PS2's encoded colours. The
@@ -1451,20 +1473,20 @@ public sealed class BattleSession
             float from = face * MathF.PI / 6 + _drumAngle - MathF.PI / 4, to = from + MathF.PI / 6;
             float top = 28f * MathF.Sin(from), bottom = 28f * MathF.Sin(to);
             if (bottom <= top || MathF.Cos((from + to) / 2) <= 0f) continue;
-            _statusQuads.Add(new PortableScreenQuad($"battle_slot_{face / 3}", new System.Numerics.Vector2((376 - 13 - 9) * Across, (300 + 101 + top) * Down),
+            _statusQuads.Add(new PortableScreenQuad($"battle_slot_{face / 3}", new System.Numerics.Vector2((376 - 13 - 9) * Across, (mapTop + 101 + top) * Down),
                 new System.Numerics.Vector2(18 * Across, (bottom - top) * Down), UvRect: new System.Numerics.Vector4(0f, face % 3 / 3f, 1f, 1f / 3f)));
         }
-        Put("battle_slot_frame", 376 - 24, 300 + 56, 24, 78);
+        Put("battle_slot_frame", 376 - 24, mapTop + 56, 24, 78);
         // Each half is its outer rows, as tall as the map's half-height, drawn against the middle: the upper ending 64 below
         // the map's top, the lower starting 76 below it (the quarters menuMapDisp mirrors from the same texels).
         var mapTint = new System.Numerics.Vector4(1f, 1f, 1f, 1.35f);
         float half = _mapHeight / 140f;
-        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (300 + 64 - _mapHeight) * Down),
+        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 64 - _mapHeight) * Down),
             new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 0f, 1f, half), Tint: mapTint));
-        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (300 + 76) * Down),
+        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 76) * Down),
             new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 1f - half, 1f, half), Tint: mapTint));
-        Put("battle_map_over", 376 + 52, 300 + 64 - _mapHeight, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
-        Put("battle_map_under", 376 + 52, 300 + 65 + _mapHeight, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
+        Put("battle_map_over", 376 + 52, mapTop + 64 - _mapHeight, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
+        Put("battle_map_under", 376 + 52, mapTop + 65 + _mapHeight, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
         // The units on the map (menuMapItemDisp): each side's living units as triangles at their battle places, the
         // place's depth across and its distance down. The party's (side 0) stand in the lower half, from 76 below the map's
         // top, 128/12 across and 8 down for each unit of the place; the enemies' (side 1) in the upper half, 128/14 across
@@ -1478,7 +1500,7 @@ public sealed class BattleSession
             {
                 if (!member.Alive || Math.Abs(member.Place) >= _places.Length) continue;
                 var (px, pz) = _places[Math.Abs(member.Place)];
-                Put("battle_map_unit", 376 + (int)(-pz * 128f / 12f + 64f - 8f), 300 + 76 + (int)(px * 64f * 0.125f - 8f), 16, 16, green);
+                Put("battle_map_unit", 376 + (int)(-pz * 128f / 12f + 64f - 8f), mapTop + 76 + (int)(px * 64f * 0.125f - 8f), 16, 16, green);
             }
             foreach (var enemy in _enemies)
             {
@@ -1487,7 +1509,7 @@ public sealed class BattleSession
                 place = place == 0x23 ? 0x1c : place is 0x20 or 0x22 ? 0x1e : place is 0x1f or 0x21 ? 0x1d : place;
                 if (!enemy.Alive || place >= _places.Length) continue;
                 var (px, pz) = _places[place];
-                int dotX = 376 + (int)(-pz * 128f / 14f + 64f - 8f), dotY = 300 + (int)(64f - px * 64f * 0.0625f - 8f);
+                int dotX = 376 + (int)(-pz * 128f / 14f + 64f - 8f), dotY = mapTop + (int)(64f - px * 64f * 0.0625f - 8f);
                 _statusQuads.Add(new PortableScreenQuad("battle_map_unit", new System.Numerics.Vector2(dotX * Across, dotY * Down),
                     new System.Numerics.Vector2(16 * Across, 16 * Down), Tint: green, FlipV: true));
                 if (ReferenceEquals(enemy, target)) targetDot = (dotX, dotY);
@@ -1499,7 +1521,7 @@ public sealed class BattleSession
         int slot = 0;
         foreach (var fighter in UpcomingTurns().Take(entering ? 0 : 4))
         {
-            int faceX = 376 + 16 + 25 * slot, faceY = 300 + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
+            int faceX = 376 + 16 + 25 * slot, faceY = mapTop + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
             string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
             Put(face, faceX, faceY, 20, 24);
             if (slot == 0)
@@ -1519,14 +1541,14 @@ public sealed class BattleSession
             var line = new System.Numerics.Vector4(0f, 1f, 0.5f, 1f);
             void Pixel(float x, float y, float width, float height) =>
                 _statusQuads.Add(new PortableScreenQuad("", new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: line));
-            int fromX = 376 + 0x80 - 0x3a, fromY = 300 - 4, toX = dot.X + 8, toY = dot.Y + 8;
+            int fromX = 376 + 0x80 - 0x3a, fromY = mapTop - 4, toX = dot.X + 8, toY = dot.Y + 8;
             Pixel(fromX, fromY, 0x3a, 1f / Down);
             int steps = Math.Max(Math.Abs(toX - fromX), Math.Abs(toY - fromY));
             for (int step = 0; step <= steps; step++)
                 // Each step is one pixel of the screen the HUD is drawn on, which is coarser than the PS2's.
                 Pixel(fromX + (toX - fromX) * step / (float)Math.Max(1, steps), fromY + (toY - fromY) * step / (float)Math.Max(1, steps), 1f / Across, 1f / Down);
-            Number(target.Hp, 4, true, 376 + 0x48, 300 - 0x12);
-            Put($"battle_map_kind_{target.Kind}", 376 + 0x70, 300 - 0x12, 16, 16);
+            Number(target.Hp, 4, true, 376 + 0x48, mapTop - 0x12);
+            Put($"battle_map_kind_{target.Kind}", 376 + 0x70, mapTop - 0x12, 16, 16);
         }
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
