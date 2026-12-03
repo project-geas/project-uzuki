@@ -88,8 +88,9 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"The engine should know the player as 1, not {field.Field.PlayerId}.");
             if (field.Field.PlayerTriangle < 0)
                 throw new InvalidOperationException("The player does not stand on the map's walk floor.");
-            if (Mathf.Abs(player.Position.X + 1f) > 0.001f || Mathf.Abs(player.Position.Y) > 0.001f || Mathf.Abs(player.Position.Z - 2f) > 0.001f)
-                throw new InvalidOperationException($"The player should stand at -1, 0, 2, not {player.Position}.");
+            // ST0210 places the player nowhere, so it stands at the map's origin facing +z, as the longplay's Shion does.
+            if (player.Position.Length() > 0.001f || Mathf.Abs(player.Rotation) > 0.001f)
+                throw new InvalidOperationException($"The player should stand at the origin facing +z, not {player.Position} turned {player.Rotation}.");
 
             // The game's flags and the party: the place's stage script sets them as the game goes on.
             if (field.State.Flag(1012, 1) != 1)

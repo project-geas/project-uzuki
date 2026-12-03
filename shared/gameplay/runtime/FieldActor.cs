@@ -15,8 +15,11 @@ namespace Wol.Games.Saga.Runtime;
 /// </remarks>
 public sealed class FieldActor
 {
-    /// <summary>The number of bytes the retail's argument block holds.</summary>
-    private const int ArgumentBytes = 128;
+    /// <summary>
+    /// The bytes of the retail's argument block the game reads: Chr.setArgs writes into the actor from 0xc0 unbounded,
+    /// and an enemy's command list runs to 512 (six arrays of sixteen words from 128).
+    /// </summary>
+    private const int ArgumentBytes = 512;
 
     /// <summary>The model's name, as the retail names it ("char/pc/kosmos1").</summary>
     public string Model { get; set; } = "";
@@ -183,5 +186,22 @@ public sealed class FieldActor
             value |= _arguments[at] << (i * 8);
         }
         return width == 2 ? (short)value : value;
+    }
+
+    /// <summary>
+    /// Whether a field enemy meets the player by touch: the retail's enemy runs its command list every frame
+    /// (Start_Enemy_Command: the count at 96, each command's kind from 128 and first operand from 192, a word each),
+    /// and only a freeze command (kind 4) with an operand other than 0 lets ACT_updateEnemy test the touch;
+    /// ACT_createEnemy starts the list empty. Place 210's tutorial enemy has none, and Shion stands on it.
+    /// </summary>
+    public bool Touchable
+    {
+        get
+        {
+            int state = 0, count = System.Math.Clamp(GetArgument(96, 4), 0, 16);
+            for (int command = 0; command < count; command++)
+                if (GetArgument(128 + command * 4, 4) == 4) state = GetArgument(192 + command * 4, 4);
+            return state != 0;
+        }
     }
 }

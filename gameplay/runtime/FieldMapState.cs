@@ -385,7 +385,7 @@ public sealed class FieldMapState
     /// <param name="delta">How far the cursor moves.</param>
     public void Browse(int delta) => Menu?.Move(delta);
 
-    /// <summary>Where the stage script put the player, when it placed the player on one of the map's points.</summary>
+    /// <summary>Where the stage script put the player, when it placed the player on one of the map's points (null: it stands at the map's origin).</summary>
     public Point? PlayerPosition { get; private set; }
 
     /// <summary>The actor the game puts under the player's control: the model it is drawn with and where it stands.</summary>
@@ -2234,7 +2234,7 @@ public sealed class FieldMapState
                 _battleOnStage = true;
                 return;
             }
-            if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0) continue;
+            if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0 || !actor.Touchable) continue;
             Vector3 pos = WorldPosition(actor);
             float dx = pos.X - origin.X, dz = pos.Z - origin.Z;
             if (dx * dx + dz * dz <= EncounterDistance * EncounterDistance)
@@ -2275,8 +2275,10 @@ public sealed class FieldMapState
         // The place's stage script places the actors and lights the map.
         Script = RunStage(catalog, found.Stage);
 
-        // The player stands at the place's entrance unless the stage script moved it.
-        PlayerPosition ??= EntrancePoint();
+        // The entrance places the player only through the stage script (getEntrance and Layout.set); a script that
+        // places it nowhere leaves it at the map's origin, facing +z (place 210: the longplay's Shion faces the camera
+        // there, beside the soldier, at 811 s). A map without the entrance's point (a battle's stage) holds no player.
+        if (_points.Length >= 2 && _entrance >= 0 && _entrance < _points[1].Length) PlayerPosition ??= new Point(Vector3.Zero, 0f);
         // The player is drawn with the model of the character that leads the party, as the stage script left it.
         int leader = State.Leader > 0 ? State.Leader : DefaultLeader;
         if (PlayerPosition is { } point && catalog.Model(leader) is { } model)
@@ -2459,18 +2461,6 @@ public sealed class FieldMapState
             effect.Sim.FillPortableBillboards(world, _billboardScratch);
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
         }
-    }
-
-    /// <summary>
-    /// The point the place's entrance names: the map's entrance points, the one the entrance number counts.
-    /// </summary>
-    private Point? EntrancePoint()
-    {
-        // The retail's layout manager takes the group of the map's points; the entrances are the second group.
-        if (_points.Length < 2) return null;
-        var entrances = _points[1];
-        if (_entrance < 0 || _entrance >= entrances.Length) return null;
-        return entrances[_entrance];
     }
 
     /// <summary>

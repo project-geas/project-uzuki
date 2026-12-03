@@ -127,7 +127,7 @@ public partial class GameplayRender : Node
             // The tutorial's opening: the units enter (286 frames), the heading (60 frames) plays out, and the player goes
             // on past the second message to the third, as the longplay's frame at 900 s shows it.
             await Frames(286 + 240);
-            if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's second message should wait for the button.");
+            if (!title.Session.Battle.Confirm()) throw new InvalidOperationException($"The tutorial battle's second message should wait for the button, not: {title.Session.Battle.Message?.Text ?? "no message"}.");
             await Frames(30);
             if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's third message should wait for the button.");
             await Frames(30);
