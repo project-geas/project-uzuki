@@ -224,6 +224,13 @@ public partial class PlaythroughContracts : Node
             int hpBefore = shion.MaxHp, strengthBefore = shion.Attack;
             if (shion.AwardProgress(40, 0, 0, 0, grower.Units) != 1 || shion.MaxHp != hpBefore + 27 || shion.Attack != strengthBefore + 1)
                 throw new InvalidOperationException($"Shion's level 2 should add 27 HP and 1 strength: level {shion.Level}, HP {hpBefore} -> {shion.MaxHp}, strength {strengthBefore} -> {shion.Attack}.");
+            // dataEtherInitGet and dataEthGet: Shion starts with Medica alone, whose technique takes 2 EP (calcTakeEpGet) and
+            // restores her ether attack × its power of 5 (calcDmg's kind 1), as the longplay's Ether screen shows.
+            int medica = grower.Units!.EtherTechnique(1);
+            if (!shion.Ethers.SequenceEqual(new[] { 1 }) || grower.Units.EpCost(medica) != 2 || !grower.Units.Restores(medica) || grower.Units.Power(medica) != 5
+                || field.State.EtherTexts is not { Length: 79 } etherTexts || etherTexts[0].Name != "Medica" || etherTexts[0].Description[1] != "HP recovery/Low")
+                throw new InvalidOperationException($"Shion's ethers differ from the retail's: [{string.Join(", ", shion.Ethers)}], Medica technique {medica} costs {grower.Units.EpCost(medica)}.");
+            GD.Print($"PLAYTHROUGH: Shion at level {shion.Level} has ether attack {shion.EtherAttack}; Medica restores {shion.EtherAttack * grower.Units.Power(medica)}.");
 
             int postEvent = BattleRules.PostBattleEvent(nextField);
             if (postEvent != 1020) throw new InvalidOperationException($"Expected PostBattleEvent(9001) == 1020, got {postEvent}.");

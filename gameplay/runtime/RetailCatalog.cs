@@ -303,6 +303,14 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>The battle's technique names, numbered from one, or null when the installation holds none.</summary>
     public string[]? TechniqueNames() => InstalledPath("battle/techniques") is { } path ? File.ReadAllLines(path) : null;
 
+    /// <summary>An ether's name and the lines of its description (its targets, then its effect).</summary>
+    public readonly record struct EtherText(string Name, string[] Description);
+
+    /// <summary>The ethers' names and descriptions, numbered from one, or null when the installation holds none.</summary>
+    public EtherText[]? EtherTexts() => InstalledPath("battle/ethers") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
+        : null;
+
     public RetailUnitTable? Units() => InstalledPath("battle/units") is { } path ? new RetailUnitTable(File.ReadAllBytes(path)) : null;
     /// <summary>The battle's motion pack for the unit whose model is <paramref name="model"/> (yamamoto/mot), or null.</summary>
     /// <remarks>An enemy's pack is named for its whole model (fema_001); a character's for the first four letters of it (shio).</remarks>

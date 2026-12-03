@@ -125,6 +125,9 @@ public sealed class GameState
         /// growth table's order: strength, vitality, ether attack, ether defence, dexterity, evasion, HP and EP.
         /// </summary>
         public int[] Growth { get; } = new int[8];
+
+        /// <summary>The ethers the character has learnt, by the ether table's numbers, in the order learnt.</summary>
+        public List<int> Ethers { get; } = new();
         public string Weapon { get; set; } = "Standard";
         public int WeaponBonus { get; set; }
         public string Armor { get; set; } = "Uniform";
@@ -249,6 +252,9 @@ public sealed class GameState
     /// <summary>The battle's technique names, numbered from one (index 0 names technique 1).</summary>
     public string[]? TechniqueNames { get; set; }
 
+    /// <summary>The ethers' names and descriptions, numbered from one, or null when the installation holds none.</summary>
+    public RetailCatalog.EtherText[]? EtherTexts { get; set; }
+
     /// <summary>
     /// The name of the character the battle numbers <paramref name="characterId"/>, as the battle overlay names its
     /// characters' files (<c>pcPack</c>): the party's members are numbered so.
@@ -284,6 +290,8 @@ public sealed class GameState
         // dataPlUnitInit: a character's growth starts from the table's first eight marks.
         if (Units?.Growth(characterId) is { } growth)
             for (int stat = 0; stat < 8; stat++) created.Growth[stat] = growth[stat];
+        // dataPlUnitInit: and it has learnt the ethers the table starts it with.
+        if (Units != null) created.Ethers.AddRange(Units.Ethers(characterId));
         _vitals[characterId] = created;
         return created;
     }
@@ -445,6 +453,7 @@ public sealed class GameState
                 ["dex"] = v.Dexterity,
                 ["eva"] = v.Evasion,
                 ["growth"] = new JsonArray(v.Growth.Select(g => (JsonNode)g).ToArray()),
+                ["ethers"] = new JsonArray(v.Ethers.Select(e => (JsonNode)e).ToArray()),
                 ["weapon"] = v.Weapon,
                 ["weapon_bonus"] = v.WeaponBonus,
                 ["armor"] = v.Armor,
@@ -536,6 +545,11 @@ public sealed class GameState
                 if (entry["eva"] != null) v.Evasion = Math.Max(0, (int)entry["eva"]!);
                 if (entry["growth"] is JsonArray savedGrowth)
                     for (int stat = 0; stat < Math.Min(8, savedGrowth.Count); stat++) v.Growth[stat] = (int)savedGrowth[stat]!;
+                if (entry["ethers"] is JsonArray learnt)
+                {
+                    v.Ethers.Clear();
+                    foreach (var ether in learnt) v.Ethers.Add((int)ether!);
+                }
                 if (entry["weapon"] != null) v.Weapon = (string)entry["weapon"]!;
                 if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;
                 if (entry["armor"] != null) v.Armor = (string)entry["armor"]!;

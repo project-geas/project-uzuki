@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Numerics;
 using Wol.Engine.Imaging;
@@ -186,17 +187,26 @@ public sealed class FieldMenuSession
         return true;
     }
 
+    /// <summary>
+    /// The leader casts its first learnt ether that restores HP on itself, as the Ether screen's Use does
+    /// (calcUseEtherMenu): it takes the technique's EP (calcTakeEpGet) and restores ether attack × power (calcDmg's kind 1).
+    /// </summary>
     public bool CastMedica()
     {
-        if (_state == null) return false;
+        if (_state?.Units is not { } table) return false;
         int leader = _state.LeaderMember;
         var v = _state.Vitals(leader);
+        int ether = v.Ethers.FirstOrDefault(e => table.Restores(table.EtherTechnique(e)));
+        if (ether == 0) { _status = $"{v.Name} has no ether that restores HP."; RefreshMenu(); return false; }
+        int technique = table.EtherTechnique(ether), cost = table.EpCost(technique);
+        string name = _state.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
         if (v.Hp >= v.MaxHp) { _status = $"{v.Name} is already at full HP."; RefreshMenu(); return false; }
-        if (v.Ep < 6) { _status = $"Need 6 EP to cast Medica (have {v.Ep} EP)."; RefreshMenu(); return false; }
-        v.Ep -= 6;
-        v.Hp = Math.Min(v.MaxHp, v.Hp + 85);
+        if (v.Ep < cost) { _status = $"Need {cost} EP to cast {name} (have {v.Ep} EP)."; RefreshMenu(); return false; }
+        v.Ep -= cost;
+        int before = v.Hp;
+        v.Hp = Math.Min(v.MaxHp, v.Hp + v.EtherAttack * table.Power(technique));
         ConfirmSoundRequested?.Invoke();
-        _status = $"{v.Name} cast Medica (+85 HP).";
+        _status = $"{v.Name} cast {name} (+{v.Hp - before} HP).";
         RefreshMenu();
         return true;
     }

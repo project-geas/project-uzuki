@@ -2366,6 +2366,7 @@ public sealed class FieldMapState
         _catalog = catalog;
         State.Units ??= catalog.Units();
         State.TechniqueNames ??= catalog.TechniqueNames();
+        State.EtherTexts ??= catalog.EtherTexts();
         _entrance = entrance;
         // The screen's own effects are there before the place's script runs, for the script asks for them as it goes.
         Defocus = new DefocusState();

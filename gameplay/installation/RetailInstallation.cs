@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 47;
+    public const int Schema = 48;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -165,6 +165,8 @@ public sealed class RetailInstallation
                 Directory.CreateDirectory(Path.Combine(stage, "battle"));
                 File.WriteAllLines(Path.Combine(stage, "battle", "techniques.txt"), TechniqueNames(battleOverlay));
                 files["battle/techniques"] = "battle/techniques.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "ethers.txt"), EtherNames(battleOverlay));
+                files["battle/ethers"] = "battle/ethers.txt";
                 File.WriteAllLines(Path.Combine(stage, "battle", "enemies.txt"), EnemyNames(battleOverlay));
                 files["battle/enemies"] = "battle/enemies.txt";
                 // Where a battle's units stand: posTbl (0xa3dcf0, dataPosTblGet) holds 36 rows of 32 bytes, x, y, z and w as
@@ -1219,6 +1221,28 @@ public sealed class RetailInstallation
     /// menuKeyGuideHelp names technique t below 45 from dataNrmNameGet (12-byte entries from 0xa41848) and the next 54
     /// from dataSpcNameGet (from 0xa41a58); each entry's first word points to the name.
     /// </summary>
+    /// <summary>
+    /// The ethers' names and descriptions, numbered from one as the battle's table numbers them: the battle overlay's
+    /// ethNameTbl (0xa3f7e8, 79 entries of 12 bytes before itmNameTbl) points to each name, then to its description, whose
+    /// two lines (the targets, then the effect: "One enemy/ally", "HP recovery/Low") the help panel shows. Each line
+    /// here is the name and the description's lines, tab-separated.
+    /// </summary>
+    public static IEnumerable<string> EtherNames(byte[] overlay)
+    {
+        string Text(int pointer)
+        {
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
+        }
+        for (int ether = 0; ether < 79; ether++)
+        {
+            int entry = OverlayOffset(overlay, 0xa3f7e8 + 12 * ether);
+            yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+        }
+    }
+
     public static IEnumerable<string> TechniqueNames(byte[] overlay)
     {
         string Name(int entry)

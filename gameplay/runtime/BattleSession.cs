@@ -1309,17 +1309,24 @@ public sealed class BattleSession
             }
             case BattleActionKind.Ether:
             {
-                int cost = slot == BattleEventSlotKind.Skill ? 0 : 6;
+                var hurt = _party.Where(p => p.Alive && (p.Poisoned || p.Hp * 10 < p.MaxHp * 7)).OrderBy(p => p.Hp).FirstOrDefault();
+                // The member's first learnt ether that restores HP, at what its technique takes (calcTakeEpGet) and
+                // restores (calcDmg's kind 1: ether attack × power).
+                int ether = hurt != null && _state?.Units is { } table && actor.Record != null
+                    ? _state.Vitals(actor.CharacterId).Ethers.FirstOrDefault(e => table.Restores(table.EtherTechnique(e)))
+                    : 0;
+                int restoring = ether > 0 ? _state!.Units!.EtherTechnique(ether) : 0;
+                string named = ether > 0 && _state!.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
+                int cost = slot == BattleEventSlotKind.Skill ? 0 : restoring > 0 ? _state!.Units!.EpCost(restoring) : 6;
                 if (actor.Ep < cost) { _log = $"{actor.Name} needs {cost} EP to cast an Ether."; Refresh(); return; }
                 actor.Ep -= cost;
-                var hurt = _party.Where(p => p.Alive && (p.Poisoned || p.Hp * 10 < p.MaxHp * 7)).OrderBy(p => p.Hp).FirstOrDefault();
                 if (hurt != null)
                 {
                     int before = hurt.Hp;
-                    hurt.Hp = Math.Min(hurt.MaxHp, hurt.Hp + 85);
+                    hurt.Hp = Math.Min(hurt.MaxHp, hurt.Hp + (restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85));
                     bool cured = hurt.Poisoned;
                     hurt.Poisoned = false;
-                    _log = $"{actor.Name} casts Medica on {hurt.Name} (+{hurt.Hp - before} HP{(cured ? ", cured Poison" : "")})!";
+                    _log = $"{actor.Name} casts {named} on {hurt.Name} (+{hurt.Hp - before} HP{(cured ? ", cured Poison" : "")})!";
                 }
                 else
                 {

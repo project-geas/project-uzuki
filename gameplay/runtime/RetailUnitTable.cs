@@ -124,6 +124,52 @@ public sealed class RetailUnitTable
         return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 7] : 0;
     }
 
+    /// <summary>
+    /// The ethers unit <paramref name="number"/> starts with (dataEtherInitGet, the table's word 6, twelve halfwords a
+    /// unit, which dataPlUnitInit sets learnt), numbered as the ether table numbers them; the longplay's Shion has only
+    /// Medica (1) and KOS-MOS Mode A7 (17).
+    /// </summary>
+    public int[] Ethers(int number)
+    {
+        int at = Section(6) + (number - 1) * 24;
+        if (number < 1 || Section(6) == 0 || at + 24 > Section(7)) return Array.Empty<int>();
+        var ethers = new List<int>();
+        for (int slot = 0; slot < 12; slot++)
+            if (BitConverter.ToInt16(_data, at + slot * 2) is > 0 and var ether) ethers.Add(ether);
+        return ethers.ToArray();
+    }
+
+    /// <summary>
+    /// The technique ether <paramref name="ether"/> casts: its record's halfword 6 (dataEthGet, the table's word 8, 12
+    /// bytes an ether, numbered from one), or zero when the table has no such ether.
+    /// </summary>
+    public int EtherTechnique(int ether)
+    {
+        int at = Section(8) + (ether - 1) * 12;
+        return ether >= 1 && Section(8) > 0 && at + 12 <= Section(9) ? BitConverter.ToInt16(_data, at + 6) : 0;
+    }
+
+    /// <summary>
+    /// The EP technique <paramref name="technique"/> takes: its record's second byte, signed (calcTakeEpGet, which states
+    /// then double or halve, up to 99). Medica takes 2, as the longplay's ether list shows.
+    /// </summary>
+    public int EpCost(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? Math.Min(99, (int)(sbyte)_data[at + 1]) : 0;
+    }
+
+    /// <summary>
+    /// Whether technique <paramref name="technique"/> restores HP: calcDmg's kind 1 (its record's fifth byte), whose
+    /// recovery is the user's ether attack × the technique's power, with no roll. The longplay's Shion (ether attack 12 at
+    /// level 2) restores 60 with Medica (power 5).
+    /// </summary>
+    public bool Restores(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 4] == 1;
+    }
+
     /// <summary>A battle section's offset: the table is loaded whole and its header names each section (word n of the file).</summary>
     private int Section(int word) => 4 * word + 4 <= _data.Length && word <= BitConverter.ToInt32(_data, 0) ? BitConverter.ToInt32(_data, 4 * word) : 0;
 
