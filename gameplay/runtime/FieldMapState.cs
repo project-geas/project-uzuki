@@ -1105,7 +1105,7 @@ public sealed class FieldMapState
     /// pack's motion moves the unit's own skeleton. The pack is the model's own (dataUnitFileLoad), and a motion may
     /// carry an older name for the skeleton (the Attack Drone's FEMA001 moves by UTMA003): one moving as many joints
     /// as the skeleton's body has moves it. Its weapons play motion <paramref name="weapon"/> of the same pack with it,
-    /// when it names one that moves their skeleton.
+    /// when it names one that moves their skeleton; <see cref="BattleSession.WeaponsAtRest"/> puts them back at rest in the hand.
     /// </summary>
     public void PlayBattleMotion(int unit, int motion, bool loop, int weapon = 0)
     {
@@ -1118,6 +1118,9 @@ public sealed class FieldMapState
             && _catalog?.BattleMotionTiming(model, motion) is { } timing)
             _weaponCues[held.Actor] = (timing.Draws, timing.Stows, -1f);
         else _weaponCues.Remove(held.Actor);
+        if (weapon == BattleSession.WeaponsAtRest)
+            foreach (var (actor, holder, _) in _battleWeapons)
+                if (holder == held.Actor && _rigs.TryGetValue(actor, out var resting)) { resting.Stop(); SyncRig(actor, resting); }
         if (weapon < 1 || weapon > held.Pack.Count || held.Pack.Motions[weapon - 1] is not { } carried) return;
         foreach (var (actor, holder, _) in _battleWeapons)
             if (holder == held.Actor && _rigs.TryGetValue(actor, out var weaponRig) && RetailJoint.SkeletonMatches(carried.Name, weaponRig.Skeleton))

@@ -385,12 +385,22 @@ public sealed class BattleSession
     /// </summary>
     private const int EntryMotion = 35, EntryWeaponMotion = 47;
 
+    /// <summary>The weapon motion that stops a unit's weapons' motions and puts them back in its hand (unitWpnMotSet 0xff).</summary>
+    public const int WeaponsAtRest = 0xff;
+
     /// <summary>
-    /// When the members enter (entryPhase26 loads each one's unit file in turn and gives it its entry command): the
-    /// longplay's Shion begins hers 75 frames into the battle (879.25 s) and KOS-MOS, loaded next, hers 45 later
-    /// (880.0 s).
+    /// When the members enter (entryPhase26 loads each one's unit file in turn and gives it its entry command). The
+    /// battle first shows in the swirl at 878.02 s of the longplay. Shion's case swings its barrels out (frame 38 of
+    /// her entry) at 880.05 s, so she begins 46 frames into the battle. KOS-MOS, loaded next, begins hers at 880.0 s.
     /// </summary>
-    private const int FirstEntryFrames = 75, EntryLoadFrames = 45;
+    private const int FirstEntryFrames = 46, EntryLoadFrames = 74;
+
+    /// <summary>
+    /// The frames before an entry's last at which the member goes over to standing: the stand motion blends in over
+    /// 0.267 s (unitMotSetEx, 0x3e888889). The longplay's Shion lowers her case at 881.48 s, that much before her
+    /// entry's last frame.
+    /// </summary>
+    private const int EntryBlendFrames = 16;
 
     /// <summary>The set program's handler for the battle's set, started when the units have entered.</summary>
     private string _setHandler = "";
@@ -513,7 +523,8 @@ public sealed class BattleSession
                 if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); }
             }
             else if (frames > 1) _entering[member] = (0, frames - 1);
-            else { _entering.Remove(member); Play(member, 1, loop: true); }
+            // The member stands, and its weapons' motions stop with the entry (unitMotStandSet, unitWpnMotSet 0xff).
+            else { _entering.Remove(member); Play(member, 1, loop: true, weapon: WeaponsAtRest); }
         }
         // The units enter before the battle's programs start; the first turn then opens with its camera.
         if (_entryFrames > 0 && --_entryFrames == 0)
@@ -888,7 +899,7 @@ public sealed class BattleSession
                 && _catalog!.BattleMotionTiming(entryModels[member.CharacterId], EntryMotion) is { Frames: > 0 } entry
                 && UnitIndex(member) is >= 0 and var unit)
             {
-                _entering[member] = (FirstEntryFrames + EntryLoadFrames * order, entry.Frames * 2);
+                _entering[member] = (FirstEntryFrames + EntryLoadFrames * order, entry.Frames * 2 - EntryBlendFrames);
                 _shown.Add((unit, false));
             }
         }
