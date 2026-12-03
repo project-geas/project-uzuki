@@ -152,6 +152,8 @@ public partial class GameplayRender : Node
             for (int wait = 0; wait < 600 && title.Session.Battle.Busy; wait++) await Frames(1);
             title.Session.Battle.Dice = Random.Shared;
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+            // KOS-MOS's turn stays open for a second key while her technique plays; the Drone's turn comes after it.
+            for (int wait = 0; wait < 600 && title.Session.Battle.ComboOpen; wait++) await Frames(1);
             await Frames(30);
             int after = title.Session.Battle.Party.Sum(member => member.Hp);
             GD.Print($"Battle: the party's HP went from {before} to {after}; the window shows: {title.Session.Battle.Message?.Text}");
@@ -162,12 +164,33 @@ public partial class GameplayRender : Node
                 throw new InvalidOperationException($"Shion's case should be drawn and KOS-MOS's arms hidden: {title.Field.BattleWeaponsDrawn(0)} {title.Field.BattleWeaponsDrawn(1)}.");
 
             // 7. Win the battle: its last action plays out, then the result screen comes up out of black and counts.
+            bool comboPlayed = false;
             for (int turn = 0; turn < 80 && title.Session.Battle.Active; turn++)
             {
                 for (int wait = 0; wait < 600 && title.Session.Battle.Active && (title.Session.Battle.Busy || title.Session.Battle.Message is { Waiting: true }); wait++)
                 {
                     title.Session.Battle.Confirm();
                     await Frames(1);
+                }
+                // As in the longplay (939.9–948 s), Shion's second turn is a combo on Drone M: Knuckle, Power Kick and
+                // Lightning Blast, square, square and circle, each key pressed while the technique before it plays.
+                if (title.Session.Battle.Active && !comboPlayed && title.Session.Battle.Acting?.CharacterId == 3)
+                {
+                    comboPlayed = true;
+                    for (int cycle = 0; cycle < title.Session.Battle.Enemies.Count && title.Session.Battle.Enemies[title.Session.Battle.TargetIndex].Name != "Drone M"; cycle++)
+                        title.Session.Battle.CycleTarget();
+                    // The combo's techniques play in the command view, as the first turn's Firecracker does.
+                    title.Session.Battle.Dice = new ShareDice(0.7);
+                    title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
+                    await Frames(30);
+                    if (!title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Knuckle should leave her combo open.");
+                    title.Session.Battle.Combo(1);
+                    await Frames(30);
+                    title.Session.Battle.Combo(4);
+                    if (title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Lightning Blast should end her combo.");
+                    for (int wait = 0; wait < 900 && title.Session.Battle.Busy; wait++) await Frames(1);
+                    title.Session.Battle.Dice = Random.Shared;
+                    continue;
                 }
                 // As in the longplay (961 s), KOS-MOS deals the last blow: with one enemy left, Shion guards.
                 if (title.Session.Battle.Active)

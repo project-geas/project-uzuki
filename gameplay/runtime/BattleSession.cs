@@ -346,7 +346,7 @@ public sealed class BattleSession
     /// them: number n is the n-th motion of the unit's battle pack; 1 is its stand, 4 a hit. A motion may name one its
     /// weapons play with it from the same pack (unitCmdBtst gives Shion's case 47 beside her entry, 35), or 0.
     /// </summary>
-    private readonly List<(int Unit, int Motion, bool Loop, int Weapon)> _motions = new();
+    private readonly List<(int Unit, int Motion, bool Loop, int Weapon, string? Pack)> _motions = new();
 
     /// <summary>
     /// The units that have come onto or left the field, by their number, not yet handed over: a member is unseen until
@@ -395,7 +395,7 @@ public sealed class BattleSession
 
     private readonly List<(int Effect, int Source, int Target)> _effectsStarted = new();
 
-    public IReadOnlyList<(int Unit, int Motion, bool Loop, int Weapon)> TakeMotions()
+    public IReadOnlyList<(int Unit, int Motion, bool Loop, int Weapon, string? Pack)> TakeMotions()
     {
         var taken = _motions.ToArray();
         _motions.Clear();
@@ -416,10 +416,28 @@ public sealed class BattleSession
         return taken;
     }
 
-    private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0)
+    private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0, string? pack = null)
     {
         int index = UnitIndex(unit);
-        if (index >= 0 && motion > 0) _motions.Add((index, motion, loop, weapon));
+        if (index >= 0 && motion > 0) _motions.Add((index, motion, loop, weapon, pack));
+    }
+
+    /// <summary>
+    /// The members' packs of special motions in the order their numbers run from 195 (the overlay's list of them, from
+    /// chao_sp1), each with how many it has: Shion's Lightning Blast, 210, plays from shio_sp1.
+    /// </summary>
+    private static readonly (string Model, int Count)[] SpecialPacks = { ("chao", 8), ("kosm", 7), ("shio", 8), ("shit", 8), ("zigg", 7), ("momo", 8), ("jr", 7) };
+
+    /// <summary>The name of special pack <paramref name="number"/> (<see cref="RetailUnitTable.MotionPack"/>), or null.</summary>
+    private static string? SpecialPack(int number)
+    {
+        int index = number - 195;
+        foreach (var (model, count) in SpecialPacks)
+        {
+            if (index >= 0 && index < count) return $"{model}_sp{index + 1}";
+            index -= count;
+        }
+        return null;
     }
 
     /// <summary>The unit's number among the party and then the enemies, or -1.</summary>
@@ -520,6 +538,9 @@ public sealed class BattleSession
     /// </summary>
     private BattleCombatant? _turnShown;
 
+    /// <summary>The motion a special's user charges in, and the frames the charge lasts before its own motion.</summary>
+    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 64;
+
     /// <summary>The frames a technique's user stands between its choosing and its motion.</summary>
     private const int TechniqueLeadFrames = 20;
 
@@ -531,19 +552,84 @@ public sealed class BattleSession
 
     /// <summary>The member whose turn has started but whose turn camera has not, and the AP the panels hold back until it does.</summary>
     private (BattleCombatant Member, int Ap)? _apUnshown;
-    private int _comboStep;
+    private int[] _comboShown = Array.Empty<int>();
+
+    /// <summary>
+    /// The keys the acting member has pressed this turn, numbered as their glyphs are (1 the square, 2 the triangle, 4 the
+    /// circle), and the member whose turn stays open for its next key while its technique plays (keyCmdGet): the
+    /// longplay's Shion presses square, square, circle for Knuckle, Power Kick and Lightning Blast (939.9–944.6 s).
+    /// </summary>
+    private readonly List<int> _comboKeys = new();
+    private BattleCombatant? _comboOpen;
+
+    /// <summary>Whether a member's turn waits for the next key of its combo.</summary>
+    public bool ComboOpen => _comboOpen != null;
+
+    /// <summary>
+    /// The technique the keys <paramref name="keys"/> name for <paramref name="member"/> (keyCmdTblCha, keyCmd2tid): one
+    /// key its first two slots, two its next four (square-square, square-triangle, triangle-triangle, triangle-square),
+    /// and a circle after one or two keys its special; zero when they name none.
+    /// </summary>
+    private int ComboTechnique(BattleCombatant member, IReadOnlyList<int> keys)
+    {
+        if (_state?.Units is not { } units || keys.Count is < 1 or > 3) return 0;
+        bool circle = keys[^1] == 4;
+        if (keys.Take(keys.Count - 1).Any(key => key == 4) || circle && keys.Count == 1 || !circle && keys.Count == 3) return 0;
+        int first = keys[0] == 1 ? 0 : 1;
+        if (!circle)
+            return units.Techniques(member.CharacterId)[keys.Count == 1 ? first : first == 0 ? (keys[1] == 1 ? 2 : 3) : (keys[1] == 2 ? 4 : 5)];
+        int slot = keys.Count == 2 ? first : 2 + (first == 0 ? (keys[1] == 1 ? 0 : 1) : (keys[1] == 2 ? 2 : 3));
+        return units.Specials(member.CharacterId)[slot];
+    }
+
+    /// <summary>Whether a key may yet carry <paramref name="member"/>'s combo on after the keys it has pressed.</summary>
+    private bool ComboGoesOn(BattleCombatant member) =>
+        _party.Contains(member) && member.Alive && member.Ap >= TechniqueAp && _enemies.Any(e => e.Alive) && _comboKeys.Count is 1 or 2
+        && _comboKeys[^1] != 4 && new[] { 1, 2, 4 }.Any(key => ComboTechnique(member, _comboKeys.Append(key).ToList()) > 0);
+
+    /// <summary>
+    /// Carries the open combo on with key <paramref name="key"/> (1 the square, 2 the triangle, 4 the circle): its
+    /// technique plays after the one playing, for its AP (keyCmdApGet, 2 a key).
+    /// </summary>
+    public void Combo(int key)
+    {
+        if (_comboOpen is not { } actor || !_active) return;
+        int technique = ComboTechnique(actor, _comboKeys.Append(key).ToList());
+        if (technique == 0 || actor.Ap < TechniqueAp || CurrentTarget() is not { } target) return;
+        _comboKeys.Add(key);
+        actor.Ap -= TechniqueAp;
+        var slot = CurrentEventSlot;
+        int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
+        ShowAction(actor, technique, target, damage);
+        target.Hp = Math.Max(0, target.Hp - damage);
+        GainBoost(actor, technique, slot);
+        _log = $"{actor.Name} follows on {target.Name} for {damage} damage!";
+        Settle(actor, slot, extraTurn: false);
+    }
+
+    /// <summary>Ends the open combo: the member's turn ends with the techniques it has played.</summary>
+    public void EndCombo()
+    {
+        if (_comboOpen is not { } actor) return;
+        _comboOpen = null;
+        _comboKeys.Clear();
+        if (!_active) return;
+        FinishTurn(actor, extraTurn: false);
+    }
     private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
     private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage)
     {
         bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
+        // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
+        string? pack = technique > 0 && _state?.Units is { } packs ? SpecialPack(packs.MotionPack(technique)) : null;
         bool critical = Critical;
         // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)
         // at each of the motion's strike frames, or when it ends if it names none (scenarioBatExecPhase40), and the
         // action ends with the user's motion (scenarioSrcEndChk). The battle steps 60 times a second, the motions 30.
         string[]? models = _catalog?.BattleModels();
-        var timing = models != null && actor.CharacterId > 0 && actor.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[actor.CharacterId], motion) : null;
+        var timing = models != null && actor.CharacterId > 0 && actor.CharacterId < models.Length ? _catalog!.BattleMotionTiming(pack ?? models[actor.CharacterId], motion) : null;
         int length = timing is { } known ? Math.Max(2, known.Frames * 2) : 90;
         int[] hits = timing is { Hits.Length: > 0 } struck ? struck.Hits.Select(frame => Math.Clamp(frame * 2, 1, length)).Order().ToArray() : new[] { timing != null ? length : 40 };
         int at = hits[0];
@@ -553,16 +639,26 @@ public sealed class BattleSession
         // The technique's camera starts and the list offers the next step as it is chosen (scenarioBatExecPhase10); its
         // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
         // changes (924.3 s), 50 of them its motion's.
+        var keys = _comboKeys.ToArray();
         _shows.Enqueue((special ? 3 : 2, actor, technique, target, technique > 0 ? TechniqueLeadFrames : 0, () =>
         {
-            // While a member's technique plays, the list offers the next step (menuKeyGuideDisp).
-            int slot = _state?.Units?.Techniques(actor.CharacterId) is { } slots ? Array.IndexOf(slots, technique) : -1;
-            if (_party.Contains(actor) && slot is 0 or 1) (_comboMember, _comboStep) = (actor, slot + 1);
+            // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
+            if (_party.Contains(actor) && keys.Length is 1 or 2) (_comboMember, _comboShown) = (actor, keys);
+            else _comboMember = null;
         }));
+        // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its first decoration
+        // while its pack loads. The longplay's Shion stands in a ring of light from 944.3 s to the close-up at 945.4 s.
+        if (pack != null)
+            _shows.Enqueue((0, null, 0, null, SpecialChargeFrames, () =>
+            {
+                Play(actor, SpecialChargeMotion);
+                if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
+                    _effectsStarted.Add((decoration, charging, charging));
+            }));
         _shows.Enqueue((0, null, 0, null, at, () =>
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
-            Play(actor, motion);
+            Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
         }));
         for (int hit = 0; hit < hits.Length; hit++)
         {
@@ -620,6 +716,8 @@ public sealed class BattleSession
                 if (_figures[index].Ticks == 0) _figures.RemoveAt(index);
                 else _figures[index] = _figures[index] with { Ticks = _figures[index].Ticks - 1 };
         if (_showFrames > 0) _showFrames--;
+        // A combo no key has carried on ends with the last of its techniques.
+        else if (_shows.Count == 0 && _comboOpen != null) EndCombo();
         else if (_shows.TryDequeue(out var show))
         {
             if (show.Event > 0) CameraEvent(show.Event, show.Source, show.Technique, show.Other);
@@ -1106,6 +1204,8 @@ public sealed class BattleSession
 
     public void ExecuteAction(BattleActionKind action)
     {
+        // A command while a combo waits for its next key ends that member's turn first.
+        EndCombo();
         if (!_active) return;
         var actor = ActivePartyMember();
         if (actor == null) { End(BattleOutcome.Defeat); return; }
@@ -1113,6 +1213,8 @@ public sealed class BattleSession
         if (target == null) { End(BattleOutcome.Victory); return; }
 
         actor.Guarding = false;
+        _comboKeys.Clear();
+        if (action is BattleActionKind.Attack or BattleActionKind.Tech) _comboKeys.Add(action == BattleActionKind.Attack ? 1 : 2);
         var slot = CurrentEventSlot;
         float critMult = slot == BattleEventSlotKind.Critical ? 1.5f : 1.0f;
         bool extraTurn = false;
@@ -1197,7 +1299,15 @@ public sealed class BattleSession
                 End(BattleOutcome.Escaped);
                 return;
         }
+        Settle(actor, slot, extraTurn);
+    }
 
+    /// <summary>
+    /// Counts what an action has won, ends the battle when no enemy stands, and otherwise ends the member's turn, or
+    /// holds it open while a key may carry its combo on.
+    /// </summary>
+    private void Settle(BattleCombatant actor, BattleEventSlotKind slot, bool extraTurn)
+    {
         foreach (var fallen in _enemies)
         {
             if (fallen.Alive || !_counted.Add(fallen) || _state?.Units?.Gained(fallen.CharacterId) is not { } gain) continue;
@@ -1242,10 +1352,26 @@ public sealed class BattleSession
                 _victory = true;
                 foreach (var member in _party) if (member.Alive) Play(member, 36);
             }));
+            _comboOpen = null;
+            _comboKeys.Clear();
             End(BattleOutcome.Victory);
             return;
         }
 
+        if (!extraTurn && ComboGoesOn(actor))
+        {
+            _comboOpen = actor;
+            Refresh();
+            return;
+        }
+        _comboOpen = null;
+        _comboKeys.Clear();
+        FinishTurn(actor, extraTurn);
+    }
+
+    /// <summary>Ends a member's turn: the event slot moves on and the next unit's turn comes.</summary>
+    private void FinishTurn(BattleCombatant actor, bool extraTurn)
+    {
         _eventSlot = _eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0;
         int roll = Dice.Next(100);
         _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
@@ -1753,8 +1879,8 @@ public sealed class BattleSession
                 letter += 10;
             }
         }
-        if (active != null && mapOpen && !entering) Commands(active, 0, Put);
-        else if (_comboMember is { Alive: true } combo) Commands(combo, _comboStep, Put);
+        if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
+        else if (_comboMember is { Alive: true } combo) Commands(combo, _comboShown, Put);
         if (_bannerX is { } bannerX)
         {
             Put("battle_crit_plate", bannerX, BannerY, 132, 24);
@@ -2047,16 +2173,21 @@ public sealed class BattleSession
     /// commands 3 and 4, after the triangle (state 2) commands 6 and 5, and the cross ends the turn (commands 11 and
     /// 12). The longplay's Firecracker, Shion's triangle, is followed by Spin Kick, Cherry Bomb and End.
     /// </summary>
-    private void Commands(BattleCombatant member, int step, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
+    private void Commands(BattleCombatant member, IReadOnlyList<int> keys, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
     {
-        var techniques = _state?.Units?.Techniques(member.CharacterId) ?? new int[RetailUnitTable.TechniqueSlots];
         string Named(int technique) => _state?.TechniqueNames is { } names && technique >= 1 && technique <= names.Length ? names[technique - 1] : "";
         var rows = new List<(int Key, string Name, int Colour)>();
-        var (square, triangle) = step switch { 1 => (2, 3), 2 => (5, 4), _ => (0, 1) };
-        if (techniques[square] > 0) rows.Add((1, Named(techniques[square]), _state!.Units!.Special(techniques[square]) ? 1 : 0));
-        if (techniques[triangle] > 0) rows.Add((2, Named(techniques[triangle]), _state!.Units!.Special(techniques[triangle]) ? 1 : 0));
-        rows.Add((3, step == 0 ? "Menu" : "End", 2));
+        foreach (int key in new[] { 1, 2, 4 })
+            if (ComboTechnique(member, keys.Append(key).ToList()) is > 0 and var technique)
+                rows.Add((key, Named(technique), _state!.Units!.Special(technique) ? 1 : 0));
+        rows.Add((3, keys.Count == 0 ? "Menu" : "End", 2));
+        // The keys already pressed stand dimmed before the list, which moves on past them (941.8 s).
         float x = 8, y = 292;
+        foreach (int pressed in keys)
+        {
+            put($"battle_key_{(pressed == 4 ? 4 : pressed) + 4}", x, y, 24, 24, null, "mix");
+            x += 30;
+        }
         foreach (var (key, name, colour) in rows)
         {
             put($"battle_key_{key}", x, y, 24, 24, null, "mix");

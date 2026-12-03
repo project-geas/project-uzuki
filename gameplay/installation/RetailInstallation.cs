@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 38;
+    public const int Schema = 39;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -450,6 +450,21 @@ public sealed class RetailInstallation
                         if (units.Effect(technique) > 0) effects.Add(units.Effect(technique));
                     // The effects a unit leaves the battle in (sefCnvDeathEffectNo): def004 to def012 and the bosses' own.
                     for (int death = 2603; death < 2612; death++) effects.Add(death);
+                    // The effects a member's special starts with (decoEffCall): the table at 0xa3d6e0 names a character
+                    // and its two, three words a row until a zero; Shion's charge before Lightning Blast is 2501.
+                    var decorations = new List<string>();
+                    for (int row = 0; ; row++)
+                    {
+                        int at = OverlayOffset(battleOverlay, 0xa3d6e0 + row * 12);
+                        int character = BitConverter.ToInt32(battleOverlay, at);
+                        if (character == 0) break;
+                        int first = BitConverter.ToInt32(battleOverlay, at + 4), second = BitConverter.ToInt32(battleOverlay, at + 8);
+                        effects.Add(first);
+                        effects.Add(second);
+                        decorations.Add($"{character} {first} {second}");
+                    }
+                    File.WriteAllLines(Path.Combine(stage, "battle", "decorations.txt"), decorations);
+                    files["battle/decorations"] = "battle/decorations.txt";
                     for (int boss = 151; boss <= 186; boss++) effects.Add(Wol.Games.Saga.Runtime.BattleSession.BossDeathEffect(boss));
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);

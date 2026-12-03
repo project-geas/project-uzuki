@@ -245,7 +245,7 @@ public sealed class GameSession : IDisposable
             Battle.Step();
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target, view.Field);
             foreach (var (unit, toward) in Battle.TakeTurns()) _field.TurnBattleUnit(unit, toward);
-            foreach (var (unit, motion, loop, weapon) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop, weapon);
+            foreach (var (unit, motion, loop, weapon, pack) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop, weapon, pack);
             foreach (var (effect, source, target) in Battle.TakeEffects()) _field.PlayBattleEffect(effect, source, target, Battle.UnitSize(target));
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
         }
@@ -386,8 +386,19 @@ public sealed class GameSession : IDisposable
                 {
                     // A battle message that waits for the button takes it first.
                     if (action is GameAction.Cross or GameAction.Circle && Battle.Confirm()) return true;
-                    // While the battle shows an action it takes no command.
-                    if (Battle.Busy) return action is GameAction.Square or GameAction.Triangle or GameAction.Circle or GameAction.Cross;
+                    // While a member's technique plays its next key carries the combo on, and the cross ends it; otherwise
+                    // the battle takes no command while it shows an action.
+                    if (Battle.Busy)
+                    {
+                        if (Battle.ComboOpen)
+                        {
+                            if (action == GameAction.Square) Battle.Combo(1);
+                            else if (action == GameAction.Triangle) Battle.Combo(2);
+                            else if (action == GameAction.Circle) Battle.Combo(4);
+                            else if (action == GameAction.Cross) Battle.EndCombo();
+                        }
+                        return action is GameAction.Square or GameAction.Triangle or GameAction.Circle or GameAction.Cross;
+                    }
                     // The command list's rows: the square for the first technique, the triangle for the second.
                     if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
                     if (action == GameAction.Triangle) { Battle.ExecuteAction(BattleActionKind.Tech); return true; }

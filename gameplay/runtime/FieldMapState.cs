@@ -1172,6 +1172,9 @@ public sealed class FieldMapState
             new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f));
     }
 
+    /// <summary>The specials' own motion packs, by name, as they are first played.</summary>
+    private readonly Dictionary<string, RetailMotion.Pack?> _specialPacks = new(StringComparer.Ordinal);
+
     /// <summary>The way each turned battle unit faced at its place, by its actor.</summary>
     private readonly Dictionary<string, System.Numerics.Matrix4x4> _battleFacings = new(StringComparer.Ordinal);
 
@@ -1188,22 +1191,32 @@ public sealed class FieldMapState
     /// carry an older name for the skeleton (the Attack Drone's FEMA001 moves by UTMA003): one moving as many joints
     /// as the skeleton's body has moves it. Its weapons play motion <paramref name="weapon"/> of the same pack with it,
     /// when it names one that moves their skeleton; <see cref="BattleSession.WeaponsAtRest"/> puts them back at rest in the hand.
+    /// A special plays from a pack of its own (<paramref name="pack"/>, as shio_sp1), loaded beside the unit's.
     /// </summary>
-    public void PlayBattleMotion(int unit, int motion, bool loop, int weapon = 0)
+    public void PlayBattleMotion(int unit, int motion, bool loop, int weapon = 0, string? pack = null)
     {
-        if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || motion < 1 || motion > held.Pack.Count) return;
-        if (!_rigs.TryGetValue(held.Actor, out var rig) || held.Pack.Motions[motion - 1] is not { } curve
+        if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
+        var motions = held.Pack;
+        if (pack != null)
+        {
+            if (!_specialPacks.TryGetValue(pack, out var loaded))
+                _specialPacks[pack] = loaded = _catalog?.BattleMotionPack(pack) is { } bytes ? new RetailMotion.Pack(bytes) : null;
+            if (loaded == null) return;
+            motions = loaded;
+        }
+        if (motion < 1 || motion > motions.Count) return;
+        if (!_rigs.TryGetValue(held.Actor, out var rig) || motions.Motions[motion - 1] is not { } curve
             || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count != rig.Body) return;
         rig.Play(curve, -1, -1, 1f, loop);
         SyncRig(held.Actor, rig);
-        if (_weaponsDrawn.ContainsKey(held.Actor) && _battleModels.GetValueOrDefault(held.Actor) is { } model
+        if (_weaponsDrawn.ContainsKey(held.Actor) && (pack ?? _battleModels.GetValueOrDefault(held.Actor)) is { } model
             && _catalog?.BattleMotionTiming(model, motion) is { } timing)
             _weaponCues[held.Actor] = (timing.Draws, timing.Stows, -1f);
         else _weaponCues.Remove(held.Actor);
         if (weapon == BattleSession.WeaponsAtRest)
             foreach (var (actor, holder, _) in _battleWeapons)
                 if (holder == held.Actor && _rigs.TryGetValue(actor, out var resting)) { resting.Stop(); SyncRig(actor, resting); }
-        if (weapon < 1 || weapon > held.Pack.Count || held.Pack.Motions[weapon - 1] is not { } carried) return;
+        if (weapon < 1 || weapon > motions.Count || motions.Motions[weapon - 1] is not { } carried) return;
         foreach (var (actor, holder, _) in _battleWeapons)
             if (holder == held.Actor && _rigs.TryGetValue(actor, out var weaponRig) && RetailJoint.SkeletonMatches(carried.Name, weaponRig.Skeleton))
             {

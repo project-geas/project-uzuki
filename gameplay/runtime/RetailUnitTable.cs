@@ -82,6 +82,21 @@ public sealed class RetailUnitTable
         return size == 1 ? _data[at] : BitConverter.ToInt16(_data, at);
     }
 
+    /// <summary>
+    /// The specials character <paramref name="number"/> starts with in its six special slots (dataSpecInitGet, the table's
+    /// word 5, six halfwords a character), zero where a slot is empty. The slots follow the command keys that end in the
+    /// circle (keyCmd2tid): square-circle, triangle-circle, then square-square, square-triangle, triangle-triangle and
+    /// triangle-square before it. The longplay's Shion has Lightning Blast on square-square-circle (941.8 s).
+    /// </summary>
+    public int[] Specials(int number)
+    {
+        var specials = new int[TechniqueSlots];
+        int at = Section(5) + (number - 1) * TechniqueSlots * 2;
+        if (number < 1 || Section(5) == 0 || at + TechniqueSlots * 2 > _data.Length) return specials;
+        for (int slot = 0; slot < TechniqueSlots; slot++) specials[slot] = BitConverter.ToInt16(_data, at + slot * 2);
+        return specials;
+    }
+
     /// <summary>The techniques unit <paramref name="number"/> holds in its six slots (zero where a slot is empty).</summary>
     public int[] Techniques(int number)
     {
@@ -233,11 +248,6 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
-    /// The motion its user plays for technique <paramref name="technique"/> from the unit's own battle pack: its record's
-    /// twelfth byte (scenarioBatExecPhase30), or zero when the record's halfword at 0x14 names motions of their own,
-    /// which are not yet played.
-    /// </summary>
-    /// <summary>
     /// The effect technique <paramref name="technique"/> plays on each unit it reaches (scenarioEffCall, the record's
     /// halfword 0x16), numbered as the effect table numbers them; 0 when it plays none.
     /// </summary>
@@ -249,10 +259,23 @@ public sealed class RetailUnitTable
         return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : BitConverter.ToInt16(_data, at + 0x16);
     }
 
+    /// <summary>
+    /// The motion its user plays for technique <paramref name="technique"/>: its record's twelfth byte
+    /// (scenarioBatExecPhase30), from the unit's own battle pack or from the pack <see cref="MotionPack"/> names.
+    /// </summary>
     public int Motion(int technique)
     {
         int at = _techniques + (technique - 1) * TechniqueSize;
-        if (technique < 1 || at + TechniqueSize > _techniqueEnd || BitConverter.ToInt16(_data, at + 0x14) != 0) return 0;
-        return (sbyte)_data[at + 0x0b];
+        return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : (sbyte)_data[at + 0x0b];
+    }
+
+    /// <summary>
+    /// The pack of motions of its own technique <paramref name="technique"/> plays from (dataUnitFileLoadMotSp2): its
+    /// record's halfword at 0x14, numbered from 195 through the members' special packs, or zero for the unit's own pack.
+    /// </summary>
+    public int MotionPack(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : BitConverter.ToInt16(_data, at + 0x14);
     }
 }

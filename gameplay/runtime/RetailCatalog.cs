@@ -232,6 +232,15 @@ public sealed class RetailCatalog : IDisposable
     /// Where the battle's places stand, by place number: x toward the enemies and z across, as the battle overlay's
     /// table holds them; null when the installation holds none.
     /// </summary>
+    /// <summary>
+    /// The effect decoration <paramref name="kind"/> (1 or 2) of character <paramref name="character"/> plays
+    /// (decoEffCall), or 0: Shion's charge before a special is her first.
+    /// </summary>
+    public int Decoration(int character, int kind) => kind is 1 or 2 && InstalledPath("battle/decorations") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split(' ')).Where(row => row.Length == 3 && row[0] == character.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Select(row => int.Parse(row[kind], System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault()
+        : 0;
+
     public (float X, float Z)[]? BattlePlaces() => InstalledPath("battle/places") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(row => (
             float.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture),
