@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using Wol.Engine.Imaging;
 using Wol.Engine.World;
+using Wol.Games.Saga.Installation;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -37,10 +39,45 @@ public readonly record struct RetailFog(Vector4 Colour, float Near, float Far, f
     }
 
     /// <summary>
-    /// Sets the fog on the scene, with the engine's eased rise fitted to the retail's: it begins where the retail's
-    /// begins, ends where it is fullest, and is shaped to match it a quarter of the way along.
+    /// The value a map's pictures typically show, from 0 to 1: each surface's texels times its vertex colours, as the
+    /// GS multiplies them, averaged over the map's vertices.
     /// </summary>
-    public void Apply(IPortableFieldPresentation field)
+    /// <param name="surfaces">The map's surfaces.</param>
+    /// <param name="picture">The picture a surface's texture name draws, or null.</param>
+    public static float Shade(IEnumerable<RetailModel.Surface> surfaces, Func<string, RasterImage?> picture)
+    {
+        double total = 0; long count = 0;
+        var texels = new Dictionary<string, float>(StringComparer.Ordinal);
+        foreach (var surface in surfaces)
+        {
+            if (surface.Colors.Count == 0) continue;
+            if (!texels.TryGetValue(surface.TextureName, out float texel))
+            {
+                texel = 1f;
+                if (surface.TextureName.Length > 0 && picture(surface.TextureName) is { Format: RasterFormat.Rgba8 } image && image.Pixels.Length >= 4)
+                {
+                    long sum = 0; int pixels = image.Pixels.Length / 4;
+                    for (int i = 0; i < pixels; i++) sum += image.Pixels[i * 4] + image.Pixels[i * 4 + 1] + image.Pixels[i * 4 + 2];
+                    texel = sum / (pixels * 3f * 255f);
+                }
+                texels[surface.TextureName] = texel;
+            }
+            foreach (var colour in surface.Colors) total += Math.Clamp(texel * (colour.R + colour.G + colour.B) / 3f, 0f, 1f);
+            count += surface.Colors.Count;
+        }
+        return count > 0 ? (float)(total / count) : 0.5f;
+    }
+
+    /// <summary>
+    /// Sets the fog on the scene, with the engine's eased rise fitted to the retail's. The GS mixes the fog into the
+    /// values the screen shows, and the engine mixes in linear light, where the same share whitens a dark map far
+    /// more (place 250's rooms vanished into it); the share the engine is given is the one that shows the retail's
+    /// mix on a picture of the map's typical <paramref name="shade"/>. It begins where the retail's begins, rises to
+    /// the most it ever covers, and takes the end and curve that follow it best.
+    /// </summary>
+    /// <param name="field">The scene the fog is set on.</param>
+    /// <param name="shade">The value the fogged map's pictures typically show, from 0 to 1 (<see cref="Shade"/>).</param>
+    public void Apply(IPortableFieldPresentation field, float shade = 0.5f)
     {
         if (!Shown)
         {
@@ -58,14 +95,40 @@ public readonly record struct RetailFog(Vector4 Colour, float Near, float Far, f
             return;
         }
         float begin = a < 1f ? MathF.Max(0f, b / (1f - a)) : Near;
-        float strength = Math.Clamp(1f - a, 0f, 1f);
-        // A fog that never covers everything reaches nineteen-twentieths of its fullest at its end.
-        float end = a <= 0f ? b / -a : b / (0.05f * MathF.Max(1f - a, 0.001f));
-        if (end <= begin + 0.001f) end = begin + 0.001f;
-        float quarter = begin + (end - begin) * 0.25f;
-        float share = Math.Clamp(Density(quarter) / MathF.Max(strength, 0.001f), 0.001f, 0.999f);
-        // The engine eases with smoothstep, 0.15625 a quarter of the way along.
-        float curve = Math.Clamp(MathF.Log(share) / MathF.Log(0.15625f), 0.05f, 4f);
+        // The linear share that shows a display share on the typical picture.
+        float fogShown = (Colour.X + Colour.Y + Colour.Z) / 3f, under = Linear(shade), over = Linear(fogShown);
+        float Share(float shown) => MathF.Abs(over - under) < 0.001f ? shown
+            : Math.Clamp((Linear(shade + shown * (fogShown - shade)) - under) / (over - under), 0f, 1f);
+        float strength = Share(Math.Clamp(1f - a, 0f, 1f));
+        // The engine's fog rises as strength × smoothstep(begin, end, z)^curve; its end and curve are the ones that
+        // follow the retail's best from where it begins to four times its far distance, where the camera looks.
+        float reach = MathF.Max(Far * 4f, begin + 1f);
+        float end = reach, curve = 1f, best = float.PositiveInfinity;
+        for (int e = 1; e <= 40; e++)
+        {
+            float tryEnd = begin + (reach * 2f - begin) * e / 40f;
+            for (int c = 1; c <= 60; c++)
+            {
+                float tryCurve = c * 0.05f;
+                float error = 0f;
+                for (int k = 1; k <= 48; k++)
+                {
+                    float z = begin + (reach - begin) * k / 48f;
+                    float t = Math.Clamp((z - begin) / (tryEnd - begin), 0f, 1f);
+                    float eased = t * t * (3f - 2f * t);
+                    float d = strength * MathF.Pow(eased, tryCurve) - Share(Density(z));
+                    error += d * d;
+                }
+                if (error < best) { best = error; end = tryEnd; curve = tryCurve; }
+            }
+        }
         field.SetDepthFog(colour, begin, end, affectBackground: false, strength: strength, curve: curve);
+    }
+
+    /// <summary>The linear light a shown value stands for.</summary>
+    private static float Linear(float shown)
+    {
+        shown = Math.Clamp(shown, 0f, 1f);
+        return shown <= 0.04045f ? shown / 12.92f : MathF.Pow((shown + 0.055f) / 1.055f, 2.4f);
     }
 }

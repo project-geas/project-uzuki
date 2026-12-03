@@ -313,6 +313,7 @@ public sealed class SceneStageState
                 ground.Add(surface);
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
+            _groundShade = RetailFog.Shade(ground, name => _textures.GetValueOrDefault(prefix + name));
             models.Add(RetailModel.ToPortableModel(ground, prefix, culled: false, fogged: true));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
             if (sky.Count > 0)
@@ -1629,7 +1630,10 @@ public sealed class SceneStageState
         else _playFrame = MathF.Min(_playFrame + _playSpeed, _playEnd);
     }
 
-    private void SetFog(NativeCall call) => RetailFog.Of(call).Apply(_portableField);
+    private void SetFog(NativeCall call) => RetailFog.Of(call).Apply(_portableField, _groundShade);
+
+    /// <summary>The value the stage's ground typically shows (<see cref="RetailFog.Shade"/>), which its fog is fitted to.</summary>
+    private float _groundShade = 0.5f;
 
     private void SetStageVisible(int group, bool visible)
     {

@@ -83,6 +83,9 @@ public sealed class FieldMapState
     private readonly Dictionary<int, (int Mask, Vector3 Point)> _cameraLock = new();
     private readonly Dictionary<int, bool> _cameraPedestalHokan = new();
     private readonly Dictionary<int, RetailFog> _fogs = new();
+
+    /// <summary>The value the place's map typically shows (<see cref="RetailFog.Shade"/>), which its fog is fitted to.</summary>
+    private float _mapShade = 0.5f;
     private readonly Dictionary<int, int[]> _mapGroups = new();
     private readonly Dictionary<string, Dictionary<int, int[]>> _actorGroups = new();
     private readonly HashSet<int> _hiddenMapGroups = new();
@@ -445,6 +448,7 @@ public sealed class FieldMapState
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
             BuildOccluders(map.Surfaces, textures, mapPrefix);
+            _mapShade = RetailFog.Shade(map.Surfaces, name => textures.GetValueOrDefault(mapPrefix + name));
             models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix, culled: false, lit: _pointLights.Count > 0, fogged: true));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
         }
@@ -1404,7 +1408,7 @@ public sealed class FieldMapState
     private void ApplyFog(int camera)
     {
         if (_portableField == null) return;
-        (_fogs.TryGetValue(camera, out var fog) ? fog : default).Apply(_portableField);
+        (_fogs.TryGetValue(camera, out var fog) ? fog : default).Apply(_portableField, _mapShade);
     }
 
     /// <summary>
