@@ -314,11 +314,11 @@ public sealed class SceneStageState
             }
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
             _groundShade = RetailFog.Shade(ground, name => _textures.GetValueOrDefault(prefix + name));
-            models.Add(RetailModel.ToPortableModel(ground, prefix, culled: false, fogged: true));
+            models.Add(RetailModel.ToPortableModel(ground, prefix, culled: false, fogged: true, actor: false));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
             if (sky.Count > 0)
             {
-                models.Add(RetailModel.ToPortableModel(sky, prefix, culled: false, fogged: true));
+                models.Add(RetailModel.ToPortableModel(sky, prefix, culled: false, fogged: true, actor: false));
                 objects.Add(new PortableSceneObject(SkyActor, 1, Vector3.Zero, Vector3.Zero, Vector3.One, true));
             }
         }
@@ -1930,9 +1930,12 @@ public sealed class SceneStageState
         if (!_lightColours.TryGetValue(0, out var ambient))
         {
             _portableField.SetAmbientLight(new Rgba32(77, 77, 89, 255));
+            _portableField.SetVertexLight(new PortableVertexLight(new Vector3(77f / 255f, 77f / 255f, 89f / 255f), [], [], NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
             return;
         }
         _portableField.SetAmbientLight(ToRgba32(Tint(ambient)));
+        var directions = new List<Vector3>();
+        var colours = new List<Vector3>();
         for (int light = 1; light < 4; light++)
         {
             if (!_lightColours.TryGetValue(light, out var colour)) continue;
@@ -1940,7 +1943,14 @@ public sealed class SceneStageState
             _portableField.PrepareDirectionalLight(id);
             var direction = _lightDirections.GetValueOrDefault(light, Vector3.UnitY);
             _portableField.SetDirectionalLight(id, ToRgba32(Tint(colour)), direction);
+            directions.Add(direction);
+            var tinted = Tint(colour);
+            colours.Add(new Vector3(tinted.X, tinted.Y, tinted.Z));
         }
+        // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them; the
+        // engine's lights above still light the stage's ground.
+        var shade = Tint(ambient);
+        _portableField.SetVertexLight(new PortableVertexLight(new Vector3(shade.X, shade.Y, shade.Z), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
     }
 
     /// <summary>A light's colour as the stage's colour tints it.</summary>

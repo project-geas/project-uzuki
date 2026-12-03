@@ -74,7 +74,7 @@ public partial class MapRender : Node
             var portable = new Wol.Engine.World.GodotPortableFieldPresentation(field);
             var doc = new Wol.Engine.World.PortableFieldDocument
             {
-                Models = new[] { RetailModel.ToPortableModel(surfaces, culled: false) },
+                Models = new[] { RetailModel.ToPortableModel(surfaces, culled: false, actor: false) },
                 Objects = new[] { new Wol.Engine.World.PortableSceneObject("0", 0, System.Numerics.Vector3.Zero, System.Numerics.Vector3.Zero, System.Numerics.Vector3.One, true) },
             };
             if (!portable.LoadField(doc, materials)) throw new InvalidOperationException("The engine refused the converted map.");

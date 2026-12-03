@@ -449,7 +449,7 @@ public sealed class FieldMapState
             foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
             BuildOccluders(map.Surfaces, textures, mapPrefix);
             _mapShade = RetailFog.Shade(map.Surfaces, name => textures.GetValueOrDefault(mapPrefix + name));
-            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix, culled: false, lit: _pointLights.Count > 0, fogged: true));
+            models.Add(RetailModel.ToPortableModel(map.Surfaces, mapPrefix, culled: false, lit: _pointLights.Count > 0, fogged: true, actor: false));
             objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
         }
         else
@@ -1295,7 +1295,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"map/{name}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: true) }, textures)) return;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: true, actor: false) }, textures)) return;
         var rot = RetailJoint.JointBasis.RotationY(MathF.Atan2(toward.Z, toward.X) * -1f);
         var basis = new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f);
         const string id = "battlemap";
@@ -3065,23 +3065,34 @@ public sealed class FieldMapState
     private void ApplyLighting()
     {
         if (_portableField == null) return;
+        var directions = new List<Vector3>();
+        var colours = new List<Vector3>();
+        var ambient = new Vector3(0.65f, 0.65f, 0.7f);
         if (!_lights.TryGetValue(CurrentLightSet(), out var lights))
         {
             _portableField.SetAmbientLight(ToRgba32(new Vector4(0.65f, 0.65f, 0.7f, 1f)));
             _portableField.PrepareDirectionalLight("light1");
             _portableField.SetDirectionalLight("light1", ToRgba32(new Vector4(0.85f, 0.85f, 0.9f, 1f)), new Vector3(0.4f, -0.8f, 0.4f));
+            directions.Add(new Vector3(0.4f, -0.8f, 0.4f));
+            colours.Add(new Vector3(0.85f, 0.85f, 0.9f));
         }
         else
         {
             if (lights.Lit[0]) _portableField.SetAmbientLight(ToRgba32(Tint(lights.Colours[0])));
+            ambient = lights.Lit[0] ? Shade(Tint(lights.Colours[0])) : Vector3.Zero;
             for (int light = 1; light < 4; light++)
             {
                 if (!lights.Lit[light]) continue;
                 string id = $"light{light}";
                 _portableField.PrepareDirectionalLight(id);
                 _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
+                directions.Add(lights.Directions[light]);
+                colours.Add(Shade(Tint(lights.Colours[light])));
             }
         }
+        // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them; the
+        // engine's lights above still light the map's lit blocks.
+        _portableField.SetVertexLight(new PortableVertexLight(ambient, directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
         ApplyPointLights();
     }
 
@@ -3147,6 +3158,9 @@ public sealed class FieldMapState
         }
         State.EvsReturn = new GameState.ReturnPoint(Place?.Id ?? State.Location, position.X, position.Y, position.Z, yaw);
     }
+
+    /// <summary>A light's colour as a vertex light's shade.</summary>
+    private static Vector3 Shade(Vector4 colour) => new(colour.X, colour.Y, colour.Z);
 
     /// <summary>A light's colour as the stage's colour tints it.</summary>
     private Vector4 Tint(Vector4 colour) => new(colour.X * _stageColour.X, colour.Y * _stageColour.Y, colour.Z * _stageColour.Z, colour.W);

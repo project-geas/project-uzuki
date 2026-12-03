@@ -75,7 +75,7 @@ public static class RetailModel
     public const int NoGroup = -1;
 
     /// <summary>The group's own structure: its payload's offset and size, its flags, its material opacity, its texture and shader names.</summary>
-    private const int PayloadOffset = 0x24, PayloadSize = 0x28, GroupPart = 0x2c, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, TextureName = 0x150, ShaderName = 0x170;
+    private const int PayloadOffset = 0x24, PayloadSize = 0x28, GroupPart = 0x2c, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, MaterialDiffuse = 0xd0, MaterialDiffuseScale = 0x100, TextureName = 0x150, ShaderName = 0x170;
 
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
@@ -202,7 +202,7 @@ public static class RetailModel
                     for (int index = 0; index < part.Normals.Count; index++)
                     {
                         var turned = place.Basis.Transform(part.Normals[index]);
-                        if (turned.LengthSquared() > 0f) part.Normals[index] = Vector3.Normalize(turned);
+                        if (turned.LengthSquared() > 0f) part.Normals[index] = Vector3.Normalize(turned) * part.Normals[index].Length();
                     }
                     if (!rigid) continue;
                     part.Bones.Clear();
@@ -543,6 +543,13 @@ public static class RetailModel
         public float Alpha { get; init; } = 1f;
 
         /// <summary>
+        /// How much of the directional lights the group takes: the retail's VU renderer scales the lit share by the
+        /// material's first vector times its fourth (+0xd0 × +0x100; Shion's is 1.1, a map block's 1). The ambient
+        /// light is not scaled.
+        /// </summary>
+        public float Diffuse { get; init; } = 1f;
+
+        /// <summary>
         /// The runs of strips the group is drawn in: each with the material in force while it is drawn, because a
         /// material batch in the model's own stream switches the texture in the middle of a block.
         /// </summary>
@@ -577,6 +584,9 @@ public static class RetailModel
 
         /// <summary>Whether the retail draws the part from its front only, though it belongs to a map.</summary>
         public bool FrontOnly { get; init; }
+
+        /// <summary>The group's diffuse share (<see cref="Group.Diffuse"/>).</summary>
+        public float Diffuse { get; init; } = 1f;
 
         /// <summary>Whether the retail draws the part without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
@@ -836,6 +846,7 @@ public static class RetailModel
             Unshaded = map && (flags & NormalIndices) == 0,
             FrontOnly = map && (flags & FrontOnly) != 0,
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
+            Diffuse = Diffuse(model, offset),
             Part = Word(model, offset + GroupPart),
             Matrices = matrices,
             Bones = Bones(matrices),
@@ -845,6 +856,7 @@ public static class RetailModel
             Texture = texture,
             Unshaded = group.Unshaded,
             FrontOnly = group.FrontOnly,
+            Diffuse = group.Diffuse,
         };
         group.Parts.Add(part);
         int at = offset + payloadAt, end = at + payloadSize;
@@ -868,6 +880,7 @@ public static class RetailModel
                     Texture = material,
                     Unshaded = group.Unshaded,
                     FrontOnly = group.FrontOnly,
+                    Diffuse = group.Diffuse,
                 };
                 group.Parts.Add(part);
             }
@@ -1170,6 +1183,16 @@ public static class RetailModel
     /// <summary>Whether a window's low bound is a mask: a run of low bits, which the coordinate folds with.</summary>
     private static bool IsMask(int value) => value > 0 && (value & (value + 1)) == 0;
 
+    /// <summary>A group's diffuse share (<see cref="Group.Diffuse"/>), the grey of its two material vectors' product.</summary>
+    private static float Diffuse(byte[] model, int offset)
+    {
+        float share = 0f;
+        for (int channel = 0; channel < 3; channel++)
+            share += Float(model, offset + MaterialDiffuse + channel * 4) * Float(model, offset + MaterialDiffuseScale + channel * 4);
+        share /= 3f;
+        return float.IsFinite(share) && share > 0f && share < 4f ? share : 1f;
+    }
+
     /// <summary>One corner of a triangle: its position, its normal, its texture coordinate and its colour.</summary>
     private static void AddCorner(Vector4[] positions, Vector4[] textures, SurfaceColor[] vertexColors, int[] bones, float[] weights,
         IReadOnlyList<int> list, int corner, bool haveNormals, Vector2 uv, Part part)
@@ -1177,7 +1200,12 @@ public static class RetailModel
         var position = positions[corner];
         var texture = textures[corner];
         part.Vertices.Add(new Vector3(position.X, position.Y, position.Z));
-        if (haveNormals) part.Normals.Add(new Vector3(texture.X, texture.Y, texture.Z));
+        // The normal's length carries the material's diffuse share: the vertex light scales the lights by it.
+        if (haveNormals)
+        {
+            var normal = new Vector3(texture.X, texture.Y, texture.Z);
+            part.Normals.Add(normal.LengthSquared() > 0f ? Vector3.Normalize(normal) * part.Diffuse : normal);
+        }
         part.Uv.Add(uv);
         part.Colors.Add(vertexColors[corner]);
         // The bone the vertex follows: the retail's own index names the block's list of bones, counted in fours.
@@ -1242,7 +1270,13 @@ public static class RetailModel
     /// Whether the scene's fog covers the surfaces. The retail's camera fog covers the map; each actor is drawn with its
     /// own fog settings (ACT_setDrawEnv), which leave the longplay's distant soldiers at place 210 unfogged.
     /// </param>
-    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true, bool fogged = false)
+    /// <param name="actor">
+    /// Whether the surfaces are an actor's, lit as the retail's VU1 renderer lights a model: per vertex, in the values
+    /// the screen shows, as texel × vertex colour × (ambient + Σ light × max(0, N·L)), clamped (the engine's vertex light).
+    /// The engine's own lights work in linear light, where a 0.5 ambient shows 0.72 of the texel and three lights add far
+    /// less than they do on the PS2. A map's lit blocks take the stage's point lights instead and keep the engine's lights.
+    /// </param>
+    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true, bool fogged = false, bool actor = true)
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
@@ -1252,13 +1286,15 @@ public static class RetailModel
             var positions = src.Vertices.ToArray();
             var normals = src.Normals.ToArray();
             var uvs = src.Uv.ToArray();
+            bool vertexLit = actor && lit && !src.Unshaded && normals.Length == count;
             // The GS multiplies a texel by its vertex colour in the values the screen shows; the engine multiplies
-            // in linear light, so the colours are given as the light their display values stand for.
+            // in linear light, so the colours are given as the light their display values stand for, except where the
+            // vertex light multiplies them in display values itself.
             var floatColors = new Vector4[src.Colors.Count];
             for (int i = 0; i < src.Colors.Count; i++)
             {
                 var c = src.Colors[i];
-                floatColors[i] = new Vector4(Linear(c.R), Linear(c.G), Linear(c.B), c.A);
+                floatColors[i] = vertexLit ? new Vector4(c.R, c.G, c.B, c.A) : new Vector4(Linear(c.R), Linear(c.G), Linear(c.B), c.A);
             }
             var bones = src.Bones.Count > 0 ? src.Bones.ToArray() : Array.Empty<int>();
             var weights = src.Weights.Count > 0 ? src.Weights.ToArray() : Array.Empty<float>();
@@ -1287,6 +1323,7 @@ public static class RetailModel
                 Cull = (culled || src.FrontOnly) && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
                 Positions = positions,
                 Normals = normals,
+                LightNormals = vertexLit ? normals : null,
                 Uvs = uvs,
                 WrapU = src.WrapU,
                 WrapV = src.WrapV,

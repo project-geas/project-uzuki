@@ -206,7 +206,8 @@ public partial class ModelContracts : Node
             {
                 // ToPortableModel swaps corners 1 and 2 of each triangle to convert PS2 CCW strips to Godot CW front faces.
                 int mapped = (vertex % 3) switch { 1 => vertex + 1, 2 => vertex - 1, _ => vertex };
-                if (engineNormals[mapped].DistanceTo(new Vector3(headPart.Normals[vertex].X, headPart.Normals[vertex].Y, headPart.Normals[vertex].Z)) > 0.001f)
+                // The retail normal's length carries the material's diffuse share (the vertex light's); the mesh keeps its direction.
+                if (engineNormals[mapped].DistanceTo(new Vector3(headPart.Normals[vertex].X, headPart.Normals[vertex].Y, headPart.Normals[vertex].Z).Normalized()) > 0.001f)
                     throw new InvalidOperationException($"The engine's normal {vertex} is not the retail's.");
             }
 
