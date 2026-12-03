@@ -68,6 +68,12 @@ public sealed class BattleSession
 
     /// <summary>The event slot drum's turn (0xa5a2ec), which menuATBObj moves toward the slot's quarter turn.</summary>
     private float _drumAngle = 3 * MathF.PI / 2;
+
+    /// <summary>
+    /// The event slot the drum turns to: the slot moves on when a member's command is chosen, but the drum turns to it
+    /// when the next turn's camera starts, as the longplay's does at 927 s.
+    /// </summary>
+    private int _slotShown = -1;
     private bool _active;
     private string _header = "";
     private string _log = "";
@@ -437,6 +443,16 @@ public sealed class BattleSession
 
     /// <summary>The member whose technique is playing, whose next step the command list offers.</summary>
     private BattleCombatant? _comboMember;
+
+    /// <summary>
+    /// The unit whose turn the screen shows: the battle's own turn has moved on when an action is chosen, but the
+    /// status panels keep the acting member's glow and the order its place until the next turn's camera starts, as
+    /// the longplay's do while Shion's Firecracker plays.
+    /// </summary>
+    private BattleCombatant? _turnShown;
+
+    /// <summary>The AP a command key's technique costs (keyCmdApGet).</summary>
+    private const int TechniqueAp = 2;
     private int _comboStep;
     private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 
@@ -544,7 +560,9 @@ public sealed class BattleSession
             if (_stockAt < _stock.Count && _party.Contains(_stock[_stockAt]))
             {
                 _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
-                _shows.Enqueue((6, _stock[_stockAt], 0, CurrentTarget(), 0, null));
+                var first = _stock[_stockAt];
+                int firstSlot = _eventSlot;
+                _shows.Enqueue((6, first, 0, CurrentTarget(), 0, () => (_turnShown, _slotShown) = (first, firstSlot)));
             }
         }
         if (_entryFrames == 0)
@@ -625,12 +643,15 @@ public sealed class BattleSession
         _motions.Clear();
         _shown.Clear();
         _bannerX = null;
+        _turnShown = null;
+        _boostShown.Clear();
         _mapHeight = MapOpen;
         _panelTop = PanelFrom;
         _mapTop = MapFrom;
         _panelWait = PanelWaitFrames;
         _figures.Clear();
         _eventSlot = -1;
+        _slotShown = -1;
         _gained = default;
         _counted.Clear();
         _rewards.Clear();
@@ -981,14 +1002,15 @@ public sealed class BattleSession
                 ShowAction(actor, technique, target, damage);
                 target.Hp = Math.Max(0, target.Hp - damage);
                 actor.Ap = Math.Min(6, actor.Ap + (slot == BattleEventSlotKind.Skill ? 4 : 2));
-                if (slot == BattleEventSlotKind.Boost) actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
+                GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} attacks {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.Tech:
             {
-                if (actor.Ap < 4) { _log = $"{actor.Name} needs 4 AP to use a Tech Attack."; Refresh(); return; }
-                actor.Ap -= 4;
+                // A command costs the AP keyCmdApGet gives it: 2 for each of the command keys (its table at 0xa3d4f8).
+                if (actor.Ap < TechniqueAp) { _log = $"{actor.Name} needs {TechniqueAp} AP to use a Tech Attack."; Refresh(); return; }
+                actor.Ap -= TechniqueAp;
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
                 int technique = Technique(actor, 1);
@@ -996,7 +1018,7 @@ public sealed class BattleSession
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 ShowAction(actor, technique, target, damage);
                 target.Hp = Math.Max(0, target.Hp - damage);
-                actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
+                GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
@@ -1109,6 +1131,28 @@ public sealed class BattleSession
         }
         Refresh();
     }
+
+    /// <summary>
+    /// A member's command adds its technique's boost points (unitCmdAtk's calcBp2Tid), three times as many in the boost
+    /// slot; at 50 the points make a boost (calcBp), and a member holding its most boosts gathers no points.
+    /// </summary>
+    private void GainBoost(BattleCombatant member, int technique, BattleEventSlotKind slot)
+    {
+        if (!_party.Contains(member) || member.BoostGauge >= MostBoosts) { member.BoostPoints = 0; return; }
+        int points = _state?.Units?.BoostPoints(technique) ?? 0;
+        member.BoostPoints += slot == BattleEventSlotKind.Boost ? points * 3 : points;
+        if (member.BoostPoints >= BoostPointsEach)
+        {
+            member.BoostPoints %= BoostPointsEach;
+            member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
+        }
+        if (member.BoostGauge >= MostBoosts) member.BoostPoints = 0;
+    }
+
+    private const int MostBoosts = 3, BoostPointsEach = 50;
+
+    /// <summary>The boost points each member's gauge shows, which come to its points an eighth of the way a frame (menuStatObj).</summary>
+    private readonly Dictionary<BattleCombatant, float> _boostShown = new();
 
     private void OnAction(string id)
     {
@@ -1230,7 +1274,8 @@ public sealed class BattleSession
             if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
             // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => _bannerX = null));
+            int slot = _eventSlot;
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown) = (fighter, slot); }));
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
@@ -1424,7 +1469,7 @@ public sealed class BattleSession
             ShowStatus(field);
             return;
         }
-        var active = ActivePartyMember();
+        var active = _turnShown is { } shown && _party.Contains(shown) && shown.Alive ? shown : ActivePartyMember();
         // The map opens (menuMapHSet 0, half-height 64) while a party member's command is being chosen and folds to 20
         // once it runs and through the enemies' turns (menuMapHSet 1); menuATBObj moves it 8 a frame. The commands, the
         // target's name and line and the units on the map show only while a command is being chosen.
@@ -1434,7 +1479,7 @@ public sealed class BattleSession
         _mapHeight = Math.Clamp(_mapHeight + Math.Sign((choosing || entering ? MapOpen : MapFolded) - _mapHeight) * 8, MapFolded, MapOpen);
         bool mapOpen = _mapHeight == MapOpen;
         // The drum turns one way, 0.1396 a frame, toward the slot's quarter turn (menuTimeSet: slot × π/2, wrapped).
-        float drumTo = ((_eventSlot * MathF.PI / 2) % (2 * MathF.PI) + 2 * MathF.PI) % (2 * MathF.PI);
+        float drumTo = ((_slotShown * MathF.PI / 2) % (2 * MathF.PI) + 2 * MathF.PI) % (2 * MathF.PI);
         if (MathF.Abs(_drumAngle - drumTo) < 0.1396f) _drumAngle = drumTo;
         else _drumAngle = (_drumAngle + 0.1396f) % (2 * MathF.PI);
         int swing = _statusFrame * 2 & 0xff;
@@ -1458,6 +1503,11 @@ public sealed class BattleSession
             for (int arrow = 0; arrow < 6; arrow++) Put(arrow < member.Ap ? "battle_ap_on" : "battle_ap_off", x + 66 + 16 * arrow, y + 34, 24, 16);
             Put("battle_boost", x + 68, y + 48, 60, 16);
             Number(member.BoostGauge, 1, true, x + 130, y + 48);
+            // The points toward the next boost (menuBpBarPut): a bar a pixel a point, 4 high, from 73 across and 54 down.
+            float bar = _boostShown.TryGetValue(member, out var was) ? was : member.BoostPoints;
+            bar = MathF.Abs(member.BoostPoints - bar) < 0.5f ? member.BoostPoints : bar + (member.BoostPoints - bar) / 8f;
+            _boostShown[member] = bar;
+            if ((int)bar > 0) Put("", x + 73, y + 54, (int)bar, 4, new System.Numerics.Vector4(1f, 32 / 255f, 128 / 255f, 1f));
         }
         // The map stands on whole pixels down the screen, where its markers and figures are placed.
         int mapTop = (int)_mapTop;
@@ -1519,7 +1569,9 @@ public sealed class BattleSession
         // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
         // 64 frames); the target's face stands 4 higher.
         int slot = 0;
-        foreach (var fighter in UpcomingTurns().Take(entering ? 0 : 4))
+        var order = UpcomingTurns();
+        if (_turnShown is { Alive: true } showing && order.FirstOrDefault() != showing) order = order.Where(f => f != showing).Prepend(showing);
+        foreach (var fighter in order.Take(entering ? 0 : 4))
         {
             int faceX = 376 + 16 + 25 * slot, faceY = mapTop + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
             string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
@@ -1922,7 +1974,7 @@ public sealed class BattleSession
         var buttons = new UIPanelButton[]
         {
             new("attack", "Attack", false, true),
-            new("tech", "Tech (4 AP)", active == null || active.Ap < 4),
+            new("tech", $"Tech ({TechniqueAp} AP)", active == null || active.Ap < TechniqueAp),
             new("ether", "Ether", active == null || (active.Ep < 6 && CurrentEventSlot != BattleEventSlotKind.Skill)),
             new("boost", "Boost", active == null || active.BoostGauge < 1),
             new("agws", "AGWS", active == null),

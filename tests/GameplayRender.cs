@@ -118,8 +118,7 @@ public partial class GameplayRender : Node
             title.Field.State.SetLocation(36);
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
             // The longplay's cameras: the battle opens on event 4's still close shot of the party (a roll of 50 to 74
-            // of 100), and event 3, for Shion's special technique, keeps the view on 80 or more of 160. The dice roll
-            // at a share of their range that gives these.
+            // of 100). The dice roll at a share of their range that gives this.
             title.Session.Battle.Dice = new ShareDice(0.6);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             // The encounter swirl twists the field's last picture while the battle loads; the battle begins as it unwinds.
@@ -143,9 +142,10 @@ public partial class GameplayRender : Node
             // As in the longplay (924 s), Shion turns to Drone F and fires Firecracker, her second command.
             for (int turn = 0; turn < title.Session.Battle.Enemies.Count && title.Session.Battle.Enemies[title.Session.Battle.TargetIndex].Name != "Drone F"; turn++)
                 title.Session.Battle.CycleTarget();
-            title.Session.Battle.Dice = new ShareDice(0.6);
+            // Map 1's camera event 3 keeps the command view on a roll of 60 or more of 90, as the longplay's does.
+            title.Session.Battle.Dice = new ShareDice(0.7);
             title.Session.Battle.ExecuteAction(BattleActionKind.Tech);
-            // The attack is shown through its technique's camera (the battle map's camera event 2).
+            // The attack plays in the command view.
             await Frames(60);
             if (!title.Session.Battle.Busy) throw new InvalidOperationException("The battle should still be showing Shion's attack.");
             await Capture(Path.Combine(outDir, "saga-live-3a-attack.png"), "Attack");

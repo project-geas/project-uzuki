@@ -147,6 +147,17 @@ public sealed class RetailUnitTable
         return technique < 1 || Section(3) <= 0 || at + 24 > _data.Length || _data[at + 0x11] != 6;
     }
 
+    /// <summary>
+    /// The boost points a member gains by using technique <paramref name="technique"/> (calcBp2Tid): 4 for a technique
+    /// of kind 0 (the record's byte 0x11), 6 for kind 1, 10 for kind 2 and none for the others.
+    /// </summary>
+    public int BoostPoints(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd) return 0;
+        return _data[at + 0x11] switch { 0 => 4, 1 => 6, 2 => 10, _ => 0 };
+    }
+
     public (int Attack, int Defence, int EtherDefence) Equipment(int character)
     {
         int entries = Section(17), weapons = Section(7), accessories = Section(11);

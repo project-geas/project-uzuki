@@ -23,6 +23,8 @@ public sealed class BattleCombatant
     public int Ep { get; set; }
     public int Ap { get; set; }
     public int BoostGauge { get; set; }
+    /// <summary>The points toward the next boost (the unit's byte 0x3d): 50 make one.</summary>
+    public int BoostPoints { get; set; }
     public bool InAgws { get; set; }
     public int Attack { get; }
     public int Defense { get; }
