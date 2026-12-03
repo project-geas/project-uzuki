@@ -429,6 +429,9 @@ public sealed class FieldMenuSession
     /// <see cref="DarkFrames"/> and the windows start at <see cref="WindowsAt"/>, three steps before the longplay's
     /// first sight of them (2227.4 s, the members' 193 to the left).
     /// </summary>
+    /// <summary>How far the play time's and the purse's large figures lean right over their height, as the longplay's.</summary>
+    private const float FigureSlant = 1.5f;
+
     private const int DarkFrames = 18, WindowsAt = 44, SlideFrom = 672, HelpFrom = 224;
 
     /// <summary>The windows' fills, measured from the longplay (2228 s): the members' light grey, the list's blue-grey and its lighter column.</summary>
@@ -502,10 +505,10 @@ public sealed class FieldMenuSession
         Band(255);
         screen.Letters("Time", 348, 259);
         long seconds = (long)_state.PlaySeconds;
-        screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 386, 262, spacing: 1);
+        screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 386, 259, large: true, slant: FigureSlant);
         Band(288);
         screen.Letters("Money", 334, 292);
-        float end = screen.Figures(RetailMenuScreen.Pad(_state.Gold, 9), 386, 295, spacing: 1);
+        float end = screen.Figures(RetailMenuScreen.Pad(_state.Gold, 9), 386, 292, large: true, slant: FigureSlant);
         screen.Letters("G", end, 292);
 
         // The help line: what the entry under the cursor does, or what choosing it did.
