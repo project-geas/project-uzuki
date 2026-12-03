@@ -781,6 +781,16 @@ public sealed class FieldMapState
     private float _swirlTurn;
     private int _swirlColour;
 
+    /// <summary>
+    /// How wide, in the source frame's pixels, the square of the battle the unwinding swirl twists is (encEffObj's 0x20,
+    /// which encEffVramCopy copies into the picture last shown): it grows by 16 a frame from the unwinding's start, and
+    /// outside it the swirl twists what it showed before, so its trails linger while the battle grows in from the middle.
+    /// </summary>
+    private int _swirlTrail;
+
+    /// <summary>Whether this frame is the second of a pass of the battle's loop, which steps the swirl 30 times a second.</summary>
+    private bool _swirlPass;
+
     /// <summary>How far the swirl turns a frame (0x3d060a92), its turn wrapping at a full turn.</summary>
     private const float SwirlTurnStep = 0.0327249f;
 
@@ -797,6 +807,8 @@ public sealed class FieldMapState
         _swirlPhase = 0;
         _swirlTurn = 0f;
         _swirlColour = 0x80;
+        _swirlTrail = 0;
+        _swirlPass = false;
         if (!_portableField.SetScreenTwist(new System.Numerics.Vector2(512f, 448f), 0f, 1f, true)) _swirlPhase = -1;
     }
 
@@ -807,13 +819,16 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// Advances the encounter swirl a frame (encEffObj): twisting, its turn grows by <see cref="SwirlTurnStep"/> and its
+    /// Advances the encounter swirl a frame (encEffObj), stepping it every other one: twisting, its turn grows by <see cref="SwirlTurnStep"/> and its
     /// colour by 4 to 248; unwinding, both fall back, the turn to none and the colour to 128, and four frames after the
     /// turn is undone the swirl is gone.
     /// </summary>
     public void StepEncounterSwirl()
     {
         if (_swirlPhase < 0 || _portableField == null) return;
+        // encEffObj is one of the battle's objects, stepped and drawn once a pass of its loop (objExec, 30 a second).
+        if (_swirlPass = !_swirlPass) return;
+        if (_swirlPhase > 0) _swirlTrail += 16;
         if (_swirlPhase == 0)
         {
             _swirlTurn += SwirlTurnStep;
@@ -836,7 +851,7 @@ public sealed class FieldMapState
                 return;
             }
         }
-        _portableField.SetScreenTwist(new System.Numerics.Vector2(512f, 448f), _swirlTurn, _swirlColour / 128f, _swirlPhase == 0);
+        _portableField.SetScreenTwist(new System.Numerics.Vector2(512f, 448f), _swirlTurn, _swirlColour / 128f, _swirlPhase == 0, _swirlTrail);
     }
 
     /// <summary>
