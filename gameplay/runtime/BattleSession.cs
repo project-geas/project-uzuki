@@ -612,7 +612,10 @@ public sealed class BattleSession
         {
             const float Unit = 0.01f;
             ThinkContext? context = null;
-            Vector3 Point(NativeCall call) => new Vector3(context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2])) * Unit;
+            // A fixed point (CAM_SET_POS) is measured with the enemies toward -x: the battle space the units stand in,
+            // turned half round. Map 1's opening (event 4, its third branch) then holds Shion near and KOS-MOS behind
+            // her with the enemies out of sight, the longplay's close shot (880 s).
+            Vector3 Point(NativeCall call) => new Vector3(-context!.Value(call.Ints[0]), context.Value(call.Ints[1]), -context.Value(call.Ints[2])) * Unit;
             void SetBase((Vector3 At, float Angle) b)
             {
                 if (_cameraMode is 1 or -2) _targetBase = b; else _eyeBase = b;

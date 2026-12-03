@@ -113,13 +113,14 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-8-place260.png"), "Place260");
 
             // 6. Trigger Place 9001 Battle UI and capture
-            // SCE010B00 sets the location to 36 (the tutorial's battle map) before it jumps to the battle's stage.
+            // SCE010B00 sets the location to 36 (the map the tutorial's battle is called on, whose sets fight on map 1)
+            // before it jumps to the battle's stage.
             title.Field.State.SetLocation(36);
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
-            // The longplay's cameras hold the wide view through Shion's first turn: the battle opens on event 4's
-            // pan (a roll under 50 of 100), and event 3, for her special technique, keeps the view on 80 or more of
-            // 160. The dice roll at a share of their range that gives these.
-            title.Session.Battle.Dice = new ShareDice(0.3);
+            // The longplay's cameras: the battle opens on event 4's still close shot of the party (a roll of 50 to 74
+            // of 100), and event 3, for Shion's special technique, keeps the view on 80 or more of 160. The dice roll
+            // at a share of their range that gives these.
+            title.Session.Battle.Dice = new ShareDice(0.6);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             // The encounter swirl twists the field's last picture while the battle loads; the battle begins as it unwinds.
             for (int wait = 0; wait < 240 && !title.Session.Battle.Active; wait++) await Frames(1);
