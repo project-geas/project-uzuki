@@ -61,11 +61,12 @@ public sealed class FieldMapState
     /// </summary>
     private const float FollowFocusHeight = 1.4f;
 
-    /// <summary>The retail's message window: translucent slate over the scene, unedged. Over the tutorial room's white
-    /// floor the longplay's window reads (72, 90, 118). The screen blends in linear light, where a translucent box over
-    /// white is much lighter than the PS2's blend makes it, so the fill is nearly opaque and a little darker than the
-    /// colour that shows.</summary>
-    private static readonly Rgba32 WindowFill = new(39, 68, 105, 245);
+    /// <summary>
+    /// The retail's message window, the battle's own (WindowDX): unedged, its lines taking turns dark and light on the
+    /// 224-line screen, mixed with the scene under it in the values the PS2 shows, a tenth of the scene showing through.
+    /// Over the tutorial room's white floor the longplay's reads (67, 87, 115) on average (809 s).
+    /// </summary>
+    private static readonly Rgba32 WindowFill = new(24, 47, 81, 230), WindowLines = new(54, 75, 108, 230);
 
     private readonly List<Actor> _actors = new();
     private readonly List<int> _missing = new();
@@ -1900,7 +1901,7 @@ public sealed class FieldMapState
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
             string text = window.Text.Trim('\r', '\n');
             string body = window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text;
-            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill));
+            _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines));
             _windowOpen = true;
         }
         else if (_windowOpen)
@@ -1921,7 +1922,7 @@ public sealed class FieldMapState
                 HighlightLine: menu.Cursor,
                 ShowPortrait: false,
                 Wrap: false,
-                Fill: WindowFill));
+                Fill: WindowFill, DisplayBlend: true, Lines: WindowLines));
             _menuOpen = true;
         }
         else if (_menuOpen)
