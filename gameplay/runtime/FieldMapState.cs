@@ -1669,6 +1669,9 @@ public sealed class FieldMapState
     /// <summary>Whether the radar's pictures are on the field the radar is drawn on.</summary>
     private bool _radarPictures;
 
+    /// <summary>The facings whose triangle's picture the field already has.</summary>
+    private readonly HashSet<int> _radarMarksGiven = new();
+
     /// <summary>The radar's drawings, kept between frames.</summary>
     private readonly List<PortableScreenQuad> _radarQuads = new();
 
@@ -1682,6 +1685,36 @@ public sealed class FieldMapState
     private static readonly Vector2 RadarPanel = new(359.5f, 295.4f), RadarCentre = new(423.5f, 359.4f);
     private const float RadarBarTop = 287.4f, RadarBarHeight = 144f, RadarBarWidth = 8f, RadarSide = 128f, RadarAlpha = 0x60 / 128f;
     private const float RadarUnit = 4f;
+
+    /// <summary>The facings the radar's triangles are drawn at, and the side of the square each is drawn in (frame pixels).</summary>
+    private const int RadarMarkTurns = 64;
+    private const float RadarMarkSize = 16f;
+
+    /// <summary>
+    /// The radar's triangle for one facing, white, to be tinted (DrawActorPoint): its tip 5 of the frame's pixels ahead of
+    /// the character, its base 3 behind and 6 wide; the facing θ points along (sin θ, cos θ), +z down the radar.
+    /// </summary>
+    private static RasterImage RadarMark(int turn)
+    {
+        const int Scale = 4, Side = (int)RadarMarkSize * Scale;
+        float angle = turn * MathF.Tau / RadarMarkTurns, ax = MathF.Sin(angle), az = MathF.Cos(angle);
+        var tip = new Vector2(ax * 5f, az * 5f);
+        var left = new Vector2(-ax * 3f + az * 3f, -az * 3f - ax * 3f);
+        var right = new Vector2(-ax * 3f - az * 3f, -az * 3f + ax * 3f);
+        static float Side2(Vector2 a, Vector2 b, Vector2 p) => (b.X - a.X) * (p.Y - a.Y) - (b.Y - a.Y) * (p.X - a.X);
+        var pixels = new byte[Side * Side * 4];
+        for (int y = 0; y < Side; y++)
+            for (int x = 0; x < Side; x++)
+            {
+                var p = new Vector2((x + 0.5f) / Scale - RadarMarkSize / 2f, (y + 0.5f) / Scale - RadarMarkSize / 2f);
+                float d0 = Side2(tip, left, p), d1 = Side2(left, right, p), d2 = Side2(right, tip, p);
+                bool inside = (d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0);
+                int at = (y * Side + x) * 4;
+                pixels[at] = pixels[at + 1] = pixels[at + 2] = 255;
+                pixels[at + 3] = (byte)(inside ? 255 : 0);
+            }
+        return new RasterImage(Side, Side, RasterFormat.Rgba8, pixels);
+    }
     private static readonly Vector2 RadarDots = new(425.5f, 360f);
     private int _radarPulse;
 
@@ -1703,6 +1736,7 @@ public sealed class FieldMapState
             foreach (string name in new[] { "radar_panel", "radar_bar_left", "radar_bar_right" })
                 if (_catalog.InstalledPath(name) != null) pictures[name] = _loadImage(name);
             if (pictures.Count < 3) return;
+            _radarMarksGiven.Clear();
             _radarPictures = true;
         }
         var tint = new System.Numerics.Vector4(1f, 1f, 1f, RadarAlpha);
@@ -1710,23 +1744,35 @@ public sealed class FieldMapState
         _radarQuads.Add(new PortableScreenQuad("radar_panel", RadarPoint(RadarPanel.X, RadarPanel.Y), RadarPoint(RadarSide, RadarSide), Tint: tint));
         _radarQuads.Add(new PortableScreenQuad("radar_bar_left", RadarPoint(RadarPanel.X - RadarBarWidth, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
         _radarQuads.Add(new PortableScreenQuad("radar_bar_right", RadarPoint(RadarPanel.X + RadarSide, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
-        // DrawRadarInfo (0x253520): every actor within 56 across and 48 down of the radar's centre (425.5, 360), at 4
-        // of the frame's pixels to a unit of the field; enemies pulse red (the red steps 16 a frame), the actors the
-        // game marks yellow and the rest green; the player is red, a size larger.
+        // DrawRadarInfo (0x253520): every character within 56 across and 48 down of the radar's centre (425.5, 360), at
+        // 4 of the frame's pixels to a unit of the field, as a triangle pointing where it faces (DrawActorPoint); enemies
+        // pulse red (the red steps 16 a frame), the characters the game marks yellow and the rest green; the player is
+        // red. Only characters are on it: the map's objects (Uwamono: boxes, crates) are not.
         _radarPulse = (_radarPulse + 16) & 0xff;
         var origin = CurrentPlayerPosition();
+        void Mark(float dx, float dz, float heading, System.Numerics.Vector4 colour)
+        {
+            int turn = (int)MathF.Round(heading / MathF.Tau * RadarMarkTurns) % RadarMarkTurns;
+            if (turn < 0) turn += RadarMarkTurns;
+            // The field keeps a picture only once a drawing uses it, so each facing's is handed over the first time it shows.
+            if (_radarMarksGiven.Add(turn))
+                (pictures ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[$"radar_mark_{turn}"] = RadarMark(turn);
+            _radarQuads.Add(new PortableScreenQuad($"radar_mark_{turn}", RadarPoint(RadarDots.X + dx - RadarMarkSize / 2f, RadarDots.Y + dz - RadarMarkSize / 2f),
+                RadarPoint(RadarMarkSize, RadarMarkSize), Tint: colour));
+        }
         foreach (var (_, actor) in _loaded)
         {
-            if (actor.Gone || !actor.Visible || _offRadar.Contains(actor)) continue;
+            if (actor.Gone || !actor.Visible || actor.Breakable || _offRadar.Contains(actor)) continue;
             var pos = WorldPosition(actor);
             float dx = (pos.X - origin.X) * RadarUnit, dz = (pos.Z - origin.Z) * RadarUnit;
             if (MathF.Abs(dx) > 56f || MathF.Abs(dz) > 48f) continue;
             var colour = actor.Enemy ? new System.Numerics.Vector4(_radarPulse / 255f, 0f, 0f, 1f)
-                : actor.TalkHandler.Length > 0 || actor.Breakable ? new System.Numerics.Vector4(1f, 1f, 0f, 1f)
+                : actor.TalkHandler.Length > 0 ? new System.Numerics.Vector4(1f, 1f, 0f, 1f)
                 : new System.Numerics.Vector4(0f, 1f, 0f, 1f);
-            _radarQuads.Add(new PortableScreenQuad("", RadarPoint(RadarDots.X + dx - 2f, RadarDots.Y + dz - 2f), RadarPoint(4f, 4f), Tint: colour));
+            Mark(dx, dz, DegToRad(actor.Turn.Y), colour);
         }
-        _radarQuads.Add(new PortableScreenQuad("", RadarPoint(RadarDots.X - 3f, RadarDots.Y - 3f), RadarPoint(6f, 6f), Tint: new System.Numerics.Vector4(1f, 0f, 0f, 1f)));
+        float playerHeading = _playerId >= 0 && _portableField.HasActor(_playerId.ToString()) ? _portableField.ActorHeading(_playerId.ToString()) : 0f;
+        Mark(0f, 0f, playerHeading, new System.Numerics.Vector4(1f, 0f, 0f, 1f));
         _portableField.ShowScreenQuads("radar", _radarQuads, pictures, System.Numerics.Vector2.Zero);
     }
 
@@ -2529,6 +2575,8 @@ public sealed class FieldMapState
         // The point the script put the player at is the one the game uses, so the floor only lifts it onto the surface.
         if (!_portableField.AttachPlayer(id, 0, requireSurface: false))
             throw new InvalidOperationException("The engine refused the player.");
+        // The player faces where the script put it until it walks (the radar's mark reads this facing).
+        if (Player != null) _portableField.SetActorHeading(id, Player.Rotation);
     }
 
     /// <summary>
