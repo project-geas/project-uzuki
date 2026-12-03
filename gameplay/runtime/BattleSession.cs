@@ -959,6 +959,28 @@ public sealed class BattleSession
                     Length = context!.Value(call.Ints[0]) * Unit, Rise = context.Value(call.Ints[1]) * MathF.PI / 180f,
                     Turn = context.Value(call.Ints[2]) * MathF.PI / 180f, Angled = true,
                 }),
+                // CAM_COORD_GET (cmdCamCoordGet): the point the mode names, where it stands now, into three registers in
+                // hundredths, as CAM_SET_POS reads them back: event 2's low shot (a1b0c) puts its eye there.
+                ["think/CAM_COORD_GET(III)V"] = (_, call) =>
+                {
+                    var at = _cameraMode is 1 or -2 ? _target : _eye;
+                    context!.Set(call.Ints[0], (int)MathF.Round(-at.X / Unit));
+                    context.Set(call.Ints[1], (int)MathF.Round(at.Y / Unit));
+                    context.Set(call.Ints[2], (int)MathF.Round(at.Z / Unit));
+                },
+                // CAM_UNIT_HEIGHT (cmdCamUnitHeight): how high a unit's null point 13 stands (sefGetNullPosition), in
+                // hundredths; event 3's shots frame a unit by it.
+                ["think/CAM_UNIT_HEIGHT(II)V"] = (_, call) =>
+                    context!.Set(call.Ints[0], (int)MathF.Round(UnitBase(context.Value(call.Ints[1]), 14).At.Y / Unit)),
+                // CAM_CENTER_LENGTH (cmdCamCenterLength, MCamGetLengthActor): the length the point the mode names keeps
+                // between its two units, in hundredths, which event 3 doubles to stand back by.
+                ["think/CAM_CENTER_LENGTH(I)V"] = (_, call) =>
+                {
+                    var point = Named();
+                    float length = point.First >= 0 && point.Second >= 0
+                        ? Vector3.Distance(UnitBase(point.First, 0).At, UnitBase(point.Second, 0).At) : 0f;
+                    context!.Set(call.Ints[0], (int)MathF.Round(length / Unit));
+                },
                 ["think/CAM_PERS(I)V"] = (_, call) => _perspective = context!.Value(call.Ints[0]) * 0.1f,
                 // CAM_LOCK holds the camera where it is now, in the point the mode names.
                 ["think/CAM_LOCK()V"] = (_, _) => Put(CameraPoint.At(_cameraMode is 1 or -2 ? _target : _eye)),
