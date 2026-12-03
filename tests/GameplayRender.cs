@@ -117,9 +117,9 @@ public partial class GameplayRender : Node
             // before it jumps to the battle's stage.
             title.Field.State.SetLocation(36);
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9001, 0);
-            // The longplay's cameras: the battle opens on event 4's still close shot of the party (a roll of 50 to 74
-            // of 100). The dice roll at a share of their range that gives this.
-            title.Session.Battle.Dice = new ShareDice(0.6);
+            // The longplay's cameras: the battle opens on event 4's swing in to a close shot of the party (a roll of 75
+            // or more of 100). The dice roll at a share of their range that gives this.
+            title.Session.Battle.Dice = new ShareDice(0.8);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9001.");
             // The encounter swirl twists the field's last picture while the battle loads; the battle begins as it unwinds.
             for (int wait = 0; wait < 240 && !title.Session.Battle.Active; wait++) await Frames(1);

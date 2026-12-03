@@ -171,6 +171,18 @@ public sealed class BattleSession
     private int _cameraMode;
     private Vector3 _target, _eye, _targetFrom, _eyeFrom, _targetTo, _eyeTo;
     private int _targetFrames, _targetElapsed, _eyeFrames, _eyeElapsed;
+    /// <summary>
+    /// How each point's move goes (CAM_MOVE's first two operands, MCamMove_Coord's path and curve): the point the move
+    /// swings round, or null for a straight line, and the curve its share of the way follows.
+    /// </summary>
+    private Vector3? _targetAround, _eyeAround;
+    private int _targetCurve, _eyeCurve;
+
+    /// <summary>
+    /// Our frames to one step of the battle's camera (MCamExec), which moves at 30 steps a second: map 1's opening
+    /// swing, 100 steps, runs from 878.0 s to 881.3 s of the longplay.
+    /// </summary>
+    private const int CameraStepFrames = 2;
 
     /// <summary>
     /// The battle camera's eye and target in battle space, and its vertical field of view in degrees; null while the
@@ -578,10 +590,37 @@ public sealed class BattleSession
         }
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
         if (Message != null) _messageTyped++;
-        if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Vector3.Lerp(_targetFrom, _targetTo, ++_targetElapsed / (float)_targetFrames);
-        if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Vector3.Lerp(_eyeFrom, _eyeTo, ++_eyeElapsed / (float)_eyeFrames);
+        if (_targetFrames > 0 && _targetElapsed < _targetFrames) _target = Moved(_targetFrom, _targetTo, _targetAround, _targetCurve, ++_targetElapsed, _targetFrames);
+        if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eye = Moved(_eyeFrom, _eyeTo, _eyeAround, _eyeCurve, ++_eyeElapsed, _eyeFrames);
         if (_camera != null) View = (_eye, _target, VerticalField);
         if (!_active && !Busy) Withdraw();
+    }
+
+    /// <summary>
+    /// Where a moving camera point stands <paramref name="elapsed"/> frames into a move of <paramref name="frames"/>
+    /// (MCamMoveProc_Coord). The share of the way follows the move's curve (MCamMoveProc_CalcRatio): 0 evenly, 1
+    /// easing in and out, 2 easing in, 3 easing out. A straight move goes along the line; a swinging one turns its
+    /// bearing and slope from the point it swings round and changes its distance from it, each by that share, the
+    /// turns the short way round. Map 1's opening (event 4's last branch) swings both points so, over 100 steps.
+    /// </summary>
+    private static Vector3 Moved(Vector3 from, Vector3 to, Vector3? around, int curve, int elapsed, int frames)
+    {
+        float share = elapsed / (float)frames;
+        share = curve switch
+        {
+            1 => (1f - MathF.Cos(MathF.PI * share)) * 0.5f,
+            2 => 1f - MathF.Cos(MathF.PI * 0.5f * share),
+            3 => MathF.Sin(MathF.PI * 0.5f * share),
+            _ => share,
+        };
+        if (around is not { } centre) return Vector3.Lerp(from, to, share);
+        static (float Bearing, float Slope, float Length) Polar(Vector3 offset) =>
+            (MathF.Atan2(offset.X, offset.Z), MathF.Atan2(offset.Y, MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z)), offset.Length());
+        static float Turn(float a, float b) => MathF.IEEERemainder(b - a, MathF.Tau);
+        var (b0, s0, l0) = Polar(from - centre);
+        var (b1, s1, l1) = Polar(to - centre);
+        float bearing = b0 + Turn(b0, b1) * share, slope = s0 + Turn(s0, s1) * share, length = l0 + (l1 - l0) * share;
+        return centre + length * new Vector3(MathF.Sin(bearing) * MathF.Cos(slope), MathF.Sin(slope), MathF.Cos(bearing) * MathF.Cos(slope));
     }
 
     /// <summary>The player confirms: a message that waits for the button goes on.</summary>
@@ -673,9 +712,9 @@ public sealed class BattleSession
             const float Unit = 0.01f;
             ThinkContext? context = null;
             // A fixed point (CAM_SET_POS) is measured with the enemies toward -x: the battle space the units stand in,
-            // turned half round. Map 1's opening (event 4, its third branch) then holds Shion near and KOS-MOS behind
-            // her with the enemies out of sight, the longplay's close shot (880 s).
-            Vector3 Point(NativeCall call) => new Vector3(-context!.Value(call.Ints[0]), context.Value(call.Ints[1]), -context.Value(call.Ints[2])) * Unit;
+            // mirrored across its z axis. Map 1's opening (event 4, its last branch) then swings toward Shion near and
+            // KOS-MOS behind her with the enemies out of sight, the longplay's close shot (880 s).
+            Vector3 Point(NativeCall call) => new Vector3(-context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2])) * Unit;
             void SetBase((Vector3 At, float Angle) b)
             {
                 if (_cameraMode is 1 or -2) _targetBase = b; else _eyeBase = b;
@@ -730,13 +769,17 @@ public sealed class BattleSession
                 // CAM_LOCK holds the camera where it is now, in the point the mode names.
                 ["think/CAM_LOCK()V"] = (_, _) => Put(_cameraMode is 1 or -2 ? _target : _eye),
                 ["think/CAM_MOVE_STOP()V"] = (_, _) => { _targetFrames = 0; _eyeFrames = 0; },
-                // CAM_MOVE's last operand chooses what moves (0: the point the move mode names), its third how many frames.
+                // CAM_MOVE (cmdCamMove, MCamMove_Coord): its first operand the path (1 swings the point round the other
+                // point as it stands when the move begins, 0 goes straight), its second the curve, its third how many
+                // of the camera's steps, its last what moves (0: the point the move mode names).
                 ["think/CAM_MOVE(IIIII)V"] = (_, call) =>
                 {
-                    int frames = Math.Max(1, context!.Value(call.Ints[2]));
+                    int frames = CameraStepFrames * Math.Max(1, context!.Value(call.Ints[2]));
                     if (context.Value(call.Ints[4]) != 0) return;
-                    if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; }
-                    else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; }
+                    bool swing = context.Value(call.Ints[0]) == 1;
+                    int curve = context.Value(call.Ints[1]);
+                    if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; _targetAround = swing ? _eye : null; _targetCurve = curve; }
+                    else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; _eyeAround = swing ? _target : null; _eyeCurve = curve; }
                 },
                 ["think/UNITPARA_GET(III)V"] = (_, call) => context!.Set(call.Ints[0], UnitParameter(context.Value(call.Ints[2]), call.Ints[1])),
                 // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
