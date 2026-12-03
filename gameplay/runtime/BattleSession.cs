@@ -65,6 +65,8 @@ public sealed class BattleSession
     /// <summary>A member's line on the result screen: what it stands at after the battle and what it took.</summary>
     private readonly record struct ResultRow(int Character, int Level, int Hp, int MaxHp, int Ep, int MaxEp, int Next, int Experience, int Tech, int Ether, int Skill, RetailUnitTable.Gain Gain);
     private readonly List<ResultRow> _resultRows = new();
+    /// <summary>The menus' background behind the result screen, while it shows.</summary>
+    private RetailMenuBackdrop? _resultBackdrop;
 
     /// <summary>The event slot drum's turn (0xa5a2ec), which menuATBObj moves toward the slot's quarter turn.</summary>
     private float _drumAngle = 3 * MathF.PI / 2;
@@ -735,7 +737,7 @@ public sealed class BattleSession
         if (!_active && !Busy) return;
         if (_active) _battleFrames++;
         if (_resultPage > 0) _resultFrames++;
-        else if (_resultPending && _showFrames == 0 && _shows.Count == 0) { _resultPending = false; _resultPage = 1; _resultFrames = 0; }
+        else if (_resultPending && _showFrames == 0 && _shows.Count == 0) { _resultPending = false; _resultPage = 1; _resultFrames = 0; _resultBackdrop = new RetailMenuBackdrop(Random.Shared); }
         if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
         if ((_statusFrame & 1) == 0)
             for (int index = _figures.Count - 1; index >= 0; index--)
@@ -1779,9 +1781,12 @@ public sealed class BattleSession
         if (_resultPage > 0)
         {
             ResultScreen();
+            // SeisanDisp draws the menus' background (MenuBgTaskMain) behind the windows from the screen's first frame.
+            if (_resultFrames >= ResultShown) _resultBackdrop?.Show(field, _resultFrames - ResultShown);
             ShowStatus(field);
             return;
         }
+        if (_resultBackdrop != null) { RetailMenuBackdrop.Hide(field); _resultBackdrop = null; }
         var active = _turnShown is { } shown && _party.Contains(shown) && shown.Alive ? shown : ActivePartyMember();
         // The map opens (menuMapHSet 0, half-height 64) while a party member's command is being chosen and folds to 20
         // once it runs and through the enemies' turns (menuMapHSet 1); menuATBObj moves it 8 a frame. The commands, the
@@ -1988,10 +1993,10 @@ public sealed class BattleSession
 
     /// <summary>
     /// The result screen's timing from its first frame: its windows slide in from where they start (tskSeisanStatus:
-    /// the members' from 672 to the right, the party's from 64 above), the scene behind comes up 16 frames in, and the
-    /// figures count from 50 frames in, as the longplay's (973.73 s; the background 974.0 s, the count 974.575 s).
+    /// the members' from 672 to the right, the party's from 64 above), and the figures count from 50 frames
+    /// in, as the longplay's (973.73 s; the count 974.575 s).
     /// </summary>
-    private const int ResultSlideFrom = 672, ResultPartyFrom = -64, ResultBackdrop = 16, ResultCount = 50, ResultSettled = 26;
+    private const int ResultSlideFrom = 672, ResultPartyFrom = -64, ResultCount = 50, ResultSettled = 26;
 
     /// <summary>
     /// Where a sliding window stands after <paramref name="steps"/> of the screen's 30 Hz steps (MoveSlide with 3): each
@@ -2112,10 +2117,9 @@ public sealed class BattleSession
         }
         static string Pad(int value, int digits) => Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1).ToString(new string('0', digits), System.Globalization.CultureInfo.InvariantCulture);
 
-        // SeisanInit copies the battle's last frame (endPrintDirectFrameCopy) and draws it darkened behind the windows
-        // (endBackTexDraw): the scene still standing behind the screen, darkened, takes its place.
+        // Behind the windows: SeisanInit's copy of the battle's last frame, already black, fading on to black
+        // (endBackTexDraw), and the menus' background (RetailMenuBackdrop), drawn in Present.
         int shown = _resultFrames - ResultShown;
-        Quad("", 0, 0, 512, 448, shown < ResultBackdrop ? new System.Numerics.Vector4(0f, 0f, 0f, 1f) : new System.Numerics.Vector4(0.07f, 0.07f, 0.07f, 0.98f));
         slideY = Slid(ResultPartyFrom, shown / 2);
         var title = new System.Numerics.Vector4(0.02f, 0.16f, 0.24f, 1f);
         // The party's window: the clear time and the purse.
@@ -2305,6 +2309,8 @@ public sealed class BattleSession
     private void Withdraw()
     {
         _statusField?.HideScreenQuads("battle_status");
+        if (_statusField != null && _resultBackdrop != null) RetailMenuBackdrop.Hide(_statusField);
+        _resultBackdrop = null;
     }
 
     private void End(BattleOutcome outcome)
