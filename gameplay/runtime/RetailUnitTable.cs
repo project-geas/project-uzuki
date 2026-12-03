@@ -199,6 +199,19 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// The camera event technique <paramref name="technique"/> starts as it is used (scenarioCam): none for a special or
+    /// another whose record's byte 0x11 is 2 or 6, or whose first byte has bit 4; else event 2 when that byte's low two
+    /// bits are 0 and event 3 when they are 1.
+    /// </summary>
+    public int CameraEvent(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd) return 2;
+        if (_data[at + 0x11] is 2 or 6 || (_data[at] & 0x10) != 0) return 0;
+        return (_data[at] & 3) switch { 0 => 2, 1 => 3, _ => 0 };
+    }
+
+    /// <summary>
     /// Whether technique <paramref name="technique"/> is a special one: its record's sixth byte, which the battle
     /// overlay's menuKeyGuideHelp reads to draw its command bar pink instead of blue.
     /// </summary>

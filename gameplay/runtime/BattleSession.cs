@@ -539,7 +539,15 @@ public sealed class BattleSession
     private BattleCombatant? _turnShown;
 
     /// <summary>The motion a special's user charges in, and the frames the charge lasts before its own motion.</summary>
-    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 64;
+    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 58;
+
+    /// <summary>
+    /// The frames between a combo's later technique being chosen, as the one before it ends, and its motion: the
+    /// longplay's Power Kick strikes about 62 frames after its list shows (940.6 s), its motion's strike 16 in. A
+    /// special charges after the first technique's lead instead: Lightning Blast's ring rises 44 frames after Power
+    /// Kick ends.
+    /// </summary>
+    private const int FollowLeadFrames = 44;
 
     /// <summary>The frames a technique's user stands between its choosing and its motion.</summary>
     private const int TechniqueLeadFrames = 20;
@@ -626,7 +634,7 @@ public sealed class BattleSession
     /// </remarks>
     private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true)
     {
-        bool special = technique > 0 && _state?.Units is { } units && units.Special(technique);
+        int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
         string? pack = technique > 0 && _state?.Units is { } packs ? SpecialPack(packs.MotionPack(technique)) : null;
@@ -646,7 +654,9 @@ public sealed class BattleSession
         // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
         // changes (924.3 s), 50 of them its motion's.
         var keys = _comboKeys.ToArray();
-        _shows.Enqueue((special ? 3 : 2, actor, technique, target, technique > 0 && lead ? TechniqueLeadFrames : 0, () =>
+        // The list offers the next step as the technique is chosen; its camera starts with its motion, a lead later
+        // (the longplay's combo cuts to Knuckle 42 frames after the list changes, 940.6 s).
+        _shows.Enqueue((0, actor, technique, target, technique > 0 ? (lead || pack != null ? TechniqueLeadFrames : FollowLeadFrames) : 0, () =>
         {
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
             if (_party.Contains(actor) && keys.Length is 1 or 2) (_comboMember, _comboShown) = (actor, keys);
@@ -655,13 +665,13 @@ public sealed class BattleSession
         // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its first decoration
         // while its pack loads. The longplay's Shion stands in a ring of light from 944.3 s to the close-up at 945.4 s.
         if (pack != null)
-            _shows.Enqueue((0, null, 0, null, SpecialChargeFrames, () =>
+            _shows.Enqueue((camera, actor, technique, target, SpecialChargeFrames, () =>
             {
                 Play(actor, SpecialChargeMotion);
                 if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
                     _effectsStarted.Add((decoration, charging, charging));
             }));
-        _shows.Enqueue((0, null, 0, null, at, () =>
+        _shows.Enqueue((pack != null ? 0 : camera, actor, technique, target, at, () =>
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
             Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
