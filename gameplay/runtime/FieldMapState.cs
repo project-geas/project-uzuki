@@ -3209,7 +3209,9 @@ public sealed class FieldMapState
         // The retail's own objects name models the disc holds no model of: the trigger it keeps for itself, the doors
         // and the crane. Small ids (< 0x5000) are script-local object/trigger ids, not model ids (which collide with
         // char/pc/* in models.json); only object-range ids (>= 0x5000, obj/*) carry a drawn map-object model.
-        string? model = id >= 0x5000 ? _catalog?.Model(id) : null;
+        // Unit_CreateUwamono loads no model of its own for the item boxes and their contents (0x7000 to 0x7013): the
+        // box routine draws those (place 260's gold bag, 0x700b, stays unseen in its closed box).
+        string? model = id >= 0x5000 && id is not (>= 0x7000 and <= 0x7013) ? _catalog?.Model(id) : null;
         var actor = new FieldActor { Model = model ?? "", ModelId = id, Serial = _cast.Count + 1, Breakable = true };
         _cast[peer] = actor;
         _loaded.Add((peer, actor));
