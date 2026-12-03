@@ -1597,8 +1597,11 @@ public sealed class FieldMapState
 
     private IAudioHost? _audio;
 
-    /// <summary>Whether the field minimap/radar HUD is shown (<c>Chr.dispRadar</c>).</summary>
-    public bool RadarVisible { get; private set; } = true;
+    /// <summary>
+    /// The actors kept off the radar: <c>Chr.dispRadar(false)</c> sets the character's own 0x80 flag, which takes its
+    /// dot off the radar (place 250 hides one of its characters this way); the radar itself stays.
+    /// </summary>
+    private readonly HashSet<FieldActor> _offRadar = new();
 
     /// <summary>Last sound effect id triggered by <c>Sound.effectPlay</c>, and field movie state (<c>Movie.init/update</c>).</summary>
     public int LastSoundEffect { get; private set; }
@@ -1688,7 +1691,7 @@ public sealed class FieldMapState
     {
         _overlay?.ClearCircles();
         if (_portableField == null) return;
-        if (!_visible || !RadarVisible || _catalog == null || _loadImage == null)
+        if (!_visible || _catalog == null || _loadImage == null)
         {
             _portableField.HideScreenQuads("radar");
             return;
@@ -1714,7 +1717,7 @@ public sealed class FieldMapState
         var origin = CurrentPlayerPosition();
         foreach (var (_, actor) in _loaded)
         {
-            if (actor.Gone || !actor.Visible) continue;
+            if (actor.Gone || !actor.Visible || _offRadar.Contains(actor)) continue;
             var pos = WorldPosition(actor);
             float dx = (pos.X - origin.X) * RadarUnit, dz = (pos.Z - origin.Z) * RadarUnit;
             if (MathF.Abs(dx) > 56f || MathF.Abs(dz) > 48f) continue;
@@ -2590,6 +2593,7 @@ public sealed class FieldMapState
         _actors.Clear();
         _missing.Clear();
         _loaded.Clear();
+        _offRadar.Clear();
         _cast.Clear();
         _touching.Clear();
         _splines.Clear();
@@ -2811,7 +2815,11 @@ public sealed class FieldMapState
             ["xeno/Chr.touchto(Ljava/lang/String;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.TouchHandler = call.References[0] as string ?? ""; },
             ["xeno/Chr.hairStop(II)V"] = static (_, _) => { },
             ["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { },
-            ["xeno/Chr.dispRadar(Z)V"] = (_, call) => { RadarVisible = call.Ints[0] != 0; UpdateRadar(); },
+            ["xeno/Chr.dispRadar(Z)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor) return;
+                if (call.Ints[0] != 0) _offRadar.Remove(actor); else _offRadar.Add(actor);
+            },
             ["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = static (_, _) => { },
             ["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = static (_, call) => call.Reference = null,
             ["xeno/Stage.renderCommand(I)V"] = (_, call) => RenderLevel = call.Ints[0],
