@@ -82,8 +82,7 @@ public sealed class FieldMapState
     private readonly Dictionary<int, (float Move, float Angle)> _cameraHokan = new();
     private readonly Dictionary<int, (int Mask, Vector3 Point)> _cameraLock = new();
     private readonly Dictionary<int, bool> _cameraPedestalHokan = new();
-    private readonly Dictionary<int, (Vector4 Colour, float Near, float Far)> _fogs = new();
-    private readonly Dictionary<int, float> _fogMaxDensity = new();
+    private readonly Dictionary<int, RetailFog> _fogs = new();
     private readonly Dictionary<int, int[]> _mapGroups = new();
     private readonly Dictionary<string, Dictionary<int, int[]>> _actorGroups = new();
     private readonly HashSet<int> _hiddenMapGroups = new();
@@ -325,7 +324,7 @@ public sealed class FieldMapState
     public IReadOnlyDictionary<int, LightSet> Lights => _lights;
 
     /// <summary>The fog the stage script set, by the camera it belongs to.</summary>
-    public IReadOnlyDictionary<int, (Vector4 Colour, float Near, float Far)> Fogs => _fogs;
+    public IReadOnlyDictionary<int, RetailFog> Fogs => _fogs;
 
     /// <summary>The cameras the stage script set, by the number it named them with.</summary>
     public IReadOnlyDictionary<int, CameraPreset> Cameras => _cameras;
@@ -1405,19 +1404,7 @@ public sealed class FieldMapState
     private void ApplyFog(int camera)
     {
         if (_portableField == null) return;
-        if (_fogs.TryGetValue(camera, out var fog) && fog.Far > fog.Near)
-        {
-            float maxDensity = _fogMaxDensity.TryGetValue(camera, out var d) ? d : 1f;
-            if (maxDensity <= 0.001f)
-            {
-                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
-                return;
-            }
-            float effectiveFar = fog.Near + (fog.Far - fog.Near) / Math.Clamp(maxDensity, 0.05f, 1f);
-            _portableField.SetDepthFog(ToRgba32(fog.Colour), fog.Near, effectiveFar, affectBackground: false);
-        }
-        else
-            _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
+        (_fogs.TryGetValue(camera, out var fog) ? fog : default).Apply(_portableField);
     }
 
     /// <summary>
@@ -2611,7 +2598,6 @@ public sealed class FieldMapState
         _lights.Clear();
         ResetGlobalPointLights();
         _fogs.Clear();
-        _fogMaxDensity.Clear();
         _cameras.Clear();
         _cameraHokan.Clear();
         _cameraLock.Clear();
@@ -2856,7 +2842,7 @@ public sealed class FieldMapState
                 _portableField?.SetCameraPerspective(_cameraFov, _cameraNear, _cameraFar);
             },
             ["xeno/Camera.setMode(I)V"] = (_, call) => _cameraMode = call.Ints[0],
-            ["xeno/Camera.resetFog(I)V"] = (_, call) => { _fogs.Remove(call.Ints[0]); _fogMaxDensity.Remove(call.Ints[0]); if (call.Ints[0] == _camera) ApplyFog(_camera); },
+            ["xeno/Camera.resetFog(I)V"] = (_, call) => { _fogs.Remove(call.Ints[0]); if (call.Ints[0] == _camera) ApplyFog(_camera); },
             ["xeno/Camera.change()V"] = (_, _) => { _scriptedCamera = true; ApplyScriptedCamera(); },
             ["xeno/Camera.changeID(III)V"] = (_, call) => { _scriptedCamera = false; UseCamera(call.Ints[0]); },
             ["xeno/Camera.start(ILjava/lang/Object;)V"] = static (_, _) => { },
@@ -3067,12 +3053,9 @@ public sealed class FieldMapState
     /// <summary>The fog of one of the stage's cameras: its near and far distance, max density, and colour.</summary>
     private void Fog(NativeCall call)
     {
-        int camera = call.Ints[0];
-        float near = call.Floats[0], far = call.Floats[1], maxDensity = call.Floats[3];
-        var colour = new Vector4(call.Ints[1] / 255f, call.Ints[2] / 255f, call.Ints[3] / 255f, call.Ints[4] / 255f);
-        if (near <= 0f && far <= 0f) { _fogs.Remove(camera); _fogMaxDensity.Remove(camera); return; }
-        _fogs[camera] = (colour, near, far);
-        _fogMaxDensity[camera] = maxDensity > 0f ? maxDensity : 1f;
+        var fog = RetailFog.Of(call);
+        if (fog.Shown) _fogs[call.Ints[0]] = fog;
+        else _fogs.Remove(call.Ints[0]);
     }
 
     /// <summary>Lights the map as the stage script lights it.</summary>

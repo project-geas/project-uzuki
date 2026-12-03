@@ -5,6 +5,7 @@ using Godot;
 using Wol.Engine.Audio;
 using Wol.Engine.Display;
 using Wol.Engine.World;
+using Wol.Games.Saga.Runtime;
 using Wol.Games.Saga.Installation;
 using NumVector3 = System.Numerics.Vector3;
 using NumVector4 = System.Numerics.Vector4;
@@ -42,7 +43,7 @@ public partial class FieldMap : Node3D
     public int RenderLevel => Core.RenderLevel;
     public IReadOnlyList<int> Missing => Core.Missing;
     public IReadOnlyDictionary<int, FieldMapState.LightSet> Lights => Core.Lights;
-    public IReadOnlyDictionary<int, (NumVector4 Colour, float Near, float Far)> Fogs => Core.Fogs;
+    public IReadOnlyDictionary<int, RetailFog> Fogs => Core.Fogs;
     public IReadOnlyDictionary<int, FieldMapState.CameraPreset> Cameras => Core.Cameras;
     public int Camera => Core.Camera;
     public bool HasControl => Core.HasControl;

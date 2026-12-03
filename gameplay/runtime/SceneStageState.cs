@@ -1629,21 +1629,7 @@ public sealed class SceneStageState
         else _playFrame = MathF.Min(_playFrame + _playSpeed, _playEnd);
     }
 
-    private void SetFog(NativeCall call)
-    {
-        float near = call.Floats[0], far = call.Floats[1], maxDensity = call.Floats[3];
-        var colour = new Rgba32((byte)Math.Clamp(call.Ints[1], 0, 255), (byte)Math.Clamp(call.Ints[2], 0, 255), (byte)Math.Clamp(call.Ints[3], 0, 255), (byte)Math.Clamp(call.Ints[4], 0, 255));
-        if (far > near)
-        {
-            if (maxDensity <= 0.001f && call.Floats[2] <= 0.001f)
-            {
-                _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f, affectBackground: false);
-                return;
-            }
-            float effectiveFar = near + (far - near) / Math.Clamp(maxDensity > 0f ? maxDensity : 1f, 0.05f, 1f);
-            _portableField.SetDepthFog(colour, near, effectiveFar, affectBackground: false);
-        }
-    }
+    private void SetFog(NativeCall call) => RetailFog.Of(call).Apply(_portableField);
 
     private void SetStageVisible(int group, bool visible)
     {
