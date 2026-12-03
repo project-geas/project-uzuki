@@ -796,9 +796,11 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// Where the battle is fought on the field, and which way: the centre between the player and the enemy the party met,
-    /// and the direction from the player toward it. The retail fights on a battle map of its own (yamamoto/map/mapNNN.bin)
-    /// whose origin is the centre of its place table; the field stands in for it here.
+    /// Where the battle is fought on the field, and which way. The retail fights on a battle map of its own
+    /// (yamamoto/map/mapNNN.bin) whose origin is the centre of its place table. A <c>JumpBattle</c> stage is that map:
+    /// the battle stands at the field's origin with x toward the enemies, as the longplay's tutorial floor shows it
+    /// (stage 9001, its logo's arc behind KOS-MOS). Elsewhere the field stands in for it: the centre between the player
+    /// and the enemy the party met, and the direction from the player toward it.
     /// </summary>
     /// <remarks>
     /// The frame is taken once, when the battle stands its units, and held until the battle ends: the battle moves the
@@ -807,6 +809,7 @@ public sealed class FieldMapState
     private (Vector3 Centre, Vector3 Toward) BattleFrame()
     {
         if (_battleFrame is { } held) return held;
+        if (_battleOnStage) return (Vector3.Zero, Vector3.UnitX);
         Vector3 playerPos = _playerId >= 0 && _portableField != null && _portableField.HasActor(_playerId.ToString())
             ? _portableField.ActorPosition(_playerId.ToString())
             : PlayerPosition?.Position ?? Vector3.Zero;
@@ -861,6 +864,9 @@ public sealed class FieldMapState
 
     /// <summary>Where the battle being fought stands on the field and which way it faces, while it is fought.</summary>
     private (Vector3 Centre, Vector3 Toward)? _battleFrame;
+
+    /// <summary>Whether the battle was begun by a <c>JumpBattle</c> stage, whose field is the battle's own map.</summary>
+    private bool _battleOnStage;
 
     /// <summary>The battle's own actors, which leave when it ends, and where the player stood before it.</summary>
     private readonly List<string> _battleActors = new();
@@ -1999,6 +2005,7 @@ public sealed class FieldMapState
             if (!actor.Visible && (mode & JumpBattleFlag) != 0)
             {
                 PendingBattle = new BattleTrigger(group, mode, actor);
+                _battleOnStage = true;
                 return;
             }
             if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0) continue;
@@ -2007,6 +2014,7 @@ public sealed class FieldMapState
             if (dx * dx + dz * dz <= EncounterDistance * EncounterDistance)
             {
                 PendingBattle = new BattleTrigger(group, mode, actor);
+                _battleOnStage = false;
                 return;
             }
         }
