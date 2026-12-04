@@ -1047,7 +1047,9 @@ public sealed class BattleSession
             bool first = hit == 0, last = hit == shown;
             _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit]), () =>
             {
-                Play(target, 4);
+                // Each strike plays the target's damage motion (unitCmdDmg): 4, or 5 for a critical one, whose result
+                // calcCrit marks (0x100) and calcDmg hands on as the damage's kind.
+                Play(target, critical ? 5 : 4);
                 if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
