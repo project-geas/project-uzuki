@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 67;
+    public const int Schema = 68;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -704,7 +704,7 @@ public sealed class RetailInstallation
                     // The effects a unit leaves the battle in (sefCnvDeathEffectNo): def004 to def012 and the bosses' own.
                     for (int death = 2603; death < 2612; death++) effects.Add(death);
                     // The effects a member's special starts with (decoEffCall): the table at 0xa3d6e0 names a character
-                    // and its two, three words a row until a zero; Shion's charge before Lightning Blast is 2501.
+                    // and its two (kinds 0 and 1), three words a row until a zero; Shion's charge before Lightning Blast, kind 1, is 2504.
                     var decorations = new List<string>();
                     for (int row = 0; ; row++)
                     {

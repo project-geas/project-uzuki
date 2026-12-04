@@ -332,7 +332,10 @@ public sealed class BattleSession
     private Vector3 Place(in CameraPoint point)
     {
         var (at, angle) = Base(point);
-        if (!point.Angled) return at + Turned(point.Offset, angle);
+        // Battle space is the retail's mirrored across its z axis, so a shift turned with the base crosses to the other
+        // side: Lightning Blast's wide shot (c_so07, from Shion's point 3 shifted −300 across) then looks past her far
+        // shoulder away from KOS-MOS, as the longplay's does at 947.6 s.
+        if (!point.Angled) return at + Turned(point.Offset with { X = -point.Offset.X }, angle);
         float turn = angle - point.Turn;
         return at + point.Length * new Vector3(MathF.Sin(turn) * MathF.Cos(point.Rise), MathF.Sin(point.Rise), MathF.Cos(turn) * MathF.Cos(point.Rise));
     }
@@ -396,6 +399,121 @@ public sealed class BattleSession
     }
 
     private readonly List<(int Effect, int Source, int Target)> _effectsStarted = new();
+
+    /// <summary>
+    /// Starts an effect (scenarioEffCall, decoEffCall) by its number, the unit that uses it and the unit it reaches,
+    /// numbered among the party and then the enemies; an effect that holds a camera takes the battle's camera with it
+    /// (sefCreateScheduler2's sdvSelectCamera, which the battle turns on in sefInitEffectBattle).
+    /// </summary>
+    private void StartEffect(int effect, int source, int target)
+    {
+        _effectsStarted.Add((effect, source, target));
+        if (_catalog?.Effect(effect)?.Cameras is not { Count: > 0 } cameras) return;
+        // In a battle with a boss among its enemies (sefSetupEnemy's sefIsBossID: monsters 151 to 186) an effect takes
+        // its fifth camera when it holds one; otherwise a roll of a hundred takes the first of the other four places
+        // whose running share it falls under.
+        EffectDefinition.Camera? chosen = null;
+        int roll = Dice.Next(100);
+        if (_enemies.Any(enemy => enemy.CharacterId is >= 151 and <= 186) && cameras.Count > 4 && cameras[4] != null) chosen = cameras[4];
+        else
+        {
+            int share = 0;
+            for (int place = 0; place < Math.Min(4, cameras.Count); place++)
+            {
+                share += cameras[place]?.Weight ?? 0;
+                if (cameras[place] != null && roll < share) { chosen = cameras[place]; break; }
+            }
+        }
+        if (chosen == null) return;
+        _effectCamera = (chosen, source, target);
+        _effectCameraKeys = new int[3];
+        _effectCameraStep = 0;
+        _effectCameraFrames = 0;
+        StepEffectCamera();
+    }
+
+    /// <summary>The camera an effect drives, with the unit that uses the effect and the unit it reaches; null when none does.</summary>
+    private (EffectDefinition.Camera Camera, int Source, int Target)? _effectCamera;
+    /// <summary>The next key of the effect camera's eye, target and lens, the camera steps it has run and our frames.</summary>
+    private int[] _effectCameraKeys = new int[3];
+    private int _effectCameraStep, _effectCameraFrames;
+    /// <summary>The lens's move toward its next key's field of view.</summary>
+    private float _lensFrom, _lensTo;
+    private int _lensFrames, _lensElapsed;
+
+    /// <summary>
+    /// One step of an effect's camera (sdvScheduleCamera, sdvProgressKey, sdvProgressPrm): each track that reaches its
+    /// next key puts its point there when it is the first key, the last or a key with no time to its next, and moves it
+    /// toward the next key over the steps between them, along the path and curve the key names (MCamSet, MCamMove).
+    /// </summary>
+    private void StepEffectCamera()
+    {
+        if (_effectCamera is not { } running) return;
+        var (camera, source, target) = running;
+        var tracks = new[] { camera.Eye, camera.Target, camera.Lens };
+        bool done = true;
+        for (int track = 0; track < 3; track++)
+        {
+            var keys = tracks[track];
+            int index = _effectCameraKeys[track];
+            if (index < keys.Count) done = false;
+            if (index >= keys.Count || _effectCameraStep < keys[index][0]) continue;
+            _effectCameraKeys[track] = index + 1;
+            int[] key = keys[index];
+            int[]? next = index + 1 < keys.Count ? keys[index + 1] : null;
+            int steps = next != null ? next[0] - key[0] : 0;
+            bool put = index == 0 || next == null || steps <= 0;
+            if (track == 2)
+            {
+                // The lens: its field of view (degrees); the bank the battle camera leaves level, as CAM_BANK.
+                if (put) { _perspective = key[2]; _lensFrames = 0; }
+                if (next != null && steps > 0) { _lensFrom = _perspective; _lensTo = next[2]; _lensFrames = CameraStepFrames * steps; _lensElapsed = 0; }
+                continue;
+            }
+            bool eye = track == 0;
+            if (put)
+            {
+                var point = EffectCameraPoint(key, source, target);
+                if (eye) { _eyePoint = point; _eye = Place(point); _eyeFrames = 0; }
+                else { _targetPoint = point; _target = Place(point); _targetFrames = 0; }
+            }
+            if (next == null || steps <= 0) continue;
+            var to = EffectCameraPoint(next, source, target);
+            bool swing = (sbyte)(key[1] >> 8) == 1;
+            int curve = key[1] & 0xff;
+            if (eye) { _eyeTo = to; _eyeFrom = _eye; _eyeFrames = CameraStepFrames * steps; _eyeElapsed = 0; _eyeAround = swing ? _target : null; _eyeCurve = curve; }
+            else { _targetTo = to; _targetFrom = _target; _targetFrames = CameraStepFrames * steps; _targetElapsed = 0; _targetAround = swing ? _eye : null; _targetCurve = curve; }
+        }
+        _effectCameraStep++;
+        if (done) _effectCamera = null;
+    }
+
+    /// <summary>
+    /// The camera point an effect camera's key names (sdvSetCameraParam, sdvSetCameraOffset): a fixed point in
+    /// hundredths, measured as the camera program's are; the user or the unit it reaches (0x100, 0x200), at a null point
+    /// of it (plus 1 to 16), or the reached unit's damage point (0x211: null 16 for a small unit, else 15); or the way
+    /// between the two (0x20, 0x21), halfway, at their null 15. Then a shift in hundredths turned with the base (offset
+    /// kind 1), or a length in hundredths raised and turned by degrees (kind 2).
+    /// </summary>
+    private CameraPoint EffectCameraPoint(int[] key, int source, int target)
+    {
+        const float Unit = 0.01f;
+        int kind = key[7];
+        var point = kind switch
+        {
+            >= 0x100 and <= 0x110 => new CameraPoint(Vector3.Zero, source, kind - 0x100, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false),
+            >= 0x200 and <= 0x210 => new CameraPoint(Vector3.Zero, target, kind - 0x200, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false),
+            0x211 => new CameraPoint(Vector3.Zero, target, UnitSize(target) < 2 ? 16 : 15, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false),
+            0x20 or 0x21 => new CameraPoint(Vector3.Zero, source, 15, target, 15, 0.5f, Vector3.Zero, 0f, 0f, 0f, false),
+            _ => CameraPoint.At(new Vector3(-key[4], key[5], key[6]) * Unit),
+        };
+        return key[11] switch
+        {
+            1 => point with { Offset = new Vector3(key[8], key[9], key[10]) * Unit },
+            2 => point with { Length = key[8] * Unit, Rise = key[9] * MathF.PI / 180f, Turn = key[10] * MathF.PI / 180f, Angled = true },
+            _ => point,
+        };
+    }
 
     public IReadOnlyList<(int Unit, int Motion, bool Loop, int Weapon, string? Pack)> TakeMotions()
     {
@@ -672,19 +790,23 @@ public sealed class BattleSession
             if (_party.Contains(actor) && keys.Length is 1 or 2) (_comboMember, _comboShown) = (actor, keys);
             else _comboMember = null;
         }));
-        // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its first decoration
+        // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its decoration of kind 1
         // while its pack loads. The longplay's Shion stands in a ring of light from 944.3 s to the close-up at 945.4 s.
         if (pack != null)
             _shows.Enqueue((camera, actor, technique, target, SpecialChargeFrames, () =>
             {
                 Play(actor, SpecialChargeMotion);
                 if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
-                    _effectsStarted.Add((decoration, charging, charging));
+                    StartEffect(decoration, charging, charging);
             }));
         _shows.Enqueue((pack != null ? 0 : camera, actor, technique, target, at, () =>
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
             Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
+            // A special's effect runs its own timeline from the motion's start, its camera with it (c_so07: the close-up
+            // from 945.27 s, the burst and the wide shot 72 steps on, 947.6 s).
+            if (pack != null && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
+                StartEffect(effect, user, reached);
         }));
         for (int hit = 0; hit < hits.Length; hit++)
         {
@@ -696,8 +818,8 @@ public sealed class BattleSession
             {
                 Play(target, 4);
                 if (!first) return;
-                if (effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
-                    _effectsStarted.Add((effect, source, reached));
+                if (pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                    StartEffect(effect, source, reached);
                 if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
                 if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
             }));
@@ -712,7 +834,7 @@ public sealed class BattleSession
             _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
             {
                 Play(target, 6);
-                if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) _effectsStarted.Add((DeathEffect(target), falls, falls));
+                if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
             }));
         }
         // A kill in the points slot names its multiplier on the banner (battleExecDead).
@@ -794,6 +916,7 @@ public sealed class BattleSession
         }
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
         if (Message != null) _messageTyped++;
+        if (_camera != null && _effectCamera != null && ++_effectCameraFrames % CameraStepFrames == 0) StepEffectCamera();
         if (_camera != null)
         {
             if (_targetFrames > 0 && _targetElapsed < _targetFrames)
@@ -809,6 +932,8 @@ public sealed class BattleSession
             }
             else _eye = Place(_eyePoint);
         }
+        if (_camera != null && _lensFrames > 0 && _lensElapsed < _lensFrames)
+            _perspective = _lensFrom + (_lensTo - _lensFrom) * (++_lensElapsed / (float)_lensFrames);
         if (_camera != null) View = (_eye, _target, VerticalField);
         if (!_active && !Busy) Withdraw();
     }
@@ -908,6 +1033,8 @@ public sealed class BattleSession
         _cameraMode = 0;
         _targetFrames = _eyeFrames = 0;
         _targetPoint = _eyePoint = _targetTo = _eyeTo = CameraPoint.At(Vector3.Zero);
+        _effectCamera = null;
+        _lensFrames = 0;
         _shows.Clear();
         _showFrames = 0;
         _motions.Clear();

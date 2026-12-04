@@ -261,12 +261,72 @@ public sealed class RetailEffect
         public byte[] Pixels { get; init; } = Array.Empty<byte>();
     }
 
-    private RetailEffect(string name, IReadOnlyList<Slot> slots, IReadOnlyList<Picture> pictures, IReadOnlyList<Model> models)
+    /// <summary>
+    /// A camera an effect may drive the battle's camera by (the scheduler record's camera table; sdvSelectCamera,
+    /// sdvProgressPrm): the chance of it in hundredths, and the keys of its eye, of the point it looks at and of its
+    /// lens, each key the words the retail keeps for it — the eye's and the target's twelve (frame; path and curve;
+    /// three values and the kind of the point; three values and the kind of its offset), the lens's four (frame, a
+    /// word, the field of view in degrees, the bank in degrees). Each list ends before its key at frame 0x400.
+    /// </summary>
+    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens);
+
+    /// <summary>
+    /// The cameras the effect's record offers, five places (a place may hold none): a roll of a hundred picks the first
+    /// place whose share it falls in, and a boss's effect takes the fifth when it holds one.
+    /// </summary>
+    public IReadOnlyList<Camera?> Cameras { get; }
+
+    private RetailEffect(string name, IReadOnlyList<Slot> slots, IReadOnlyList<Picture> pictures, IReadOnlyList<Model> models, IReadOnlyList<Camera?> cameras)
     {
         Name = name;
         Slots = slots;
         Pictures = pictures;
         Models = models;
+        Cameras = cameras;
+    }
+
+    /// <summary>The scheduler record the script runs: the first command's, or the variant's place in an EFFECT2 list.</summary>
+    private static int Record(ushort[] words, int variant)
+    {
+        if (words.Length < 10) return -1;
+        int record = words[8] switch
+        {
+            Effect => words[9],
+            // The list's length, then its records.
+            Effect2 => variant < words[9] && 10 + variant < words.Length ? words[10 + variant] : -1,
+            Effect3 => words[10],
+            _ => -1,
+        };
+        return record < words.Length ? record : -1;
+    }
+
+    /// <summary>The cameras of the record's camera table (its second word), none when it has no table.</summary>
+    private static IReadOnlyList<Camera?> ReadCameras(ushort[] words, int variant)
+    {
+        int record = Record(words, variant);
+        if (record < 0 || record + 1 >= words.Length || words[record + 1] == None) return Array.Empty<Camera?>();
+        int table = words[record + 1];
+        var cameras = new Camera?[5];
+        for (int place = 0; place < 5 && table + 2 * place + 1 < words.Length; place++)
+        {
+            int at = words[table + 2 * place];
+            if (at == None || at + 3 >= words.Length) continue;
+            IReadOnlyList<int[]> Keys(int track, int length)
+            {
+                var keys = new List<int[]>();
+                int key = words[at + track];
+                if (key == None) return keys;
+                for (; key + length <= words.Length && (short)words[key] is >= 0 and < 0x400; key += length)
+                {
+                    var values = new int[length];
+                    for (int i = 0; i < length; i++) values[i] = (short)words[key + i];
+                    keys.Add(values);
+                }
+                return keys;
+            }
+            cameras[place] = new Camera(words[table + 2 * place + 1], Keys(0, 12), Keys(1, 12), Keys(2, 4));
+        }
+        return cameras;
     }
 
     /// <summary>
@@ -392,7 +452,7 @@ public sealed class RetailEffect
                         Pixels = Pixels(image, table),
                     });
                 }
-        return new RetailEffect(name, slots, drawn, worn3d);
+        return new RetailEffect(name, slots, drawn, worn3d, ReadCameras(words, variant));
     }
 
     /// <summary>The name the installation holds a picture of the effect under.</summary>
@@ -406,17 +466,8 @@ public sealed class RetailEffect
     private static IReadOnlyList<Slot> ReadSlots(ushort[] words, int variant)
     {
         var slots = new List<Slot>();
-        if (words.Length < 10) return slots;
-        int opcode = words[8];
-        int record = opcode switch
-        {
-            Effect => words[9],
-            // The list's length, then its records.
-            Effect2 => variant < words[9] && 10 + variant < words.Length ? words[10 + variant] : -1,
-            Effect3 => words[10],
-            _ => -1,
-        };
-        if (record < 0 || record >= words.Length) return slots;
+        int record = Record(words, variant);
+        if (record < 0) return slots;
         // The scheduler record: four timelines and a list of the slots of the effect.
         int at = record + 4;
         while (at + 3 <= words.Length)
@@ -598,6 +649,16 @@ public sealed class RetailEffect
             });
         var models = new JsonArray();
         foreach (Model model in Models) models.Add(new JsonObject { ["id"] = model.Id, ["actor"] = model.Asset });
+        static JsonArray Keys(IReadOnlyList<int[]> keys) => new(keys.Select(key => (JsonNode)new JsonArray(key.Select(value => (JsonNode)value).ToArray())).ToArray());
+        var cameras = new JsonArray();
+        foreach (Camera? camera in Cameras)
+            cameras.Add(camera == null ? null : new JsonObject
+            {
+                ["weight"] = camera.Weight,
+                ["eye"] = Keys(camera.Eye),
+                ["target"] = Keys(camera.Target),
+                ["lens"] = Keys(camera.Lens),
+            });
         return new JsonObject
         {
             ["schema"] = 1,
@@ -605,6 +666,7 @@ public sealed class RetailEffect
             ["slots"] = slots,
             ["pictures"] = pictures,
             ["models"] = models,
+            ["cameras"] = cameras,
         };
     }
 

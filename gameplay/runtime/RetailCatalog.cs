@@ -236,12 +236,14 @@ public sealed class RetailCatalog : IDisposable
     /// table holds them; null when the installation holds none.
     /// </summary>
     /// <summary>
-    /// The effect decoration <paramref name="kind"/> (1 or 2) of character <paramref name="character"/> plays
-    /// (decoEffCall), or 0: Shion's charge before a special is her first.
+    /// The effect decoration <paramref name="kind"/> (0 or 1, decoEffCall's second operand, which reads the row's word
+    /// after the character plus the kind) of character <paramref name="character"/> plays, or 0: a special's charge
+    /// (scenarioBatExecPhase20, with motion 40) is kind 1, Shion's 2504 (deso04), which holds no camera, so the longplay
+    /// keeps the command view while she charges (944.3–945.27 s).
     /// </summary>
-    public int Decoration(int character, int kind) => kind is 1 or 2 && InstalledPath("battle/decorations") is { } path
+    public int Decoration(int character, int kind) => kind is 0 or 1 && InstalledPath("battle/decorations") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split(' ')).Where(row => row.Length == 3 && row[0] == character.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            .Select(row => int.Parse(row[kind], System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault()
+            .Select(row => int.Parse(row[kind + 1], System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault()
         : 0;
 
     /// <summary>

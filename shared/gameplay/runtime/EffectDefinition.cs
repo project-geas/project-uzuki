@@ -36,6 +36,19 @@ public sealed class EffectDefinition
     /// <summary>The models the particles are drawn as in place of a picture, by the reference worn pictures name them by: the actor asset of each.</summary>
     public IReadOnlyDictionary<int, string> Models { get; }
 
+    /// <summary>
+    /// A camera the effect drives the battle's camera by (sdvSelectCamera, sdvProgressPrm): its chance in hundredths and
+    /// the keys of its eye, its target and its lens, as the retail keeps them. An eye or target key: frame; path (high
+    /// byte) and curve (low byte) of the move to the next key; three values and the kind of the point (0 fixed, 0x100
+    /// the user and 0x200 the unit it reaches, plus a null point, 0x211 the reached unit's damage point, 0x20/0x21
+    /// between them); three values and the kind of its offset (1 a shift, 2 a length, a rise and a turn). A lens key:
+    /// frame, a word, the field of view and the bank, in degrees. The camera steps thirty times a second.
+    /// </summary>
+    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens);
+
+    /// <summary>The cameras the effect offers, in their five places (null for an empty one); none for most effects.</summary>
+    public IReadOnlyList<Camera?> Cameras { get; }
+
     /// <summary>A slot of the effect: the frame it starts at and the lines it makes.</summary>
     public sealed class Slot
     {
@@ -186,12 +199,13 @@ public sealed class EffectDefinition
         public string File { get; init; } = "";
     }
 
-    private EffectDefinition(string name, IReadOnlyList<Slot> slots, IReadOnlyDictionary<int, Picture> pictures, IReadOnlyDictionary<int, string> models)
+    private EffectDefinition(string name, IReadOnlyList<Slot> slots, IReadOnlyDictionary<int, Picture> pictures, IReadOnlyDictionary<int, string> models, IReadOnlyList<Camera?> cameras)
     {
         Name = name;
         Slots = slots;
         Pictures = pictures;
         Models = models;
+        Cameras = cameras;
     }
 
     /// <summary>Reads an effect from the installation's own document of it.</summary>
@@ -228,7 +242,13 @@ public sealed class EffectDefinition
         var models = new Dictionary<int, string>();
         if (document["models"] is JsonArray worn3d)
             foreach (var entry in worn3d) models[(int)entry!["id"]!] = (string)entry["actor"]!;
-        return new EffectDefinition((string)document["name"]!, slots, pictures, models);
+        var cameras = new List<Camera?>();
+        static IReadOnlyList<int[]> Keys(JsonNode? keys) =>
+            keys is JsonArray list ? list.Select(key => key!.AsArray().Select(value => (int)value!).ToArray()).ToList() : new List<int[]>();
+        if (document["cameras"] is JsonArray offered)
+            foreach (var entry in offered)
+                cameras.Add(entry is JsonObject camera ? new Camera((int)camera["weight"]!, Keys(camera["eye"]), Keys(camera["target"]), Keys(camera["lens"])) : null);
+        return new EffectDefinition((string)document["name"]!, slots, pictures, models, cameras);
     }
 
     /// <summary>Reads a line of an effect from the installation's own document of it.</summary>
