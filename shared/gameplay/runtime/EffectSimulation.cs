@@ -19,7 +19,8 @@ public readonly record struct EffectSprite(
     float Red,
     float Green,
     float Blue,
-    float Alpha);
+    float Alpha,
+    Vector2 Centre = default);
 
 /// <summary>
 /// One particle drawn as a model for a frame of <see cref="EffectSimulation"/> (sefDrawParticleList's model pass,
@@ -130,13 +131,28 @@ public sealed class EffectSimulation
         _lights.Reverse();
     }
 
-    /// <summary>Transforms the current frame's sprites into portable world-space billboards for <see cref="IPortableFieldPresentation.SetEffectBillboards"/>.</summary>
-    public void FillPortableBillboards(Matrix4x4 worldTransform, List<PortableBillboard> output)
+    /// <summary>
+    /// Transforms the current frame's sprites into portable world-space billboards for
+    /// <see cref="IPortableFieldPresentation.SetEffectBillboards"/>. A sprite whose picture is centred off its particle
+    /// (its line's size track) stands that far from it along the camera's right and up, turned by the sprite's roll and
+    /// stretched by its scale, as sefDrawParticle builds the quad's corners round the particle in the camera's rolled,
+    /// scaled axes: the lines of c_so07 hang rays off Shion's case in every direction their rolls give, not all upward.
+    /// </summary>
+    /// <param name="worldTransform">The effect's own frame in the scene.</param>
+    /// <param name="camera">The camera the billboards face; without one, the scene's own x and y stand for its right and up.</param>
+    public void FillPortableBillboards(Matrix4x4 worldTransform, List<PortableBillboard> output, PortableCameraView? camera = null)
     {
         output.Clear();
+        Vector3 right = camera?.Right ?? Vector3.UnitX, up = camera?.Up ?? Vector3.UnitY;
         foreach (var sprite in _sprites)
         {
             var worldPos = Vector3.Transform(sprite.LocalPosition, worldTransform);
+            if (sprite.Centre != Vector2.Zero)
+            {
+                float angle = sprite.TurnDegrees * MathF.PI / 180f, cos = MathF.Cos(angle), sin = MathF.Sin(angle);
+                worldPos += (right * cos + up * sin) * (sprite.Centre.X * sprite.Scale.X)
+                          + (up * cos - right * sin) * (sprite.Centre.Y * sprite.Scale.Y);
+            }
             float pixelSize = sprite.Picture.Width > 0 ? sprite.Picture.Size.X / sprite.Picture.Width : 0.01f;
             output.Add(new PortableBillboard(
                 sprite.Picture.File,
@@ -422,9 +438,9 @@ public sealed class EffectSimulation
                 if (line.Blend is "add" or "subtract") { red *= alpha; green *= alpha; blue *= alpha; }
                 alpha = 1f;
             }
-            Vector3 offset = line.Size.Keys.Count > 0
-                ? new Vector3(line.Size.Value(_age, 0) * EffectDefinition.Hundredth * scale.X, line.Size.Value(_age, 1) * EffectDefinition.Hundredth * scale.Y, 0f)
-                : Vector3.Zero;
+            Vector2 centre = line.Size.Keys.Count > 0
+                ? new Vector2(line.Size.Value(_age, 0), line.Size.Value(_age, 1)) * EffectDefinition.Hundredth
+                : Vector2.Zero;
             _velocity = Direction() * _speed;
             _position += _velocity;
             _fall += line.Gravity * 0.001f;
@@ -432,7 +448,7 @@ public sealed class EffectSimulation
             int worn = Worn();
             EffectDefinition? definition = _running.Sim.Definition;
             if (definition != null && definition.Pictures.TryGetValue(worn, out var picture))
-                output.Add(new EffectSprite(picture, line.Blend, _position + offset, scale, turn, red, green, blue, alpha));
+                output.Add(new EffectSprite(picture, line.Blend, _position, scale, turn, red, green, blue, alpha, centre));
             else if (definition != null && definition.Models.TryGetValue(worn, out var model))
             {
                 // A model keeps its size along its depth too, and turns about all three axes (sefCalcRotChange: the

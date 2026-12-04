@@ -897,7 +897,7 @@ public sealed class SceneStageState
             }
             var world = Matrix4x4.CreateFromYawPitchRoll(effect.Rotation.Y, effect.Rotation.X, effect.Rotation.Z)
                       * Matrix4x4.CreateTranslation(effect.Position.X, effect.Position.Y, effect.Position.Z);
-            effect.Sim.FillPortableBillboards(world, _billboardScratch);
+            effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadRasterImage);
             effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }

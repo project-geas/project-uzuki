@@ -3593,7 +3593,7 @@ public sealed class FieldMapState
             var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
                 : System.Numerics.Matrix4x4.CreateFromYawPitchRoll(DegToRad(effect.Rotate.Y), DegToRad(effect.Rotate.X), DegToRad(effect.Rotate.Z))
                   * System.Numerics.Matrix4x4.CreateTranslation(effect.Translate.X, effect.Translate.Y, effect.Translate.Z);
-            effect.Sim.FillPortableBillboards(world, _billboardScratch);
+            effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
             effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
