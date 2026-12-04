@@ -305,6 +305,16 @@ public sealed class RetailUnitTable
         return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 5] != 0;
     }
 
+    /// <summary>
+    /// How many times technique <paramref name="technique"/> strikes (its record's byte 0x10): the hit whose index is
+    /// one less puts the damage up (scenarioBatExecMain's dmgValPut). Zero when the table has no such technique.
+    /// </summary>
+    public int Hits(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 0x10] : 0;
+    }
+
     /// <summary>What defeating a unit is worth (dataGainGet): its experience, money and T, E and S points.</summary>
     public readonly record struct Gain(int Experience, int Money, int Tech, int Ether, int Skill);
 

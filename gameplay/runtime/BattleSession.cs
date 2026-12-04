@@ -1026,18 +1026,20 @@ public sealed class BattleSession
             if (pack != null && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
                 StartEffect(effect, user, reached);
         }));
+        // The damage stands over the target as the technique's last hit lands (scenarioBatExecMain's dmgValPut at the
+        // hit one short of its count), and a critical strike slides the HI-CRITICAL banner in with it (menuCritDispOn)
+        // until the camera turns away: the longplay's Lightning Blast puts its 51 up at its sixth strike (948.7 s).
+        int shown = technique > 0 && _state?.Units is { } counts ? Math.Clamp(counts.Hits(technique) - 1, 0, hits.Length - 1) : 0;
         for (int hit = 0; hit < hits.Length; hit++)
         {
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
-            bool first = hit == 0;
-            // A critical strike slides the HI-CRITICAL banner in as it lands (menuCritDispOn) until the camera turns away.
-            // The damage stands over the target as the first strike lands (dmgValPut).
+            bool first = hit == 0, last = hit == shown;
             _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit]), () =>
             {
                 Play(target, 4);
-                if (!first) return;
-                if (pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
+                if (!last) return;
                 if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
                 if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
             }));
