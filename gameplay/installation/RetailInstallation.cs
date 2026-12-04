@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 64;
+    public const int Schema = 65;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -153,6 +153,11 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllLines(Path.Combine(stage, "menu_entries.txt"), menuEntries);
                 files["menu_entries"] = "menu_entries.txt";
+                // The face each character's save shows (MenuFaceEpidGet's second table, 0x4c5218: a halfword a character from
+                // 1, sprite table 4's entry in its low byte), a line a character.
+                File.WriteAllLines(Path.Combine(stage, "menu_save_faces.txt"),
+                    Enumerable.Range(0, 12).Select(character => (BitConverter.ToUInt16(executable.Data(0x4c5218 + (uint)character * 2, 2)) & 0xff).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                files["menu_save_faces"] = "menu_save_faces.txt";
                 // The Ether screen's words, from its table at 0x36dc00: the title, the suffixes its steps add to it, its
                 // entries and its points' label (after a control byte); then its entries' help lines (pointers from
                 // 0x4c7dc8) and the "." that ends "Utilize Ether available to Shion".
@@ -1214,6 +1219,7 @@ public sealed class RetailInstallation
         var light = Decode(0x37800);
         var grey = Decode(0x36c00);
         var faces = Decode(0x38c00);
+        var icons = Decode(0x3bc00);
         RasterImage Cut(RasterImage all, int x, int y, int width, int height)
         {
             var pixels = new byte[width * height * 4];
@@ -1227,6 +1233,10 @@ public sealed class RetailInstallation
         yield return ("result_digits", Cut(grey, 88, 211, 124, 45));
         yield return ("result_circle", Cut(light, 0, 208, 22, 24));
         for (int face = 0; face < 6; face++) yield return ($"result_face_{face}", Cut(faces, 512 + 64 * face, 0, 64, 93));
+        // The saves' faces, sprite table 4 (0x36ca10, palette 0xfef00: the sheet's byte 0x3bc00): ten 20 by 24, four from
+        // 896, 0 then 976, 0 and 996, 0, and four from 896, 24 then 976, 24.
+        var icon = new (int X, int Y)[] { (896, 0), (916, 0), (936, 0), (956, 0), (896, 24), (916, 24), (936, 24), (976, 24), (976, 0), (996, 0) };
+        for (int entry = 0; entry < icon.Length; entry++) yield return ($"menu_save_face_{entry}", Cut(icons, icon[entry].X, icon[entry].Y, 20, 24));
         // The field menu's cursor, an orange point aimed right in eight frames 16 apart from 0, 192, and the mark beside
         // the leading member's HP, 36 by 23 at 208, 231.
         for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));

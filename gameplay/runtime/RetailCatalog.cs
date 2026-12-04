@@ -244,6 +244,14 @@ public sealed class RetailCatalog : IDisposable
             .Select(row => int.Parse(row[kind], System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault()
         : 0;
 
+    /// <summary>
+    /// The face each character (line n − 1 for character n) shows on a save: sprite table 4's entry (menu_save_face_n), as
+    /// MenuFaceEpidGet names it; empty before schema 65.
+    /// </summary>
+    public int[] SaveFaces() => InstalledPath("menu_save_faces") is { } path
+        ? File.ReadAllLines(path).Select(line => int.Parse(line, CultureInfo.InvariantCulture)).ToArray()
+        : Array.Empty<int>();
+
     /// <summary>The field menu's entries and their help lines, as the retail lists them, or null before schema 45.</summary>
     public (string Name, string Help)[]? MenuEntries() => InstalledPath("menu_entries") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Where(parts => parts.Length == 2).Select(parts => (parts[0], parts[1])).ToArray()

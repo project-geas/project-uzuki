@@ -130,6 +130,7 @@ public sealed class GameSession : IDisposable
         FieldMenu.TechMenu = _catalog.TechMenu();
         FieldMenu.CharsMenu = _catalog.CharsMenu();
         FieldMenu.SaveMenu = _catalog.SaveMenu();
+        FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");

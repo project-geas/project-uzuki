@@ -123,6 +123,9 @@ public sealed class FieldMenuSession
     /// <summary>The Save screen's words.</summary>
     public RetailCatalog.SaveMenuText? SaveMenu { get; set; }
 
+    /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
+    public int[] SaveFaces { get; set; } = Array.Empty<int>();
+
     /// <summary>The header of the save in a slot, or null for none.</summary>
     public Func<int, GameState.SaveHeader?>? SaveHeaders { get; set; }
 
@@ -1221,10 +1224,12 @@ public sealed class FieldMenuSession
             screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 232, y + 66, large: true, slant: FigureSlant);
             float end = screen.Figures(RetailMenuScreen.Pad(header.Gold, 9), 232, y + 82, large: true, slant: FigureSlant);
             screen.Letters("G", end, y + 82);
+            // The members' faces, 20 by 24 a step of 20 apart (FileThumbnailDisp: from the entry's 0xc4 across and 0x3a down;
+            // the longplay's at 356, y + 69 at 1880 s).
             int shown = 0;
             foreach (int member in header.Members)
-                if (shown < 3 && RetailMenuScreen.Face(member) is var face and >= 0)
-                    screen.Quad($"result_face_{face}", 357 + 24 * shown++, y + 63, 20, 22, white, new Vector4(0.1f, 0.05f, 0.8f, 0.6f));
+                if (shown < 3 && member >= 1 && member <= SaveFaces.Length)
+                    screen.Quad($"menu_save_face_{SaveFaces[member - 1]}", 356 + 20 * shown++, y + 69, 20, 24, white);
         }
         else
         {
