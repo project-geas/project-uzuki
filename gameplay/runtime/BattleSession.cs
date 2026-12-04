@@ -980,6 +980,9 @@ public sealed class BattleSession
         // The technique's effect (scenarioEffCall) bursts on the unit it reaches as the first strike lands: the
         // longplay's Firecracker flashes and bursts on its Drone with the damage, 0.9 s into Shion's motion.
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
+        // A special's action goes on until its effect has run out (scenarioSrcEndChk's sefIsFinishEffect), not only its
+        // motion: the longplay's Shion leaves Drone M at 950.4 s, as c_so07's 153 frames end, not as the motion's 140 do.
+        if (pack != null && effect > 0 && _catalog?.Effect(effect) is { } running) length = Math.Max(length, running.Frames * 2);
         // The technique's camera starts and the list offers the next step as it is chosen (scenarioBatExecPhase10); its
         // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
         // changes (924.3 s), 50 of them its motion's.

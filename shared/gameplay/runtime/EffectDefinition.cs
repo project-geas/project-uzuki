@@ -51,6 +51,12 @@ public sealed class EffectDefinition
     /// <summary>The cameras the effect offers, in their five places (null for an empty one); none for most effects.</summary>
     public IReadOnlyList<Camera?> Cameras { get; }
 
+    /// <summary>
+    /// The frames the effect runs for (sefIsFinishEffect): until the last of its lines has stopped making particles and
+    /// the last of those has lived its life, at the retail's 30 frames a second.
+    /// </summary>
+    public int Frames => Slots.SelectMany(slot => slot.Lines.Select(line => slot.Start + line.End + line.Life)).DefaultIfEmpty(0).Max();
+
     /// <summary>A slot of the effect: the frame it starts at and the lines it makes.</summary>
     public sealed class Slot
     {
