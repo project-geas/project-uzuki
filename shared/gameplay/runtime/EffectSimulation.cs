@@ -338,9 +338,19 @@ public sealed class EffectSimulation
         {
             int life = Line.Life;
             if (Line.Extra > 0) life += (int)(Sim.Draw() % (uint)Line.Extra);
-            int range = Line.Speed.Prefix.Count > 0 ? Line.Speed.Prefix[0] : 0;
-            if (range > 0) speed *= 1f + (Sim.Draw() / 32768f - 0.5f) * 2f * range / 100f;
-            _particles.Add(new Particle(this, position, target, direction, speed, life, Frame(Line.Position)));
+            // sefCreateParticle: a line that turns its particles starts each one turned by a random amount, its
+            // rotation's second to fourth prefixes in degrees about x, y and z, centred on none; then each particle
+            // moves that much faster than its line's speed by a random share of the speed's first prefix, in
+            // hundredths (sefGetSpeed adds the two).
+            Vector3 turned = Vector3.Zero;
+            if (Line.Rotation.Prefix.Count >= 4)
+            {
+                float Range(int range) => Sim.Draw() / 32768f * range - range * 0.5f;
+                turned = new Vector3(Range(Line.Rotation.Prefix[1]), Range(Line.Rotation.Prefix[2]), Range(Line.Rotation.Prefix[3]));
+            }
+            int extra = Line.Speed.Prefix.Count > 0 ? Line.Speed.Prefix[0] : 0;
+            speed += Sim.Draw() / 32768f * extra * 0.01f;
+            _particles.Add(new Particle(this, position, target, direction, speed, life, turned, Frame(Line.Position)));
         }
     }
 
@@ -354,11 +364,13 @@ public sealed class EffectSimulation
         private float _fall;
         private int _age;
         private readonly int _life;
+        private readonly Vector3 _turned;
         private readonly Matrix4x4 _frame;
 
-        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life, Matrix4x4 frame)
+        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life, Vector3 turned, Matrix4x4 frame)
         {
             _running = running;
+            _turned = turned;
             _frame = frame;
             _position = position;
             _target = target;
@@ -376,7 +388,8 @@ public sealed class EffectSimulation
             Vector3 scale = line.Scale.Keys.Count > 0
                 ? new Vector3(line.Scale.Value(_age, 0) / 64f * effect.X, line.Scale.Value(_age, 1) / 64f * effect.Y, 1f)
                 : new Vector3(effect.X, effect.Y, 1f);
-            float turn = line.Rotation.Value(_age, 0);
+            // A picture rolls by its turn about z (sefDrawParticle reads the third of the particle's turns).
+            float turn = _turned.Z + line.Rotation.Value(_age, 2);
             float red = line.Colour.Value(_age, 0) / 128f;
             float green = line.Colour.Value(_age, 1) / 128f;
             float blue = line.Colour.Value(_age, 2) / 128f;
@@ -403,7 +416,7 @@ public sealed class EffectSimulation
                 // A model keeps its size along its depth too, and turns about all three axes (sefCalcRotChange: the
                 // rotation track's degrees, in the order its flags name).
                 float deep = line.Scale.Keys.Count > 0 ? line.Scale.Value(_age, 2) / 64f * effect.Z : effect.Z;
-                var turns = new Vector3(line.Rotation.Value(_age, 0), line.Rotation.Value(_age, 1), line.Rotation.Value(_age, 2));
+                var turns = _turned + new Vector3(line.Rotation.Value(_age, 0), line.Rotation.Value(_age, 1), line.Rotation.Value(_age, 2));
                 int order = line.Rotation.Prefix.Count > 0 ? line.Rotation.Prefix[0] & 0x6000 : 0;
                 _running.Sim._models.Add(new EffectModelParticle(model, line.Blend, _position, scale with { Z = deep }, turns, order, _frame, new Vector4(red, green, blue, alpha)));
             }
