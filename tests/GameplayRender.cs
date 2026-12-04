@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Threading.Tasks;
@@ -238,7 +239,10 @@ public partial class GameplayRender : Node
             if (!title.Session.Battle.Busy) throw new InvalidOperationException("The battle should still be showing Shion's attack.");
             await Capture(Path.Combine(outDir, "saga-live-3a-attack.png"), "Attack");
             for (int wait = 0; wait < 600 && title.Session.Battle.Busy; wait++) await Frames(1);
-            title.Session.Battle.Dice = Random.Shared;
+            // As in the longplay (935–938 s), both Drones strike KOS-MOS: Drone M for 10 (the second of its two table
+            // entries, the lowest of its four damage rolls), then the Attack Drone's Energy Bullet for 16 (the last of
+            // its four entries, the highest roll).
+            title.Session.Battle.Dice = new ListedDice(0.6, (2, 1), (4, 0), (4, 3), (4, 3));
             title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
             // KOS-MOS's turn stays open for a second key while her technique plays; the Drone's turn comes after it.
             for (int wait = 0; wait < 600 && title.Session.Battle.ComboOpen; wait++) await Frames(1);
@@ -367,6 +371,21 @@ public partial class GameplayRender : Node
     }
 
     /// <summary>Dice that always roll the same share of their range.</summary>
+    /// <summary>Dice that give set rolls, in turn, to the rolls of the ranges they name, and a share of the rest.</summary>
+    private sealed class ListedDice(double share, params (int Range, int Roll)[] rolls) : Random
+    {
+        private readonly List<(int Range, int Roll)> _rolls = rolls.ToList();
+        public override int Next(int maxValue)
+        {
+            int at = _rolls.FindIndex(roll => roll.Range == maxValue);
+            if (at < 0) return (int)(maxValue * share);
+            int value = _rolls[at].Roll;
+            _rolls.RemoveAt(at);
+            return value;
+        }
+        public override int Next(int minValue, int maxValue) => minValue + (int)((maxValue - minValue) * share);
+    }
+
     private sealed class ShareDice(double share) : Random
     {
         public override int Next(int maxValue) => (int)(maxValue * share);

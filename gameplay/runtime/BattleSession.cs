@@ -126,7 +126,9 @@ public sealed class BattleSession
             natives["think/R_XOR(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) ^ Value(call.Ints[1]));
             natives["think/R_NOT(I)V"] = (_, call) => Set(call.Ints[0], ~Value(call.Ints[0]));
             natives["think/R_NEG(I)V"] = (_, call) => Set(call.Ints[0], -Value(call.Ints[0]));
-            natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], battle.Dice.Next(Math.Max(1, Value(call.Ints[1]))));
+            // RRRND rolls from zero to its bound inclusive (the overlay's rnd: xglSRand() % (bound + 1)), so a program
+            // that counts down its table before rolling can pick its last entry.
+            natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], battle.Dice.Next(Math.Max(0, Value(call.Ints[1])) + 1));
             using var document = JsonDocument.Parse(flows);
             Script = new SceneScript(document.RootElement, natives);
         }
