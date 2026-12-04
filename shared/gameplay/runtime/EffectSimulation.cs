@@ -236,6 +236,10 @@ public sealed class EffectSimulation
         public bool Tick(List<EffectSprite> output)
         {
             _tick++;
+            // Past its end a line stops at once if it makes no particles, or else at the first step that finds none of
+            // them left from the step before (sefExecLineData reads the count its last step kept), one step after the
+            // last of them died.
+            if (_end >= 0 && _tick > _end && (Line.Count == 0 || _particles.Count == 0)) return false;
             // The retail counts the places of an effect in hundredths of a unit, as it counts the speeds of its particles.
             Vector3 at = new(Line.Position.Value(_tick, 0), Line.Position.Value(_tick, 1), Line.Position.Value(_tick, 2));
             Vector3 aim = new(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2));
@@ -273,7 +277,6 @@ public sealed class EffectSimulation
             if (_counter > 0x3ff) _counter = 1;
             for (int i = _particles.Count - 1; i >= 0; i--)
                 if (!_particles[i].Tick(output)) _particles.RemoveAt(i);
-            if (_end >= 0 && _tick > _end && (Line.Count == 0 || _particles.Count == 0)) return false;
             return true;
         }
 
