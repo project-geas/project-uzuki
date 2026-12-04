@@ -5,6 +5,7 @@ using System.Linq;
 using System.Numerics;
 using Wol.Engine.Display;
 using Wol.Engine.Imaging;
+using Wol.Engine.Media;
 using Wol.Engine.World;
 using Wol.Games.Saga.Installation;
 
@@ -50,6 +51,52 @@ public sealed class SceneStageState
     private readonly Dictionary<string, Dictionary<int, int[]>> _modelGroups = new();
     /// <summary>The actor each peer holds its model in, by the peer the script keeps it in.</summary>
     private readonly Dictionary<object, string> _peers = new();
+
+    /// <summary>
+    /// The model id of the retail's screen unit (obj/aobj000/acc_037, a model with nothing to draw): MAP_createUnit
+    /// gives it an update and a draw of its own (0x3217b8, 0x3211a0) that show a picture or a small movie on a quad.
+    /// </summary>
+    private const int ScreenModel = 0x6025;
+
+    /// <summary>The screen units the script made, by the actor each is drawn in.</summary>
+    private readonly Dictionary<string, Screen> _screens = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A screen unit, as its four slots of arguments set it up (the unit's words at 0x1a0, 0x1b0, 0x1c0 and 0x1d0). Slot
+    /// 0 gives the quad's centre and size in the unit's own space; slot 1 the source, 2NNNN for small movie NNNN; slot 2
+    /// the quad's alpha (0x80 whole), the frames played before it is first drawn, and the updates each frame holds (a
+    /// negative count plays the movie round again); slot 3 the depth of the quad's top and bottom edges. The quad is
+    /// drawn with the source's whole picture, its vertices at the GS's neutral colour.
+    /// </summary>
+    private sealed class Screen
+    {
+        public Screen(string unit) => Unit = unit;
+        public string Unit { get; }
+        public Vector4 Area;
+        public int Source, Alpha = 0x80, Skip, Step = 1;
+        public float TopDepth, BottomDepth;
+        public byte[]? Data;
+        public Ps2IpuMovie? Movie;
+        public string Actor = "", Texture = "";
+        public Vector3[] Corners = Array.Empty<Vector3>();
+        public int Wait;
+        public bool Held, Failed;
+
+        /// <summary>One slot, as <c>setArgs(slot, a, b, c, d)</c> writes it: the API's float form passes its numbers' bits.</summary>
+        public void Set(int[] words)
+        {
+            if (words.Length < 5) return;
+            switch (words[0])
+            {
+                case 0: Area = new Vector4(Float(words[1]), Float(words[2]), Float(words[3]), Float(words[4])); break;
+                case 1: Source = words[1]; break;
+                case 2: Alpha = words[1] & 0xff; Skip = words[2]; Step = words[4]; break;
+                case 3: TopDepth = Float(words[1]); BottomDepth = Float(words[2]); break;
+            }
+        }
+
+        private static float Float(int bits) => BitConverter.Int32BitsToSingle(bits);
+    }
     /// <summary>The peer of each character's face, by the actor the character is drawn in.</summary>
     private readonly Dictionary<string, object> _facePeers = new();
     /// <summary>The peer each character's model is in, by the character the script keeps.</summary>
@@ -292,7 +339,7 @@ public sealed class SceneStageState
         _onClearPointLights = onClearPointLights;
         Map = place?.Map ?? "";
         _textures.Clear();
-        _peers.Clear(); _facePeers.Clear(); _bound.Clear(); _models.Clear(); _modelGroups.Clear(); _characters.Clear();
+        _peers.Clear(); _screens.Clear(); _facePeers.Clear(); _bound.Clear(); _models.Clear(); _modelGroups.Clear(); _characters.Clear();
         _rigs.Clear(); _faces.Clear(); _skeletons.Clear();
         _gazes.Clear(); _effects.Clear(); _signals.Clear(); _flags.Clear(); _motionFlags.Clear(); _pivots.Clear();
         _parents.Clear(); _held.Clear(); _heldUnits.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
@@ -484,7 +531,11 @@ public sealed class SceneStageState
             _parents[call.This] = call.References[0]!;
             _held[call.This] = call.Ints[0] & 0xff;
         };
-        natives["xeno/Unit.setArgs(IIIII)V"] = (_, call) => SetArguments(call.This, call.Ints);
+        natives["xeno/Unit.setArgs(IIIII)V"] = (_, call) =>
+        {
+            SetArguments(call.This, call.Ints);
+            if (_screens.TryGetValue(ActorOf(call.This), out var screen)) screen.Set(call.Ints);
+        };
         natives["xeno/Unit.setArgs(III)V"] = (_, call) => SetArgument(call.This, call.Ints[0], call.Ints[1], call.Ints[2]);
         natives["xeno/Chr.setArgs(III)V"] = (_, call) => SetArgument(call.This, call.Ints[0], call.Ints[1], call.Ints[2]);
         natives["xeno/Unit.getArgs(II)I"] = (_, call) => call.Int = GetArgument(call.This, call.Ints[0], call.Ints[1]);
@@ -653,6 +704,7 @@ public sealed class SceneStageState
         // The face of the character is a model of its own, hung on its head.
         Face(actor, name);
         _peers[peer] = actor;
+        if ((id & 0xffff) == ScreenModel) _screens[actor] = new Screen(actor);
         _loaded = peer;
         _characters.Add(new Character(name, actor, initialPos, initialRot, Vector3.One, true, null));
         if (initialPos != Vector3.Zero || initialRot != Vector3.Zero)
@@ -1500,10 +1552,124 @@ public sealed class SceneStageState
             if (!MotionPaused(actor)) face.Rig.Advance();
         // The characters look at what their scripts tell them to look at.
         Look();
+        foreach (var screen in _screens.Values) AdvanceScreen(screen);
         // The screen's effects are carried on with the script that asks for them.
         if (Defocus != null && _overlay != null) Defocus.Present(_overlay);
         Defocus?.Present(_portableField);
         AdvanceFade();
+    }
+
+    /// <summary>
+    /// Carries a screen unit on by one update: the first update after its source is set opens its small movie and plays
+    /// the frames it skips, and draws the last on the screen's quad; from then on each frame holds as many updates as its
+    /// step says, and at the movie's end it starts over when the step is negative and holds its last frame otherwise.
+    /// </summary>
+    private void AdvanceScreen(Screen screen)
+    {
+        if (screen.Failed) return;
+        if (screen.Actor.Length > 0) _portableField.SetActorVisible(screen.Actor, ScreenDrawn(screen));
+        if (screen.Held) return;
+        if (screen.Movie == null)
+        {
+            if (screen.Source / 10000 != 2 || screen.Area.Z <= 0f || screen.Area.W <= 0f) return;
+            if (_catalog?.ScreenMovie(screen.Source % 10000) is not { } data) { screen.Failed = true; return; }
+            screen.Data = data;
+            screen.Movie = new Ps2IpuMovie(data);
+            MoviePicture? first = null;
+            for (int frame = 0; frame <= Math.Max(0, screen.Skip); frame++)
+                if (screen.Movie.TryReadPicture(out var picture) && picture is { } read) first = read;
+            if (first is not { } shown || !ShowScreen(screen, ScreenPicture(shown))) screen.Failed = true;
+            return;
+        }
+        if (++screen.Wait < Math.Max(1, Math.Abs(screen.Step))) return;
+        screen.Wait = 0;
+        if (!screen.Movie.TryReadPicture(out var next) || next is not { } decoded)
+        {
+            if (screen.Step >= 0) { screen.Held = true; return; }
+            screen.Movie = new Ps2IpuMovie(screen.Data!);
+            if (!screen.Movie.TryReadPicture(out next) || next is not { } again) { screen.Held = true; return; }
+            decoded = again;
+        }
+        _portableField.UpdateTexture(screen.Texture, ScreenPicture(decoded));
+    }
+
+    /// <summary>
+    /// Whether the retail draws a screen's quad this frame: it projects the four corners and leaves the whole quad out
+    /// when one falls behind the camera or off the GS's drawing space, 2048 pixels each way from the frame's centre (the
+    /// screen beside SCE01002's camera in Allen's shot is not drawn).
+    /// </summary>
+    private bool ScreenDrawn(Screen screen)
+    {
+        if (_portableField.GetCameraView() is not { } view) return true;
+        var pose = PoseMatrix(PositionOf(screen.Unit), Angles(screen.Unit), SizeOf(screen.Unit));
+        float focal = 224f / MathF.Tan(DegToRad(view.FovDegrees) / 2f);
+        foreach (var corner in screen.Corners)
+        {
+            var offset = Vector3.Transform(corner, pose) - view.Position;
+            // The view's forward axis is its basis Z, which points behind the camera.
+            float depth = -Vector3.Dot(offset, view.Forward);
+            if (depth <= view.Near) return false;
+            // The frame's pixels are 7/6 as tall as they are wide: 512 across stand for the 4:3 screen's width.
+            float across = Vector3.Dot(offset, view.Right) / depth * focal * 512f / (448f * 4f / 3f);
+            float down = Vector3.Dot(offset, view.Up) / depth * focal;
+            if (MathF.Abs(across) >= 2048f || MathF.Abs(down) >= 2048f) return false;
+        }
+        return true;
+    }
+
+    /// <summary>A movie's picture as the engine draws it: the decoder's colours, opaque.</summary>
+    private static RasterImage ScreenPicture(MoviePicture picture)
+    {
+        var pixels = new byte[picture.Width * picture.Height * 4];
+        for (int i = 0, o = 0; o < pixels.Length; i += 3, o += 4)
+        {
+            pixels[o] = picture.Rgb[i]; pixels[o + 1] = picture.Rgb[i + 1]; pixels[o + 2] = picture.Rgb[i + 2]; pixels[o + 3] = 255;
+        }
+        return new RasterImage(picture.Width, picture.Height, RasterFormat.Rgba8, pixels);
+    }
+
+    /// <summary>
+    /// Draws a screen's quad, hung on its unit: the corners stand at the slot 0 area's left and right, top and bottom, at
+    /// the slot 3 depths, in the unit's own space, and show the whole picture through the slot 2 alpha.
+    /// </summary>
+    private bool ShowScreen(Screen screen, RasterImage picture)
+    {
+        float left = screen.Area.X - screen.Area.Z / 2f, top = screen.Area.Y + screen.Area.W / 2f;
+        float right = left + screen.Area.Z, bottom = top - screen.Area.W;
+        var corners = new[]
+        {
+            new Vector3(left, top, screen.TopDepth), new Vector3(right, top, screen.TopDepth),
+            new Vector3(left, bottom, screen.BottomDepth), new Vector3(right, bottom, screen.BottomDepth),
+        };
+        screen.Corners = corners;
+        var texels = new[] { new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f) };
+        int[] order = { 0, 1, 2, 2, 1, 3 };
+        var colour = new Vector4(1f, 1f, 1f, screen.Alpha / 128f);
+        screen.Texture = $"screen/{screen.Unit}";
+        screen.Actor = $"{screen.Unit}/screen";
+        _textures[screen.Texture] = picture;
+        var model = new PortableModel
+        {
+            Surfaces = new[]
+            {
+                new PortableSurface
+                {
+                    TextureName = screen.Texture,
+                    Blend = "mix",
+                    Unlit = true,
+                    Cull = "none",
+                    Mipmapped = false,
+                    Fogged = false,
+                    Positions = order.Select(corner => corners[corner]).ToArray(),
+                    Normals = order.Select(_ => Vector3.UnitZ).ToArray(),
+                    Uvs = order.Select(corner => texels[corner]).ToArray(),
+                    FloatColours = order.Select(_ => colour).ToArray(),
+                },
+            },
+        };
+        if (!_portableField.LoadModels(new[] { model }, _textures)) return false;
+        if (!_portableField.AddActor(screen.Actor, _portableField.LoadedModels - 1, Vector3.Zero)) return false;
+        return _portableField.ParentActor(screen.Actor, screen.Unit);
     }
 
     private void SetArgument(object? script, int offset, int value, int width)

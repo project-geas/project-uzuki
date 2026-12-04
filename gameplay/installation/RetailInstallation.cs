@@ -23,7 +23,13 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 74;
+    public const int Schema = 75;
+
+    /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
+    private const string ScreenMoviePrefix = "movie/small/mvs";
+
+    /// <summary>The asset the installation holds a screen's small movie under, by the movie's number.</summary>
+    public static string ScreenMovieAsset(int number) => $"screen_movie_{number:0000}";
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -122,6 +128,18 @@ public sealed class RetailInstallation
                             || !parsed.TryReadPicture(out var first) || first is not { })
                             throw new InvalidDataException($"The logo movie {member} does not match the retail picture.");
                     }
+                    files[asset] = installed;
+                }
+
+                progress("Installing the screens' movies…");
+                // The small movies the retail plays on its screens: a map unit of the screen model names one by 20000
+                // and its number (SCE01002's control room shows mvs0042, the Vector screen, on six of them).
+                foreach (string member in data.Paths)
+                {
+                    if (!member.StartsWith(ScreenMoviePrefix, StringComparison.Ordinal) || !member.EndsWith(".ipu", StringComparison.Ordinal)) continue;
+                    string asset = ScreenMovieAsset(int.Parse(member[ScreenMoviePrefix.Length..^".ipu".Length], System.Globalization.CultureInfo.InvariantCulture));
+                    string installed = asset + ".ipu";
+                    File.WriteAllBytes(Path.Combine(stage, installed), data.Read(member));
                     files[asset] = installed;
                 }
 
@@ -510,17 +528,22 @@ public sealed class RetailInstallation
 
                 progress("Translating the opening's scene scripts…");
                 var library = new[] { new ScriptPackage(data.Read("base.evt")), new ScriptPackage(data.Read("system.evt")) };
+                // The parts of the maps the scripts hide or show by number, by the script, which the maps keep apart.
+                var stageParts = new Dictionary<string, IReadOnlyCollection<int>>(StringComparer.Ordinal);
                 foreach (var (set, member, asset) in OpeningScenes)
                 {
                     var translation = new SceneTranslation(Path.GetFileNameWithoutExtension(member), new ScriptPackage(sets[set].Read(member)), library);
                     File.WriteAllText(Path.Combine(stage, asset + ".json"), translation.Document.ToJsonString());
                     files[asset] = asset + ".json";
+                    stageParts[Path.GetFileNameWithoutExtension(member)] = translation.StageParts;
                 }
 
                 progress("Reading the game's places…");
                 var names = RetailNames.Read(executable);
                 var places = new JsonObject();
                 var maps = new SortedSet<string>(StringComparer.Ordinal);
+                // The scripts of the places that show each map: the parts they hide by number are the map's own.
+                var mapScripts = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
                 // The stage scripts the places run.
                 var scripts = new SortedSet<string>(StringComparer.Ordinal);
                 // The motion packs the places load for their actors (loadmot), installed under their own names.
@@ -591,16 +614,19 @@ public sealed class RetailInstallation
                     }
                     if (motions.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["motions"] = motions;
                     if (place.Map.Length > 0) maps.Add(place.Map);
+                    if (place.Map.Length > 0 && place.Stage.Length > 0)
+                    {
+                        if (!mapScripts.TryGetValue(place.Map, out var shown)) mapScripts[place.Map] = shown = new SortedSet<string>(StringComparer.Ordinal);
+                        shown.Add(place.Stage);
+                    }
                 }
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
                 files["places"] = "places.json";
                 File.WriteAllText(Path.Combine(stage, "models.json"), new JsonObject { ["schema"] = 1, ["models"] = registry }.ToJsonString());
                 files["models"] = "models.json";
 
-                progress("Converting the game's maps…");
+                progress("Converting the game's battle maps…");
                 var normals = RetailModel.Normals(executable);
-                foreach (string map in maps)
-                    ConvertMap(_host, data, normals, map, stage, files);
                 // The battle maps' own floors: a battle map's first section (at the offset in its third word) is the
                 // model the battle stands on, and its second (at the offset in its fourth word) the sheet it is drawn
                 // with. Each is installed as the map BMnnn.
@@ -683,6 +709,7 @@ public sealed class RetailInstallation
                     File.WriteAllText(Path.Combine(stage, "script", script + ".json"), translation.Document.ToJsonString());
                     files[$"script/{script}"] = $"script/{script}.json";
                     foreach (int number in translation.Effects) effects.Add(number);
+                    stageParts[script] = translation.StageParts;
                     // The motions of the script: the pack the script's characters play their motions from. The pack is
                     // packed the way the retail's own files are.
                     string pack = $"mtnpack/{script}.fpk";
@@ -696,6 +723,17 @@ public sealed class RetailInstallation
                     if (archive.Contains(volume))
                         ExtractStageCameras(ArxArchive.Extract(archive.Read(volume)), script, stage, files);
                 }
+
+                progress("Converting the game's maps…");
+                // After the scripts: a map keeps apart the parts they hide or show.
+                foreach (string map in maps)
+                {
+                    var parts = new SortedSet<int>();
+                    foreach (string script in mapScripts.GetValueOrDefault(map) ?? new SortedSet<string>())
+                        if (stageParts.TryGetValue(script, out var named)) parts.UnionWith(named);
+                    ConvertMap(_host, data, normals, map, stage, files, parts);
+                }
+
                 foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf", MenuMotions }.Union(placeMotions))
                 {
                     string member = $"motion/{packName}.fpk";
@@ -877,9 +915,10 @@ public sealed class RetailInstallation
     /// <param name="map">The map's name, as the retail names it ("MC_VOK21").</param>
     /// <param name="stage">The directory the installation is written into.</param>
     /// <param name="files">The assets the installation holds, which the map's own files are added to.</param>
-    public static void ConvertMap(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string map, string stage, SortedDictionary<string, string> files)
+    /// <param name="parts">The parts of the map that scripts hide or show by number, which are kept apart.</param>
+    public static void ConvertMap(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string map, string stage, SortedDictionary<string, string> files, IReadOnlySet<int>? parts = null)
     {
-        WriteMapModel(host, RetailModel.Convert(ArxArchive.Extract(data.Read($"map/{map}.lex")), normals),
+        WriteMapModel(host, RetailModel.Convert(ArxArchive.Extract(data.Read($"map/{map}.lex")), normals, apartParts: parts),
             new RetailSheet(ArxArchive.Extract(data.Read($"map/{map}.xtx")), host.Graphics), map, stage, files);
         // The map's collision data: the walk floor the player walks on, as the engine's walkmesh.
         string collision = $"map/{map}.id";

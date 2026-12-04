@@ -56,6 +56,13 @@ public sealed class SceneTranslation
     /// <summary>The numbers of the effects the script names: the game creates an effect with the number of one.</summary>
     public IReadOnlyCollection<int> Effects => _effects;
 
+    /// <summary>
+    /// The parts of the place's map the script shows or hides by number (<c>Stage.setVisible</c>): the installer keeps
+    /// them apart in the maps it converts, for the retail's map is drawn as one model whose parts it hides alone.
+    /// </summary>
+    public IReadOnlyCollection<int> StageParts => _stageParts;
+    private readonly SortedSet<int> _stageParts = new();
+
     /// <summary>The methods the engine calls into the scene's script, with the number each of them takes.</summary>
     private static readonly (string Name, string Descriptor)[] EngineCalls = { ("entered", "(I)V"), ("broken", "(I)V") };
 
@@ -385,7 +392,7 @@ public sealed class SceneTranslation
         }
 
         /// <summary>The number a node of the flow holds, in whichever of the retail's own kinds it is written.</summary>
-        private static int Number(JsonNode? node)
+        public static int Number(JsonNode? node)
         {
             if (node is not JsonValue value) return 0;
             if (value.TryGetValue<int>(out int number)) return number;
@@ -567,6 +574,10 @@ public sealed class SceneTranslation
         // The game creates an effect with the number of one: the number the retail's table of the effects names.
         if (signature == "xeno/Effect.<init>(I)V" && arguments.Length == 1 && flow.NumberOf(arguments[0].Expression, flow.Steps) is { } number)
             _effects.Add(number);
+
+        if (signature == "xeno/Stage.setVisible(IZ)V" && arguments.Length == 2
+            && (arguments[0].Expression is JsonObject { } literal && literal["i"] is JsonValue written ? Flow.Number(written) : flow.NumberOf(arguments[0].Expression, flow.Steps)) is >= 0 and var part)
+            _stageParts.Add(part);
 
         // Chr.talkto and Chr.touchto bind a stage method by constant name.
         if (signature is "xeno/Chr.talkto(Ljava/lang/String;)V" or "xeno/Chr.touchto(Ljava/lang/String;)V"

@@ -150,7 +150,11 @@ public static class RetailModel
     /// its own, and a script names the group it wants hidden. A map is drawn as one model of merged pictures, as the
     /// retail draws it. A model that needs more surfaces than a mesh holds is drawn in fewer by <see cref="Packed"/>.
     /// </param>
-    public static Model Convert(byte[] model, Vector3[] normals, bool apart = false)
+    /// <param name="apartParts">
+    /// The parts of a model drawn whole (a map) that are kept apart: their surfaces name the part as their group, for the
+    /// retail's scripts hide such a part by its number (<c>Stage.setVisible</c>, nmlModelSetPartsVisible).
+    /// </param>
+    public static Model Convert(byte[] model, Vector3[] normals, bool apart = false, IReadOnlySet<int>? apartParts = null)
     {
         if (model.Length < GroupTable || Word(model, 0) != Magic) throw new InvalidDataException("The model is not a retail 'lex' file.");
         var groups = new List<Group>();
@@ -238,12 +242,14 @@ public static class RetailModel
             if (groups[index].Alpha <= 0.001f) continue;
             foreach (var part in groups[index].Parts)
             {
-                string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}";
+                int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
+                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
-                    // groups at once — a map's, which the retail draws as one model — names none.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Group = apart ? index : NoGroup, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    // groups at once — a map's, which the retail draws as one model — names none, unless its part is one
+                    // the scripts hide by number, which it names instead.
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -297,7 +303,7 @@ public static class RetailModel
     public static List<Surface> Packed(IReadOnlyList<Surface> surfaces, RetailSheet sheet, Dictionary<string, RasterImage> pictures)
     {
         var packed = new List<Surface>();
-        if (surfaces.Any(surface => surface.Group != NoGroup))
+        if (surfaces.All(surface => surface.Group != NoGroup))
         {
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
@@ -312,7 +318,8 @@ public static class RetailModel
         else
         {
             // A map is drawn as merged pictures, and two of them are packed into one while the map needs more surfaces
-            // than a mesh holds, so that the map keeps its own pictures for as long as it can.
+            // than a mesh holds, so that the map keeps its own pictures for as long as it can. A part the scripts hide
+            // by number is packed only with its own pictures.
             packed.AddRange(surfaces);
             int pairs = 0;
             while (packed.Count > MaxMeshSurfaces)
@@ -321,7 +328,7 @@ public static class RetailModel
                 for (int index = packed.Count - 2; index >= 0; index--)
                 {
                     var first = packed[index]; var second = packed[index + 1];
-                    if (first.TextureName.Length == 0 || second.TextureName.Length == 0) continue;
+                    if (first.TextureName.Length == 0 || second.TextureName.Length == 0 || first.Group != second.Group) continue;
                     if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse) continue;
                     at = index; break;
                 }

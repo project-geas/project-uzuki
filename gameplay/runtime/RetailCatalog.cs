@@ -140,6 +140,10 @@ public sealed class RetailCatalog : IDisposable
     public string? InstalledPath(string name) => _assets.ContainsKey(name) ? Asset(name) : null;
     public bool HasAsset(string name) => _assets.ContainsKey(name);
 
+    /// <summary>The small movie a screen plays, by its number; null when the installation holds none.</summary>
+    public byte[]? ScreenMovie(int number) =>
+        HasAsset(RetailInstallation.ScreenMovieAsset(number)) ? File.ReadAllBytes(Asset(RetailInstallation.ScreenMovieAsset(number))) : null;
+
     public EffectDefinition? Effect(int number)
     {
         if (!EffectNames.TryGetValue(number, out var name)) return null;
