@@ -203,8 +203,32 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 61 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 62 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
+
+// 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree
+// of the same shape as the longplay's Shion's: 1 evolving into 2 and 3, those into 4 to 7, and on to the leaves; each
+// evolution 57 to the right, a pair 36 above and below spread 36 for each further leaf, and two-way parents centred
+// between their first and last. Ethers learnt from another character sit in rows of four under the lowest leaf.
+{
+    var shape = new int[12][];
+    for (int ether = 0; ether < shape.Length; ether++) shape[ether] = Array.Empty<int>();
+    shape[0] = new[] { 2, 3 }; shape[1] = new[] { 4, 5 }; shape[2] = new[] { 6, 7 }; shape[3] = new[] { 8, 9 }; shape[4] = new[] { 10, 11 }; shape[5] = new[] { 12 };
+    var roots = new int[7][];
+    for (int character = 0; character < roots.Length; character++) roots[character] = character == 2 ? new[] { 1 } : Array.Empty<int>();
+    var tree = new RetailEtherTree(roots, shape);
+    var tiles = System.Linq.Enumerable.ToDictionary(tree.Tiles(3, new[] { 1, 20 }), tile => tile.Ether, tile => tile.At);
+    var expected = new Dictionary<int, (float X, float Y)>
+    {
+        [1] = (57, -36), [2] = (114, -144), [3] = (114, 72), [4] = (171, -216), [5] = (171, -72), [6] = (171, 36), [7] = (171, 108),
+        [8] = (228, -252), [11] = (228, -36), [12] = (228, 36), [20] = (57, 180),
+    };
+    foreach (var (ether, (x, y)) in expected)
+        if (!tiles.TryGetValue(ether, out var at) || Math.Abs(at.X - x) > 0.01f || Math.Abs(at.Y - y) > 0.01f)
+            throw new InvalidOperationException($"Ether tree tile {ether} at {(tiles.TryGetValue(ether, out var got) ? got.ToString() : "nowhere")}, expected ({x}, {y}).");
+    if (RetailEtherTree.Owner(1) != 3 || RetailEtherTree.Owner(17) != 2 || RetailEtherTree.Owner(80) != 0 || tree.Evolutions(1).Count != 2)
+        throw new InvalidOperationException("Ether tree ownership or evolutions are wrong.");
+}
 
 // 8. Verify think code translates into flows that run its control flow: a program of the overlay's own form (opcode,
 // operands; registers with bit 15) sets r1 to 2, branches on it, calls a subroutine that positions the camera, selects

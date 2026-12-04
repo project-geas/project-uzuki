@@ -301,12 +301,27 @@ public sealed class RetailCatalog : IDisposable
         return null;
     }
 
-    public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd);
+    /// <summary>
+    /// The Ether screen's words: its title, its steps' suffixes, its entries, its points' label, their help and the help's
+    /// end; then the Use E.Pts step's: its Evolve and Transfer suffixes, its menu's entries, their help (a line each) and
+    /// the line that refuses a step short of E.Pts.
+    /// </summary>
+    public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd,
+        string[] PointSteps, string[] PointEntries, string[] PointHelp, string NotEnough);
 
-    /// <summary>The Ether screen's words, or null before schema 49.</summary>
-    public EtherMenuText? EtherMenu() => InstalledPath("menu_ether") is { } path && File.ReadAllLines(path) is { Length: >= 6 } lines
-        ? new EtherMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3], lines[4].Split('\t'), lines[5])
+    /// <summary>The Ether screen's words, or null before schema 62.</summary>
+    public EtherMenuText? EtherMenu() => InstalledPath("menu_ether") is { } path && File.ReadAllLines(path) is { Length: >= 12 } lines
+        ? new EtherMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3], lines[4].Split('\t'), lines[5],
+            lines[6].Split('\t'), lines[7].Split('\t'), new[] { lines[8], lines[9], lines[10] }.Select(help => help.Replace('\t', '\n')).ToArray(), lines[11])
         : null;
+
+    /// <summary>The Ether screen's tree: each character's first ethers and each ether's evolutions, or null before schema 62.</summary>
+    public RetailEtherTree? EtherTree()
+    {
+        if (InstalledPath("ether_tree") is not { } path || File.ReadAllLines(path) is not { Length: > 1 } lines) return null;
+        int[] Ethers(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
+        return new RetailEtherTree(lines[0].Split('\t').Select(Ethers).ToArray(), lines.Skip(1).Select(Ethers).ToArray());
+    }
 
     /// <summary>The main menu's formation cube's surfaces (its floor's and its marker's), or null when none are installed.</summary>
     public RetailMenuFormation.Surface[]? FormationSurfaces() => InstalledPath("menu_formation") is { } path

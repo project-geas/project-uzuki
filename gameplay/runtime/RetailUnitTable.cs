@@ -161,6 +161,26 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// The E.Pts evolving ether <paramref name="ether"/> takes: its record's halfword 8 (MenuEtherListMake02's figure; a
+    /// transfer takes half). Medica takes 40, as the longplay's Use E.Pts list shows; zero for an ether that cannot evolve.
+    /// </summary>
+    public int EvolveCost(int ether)
+    {
+        int at = Section(8) + (ether - 1) * 12;
+        return ether >= 1 && Section(8) > 0 && at + 12 <= Section(9) ? BitConverter.ToInt16(_data, at + 8) : 0;
+    }
+
+    /// <summary>
+    /// The kind of technique <paramref name="technique"/>: its record's fifth byte, signed (MenuEtherTypeGet; calcDmg's
+    /// kind, 1 restoring HP).
+    /// </summary>
+    public int Kind(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 4] : 0;
+    }
+
+    /// <summary>
     /// The EP technique <paramref name="technique"/> takes: its record's second byte, signed (calcTakeEpGet, which states
     /// then double or halve, up to 99). Medica takes 2, as the longplay's ether list shows.
     /// </summary>
@@ -175,11 +195,7 @@ public sealed class RetailUnitTable
     /// recovery is the user's ether attack × the technique's power, with no roll. The longplay's Shion (ether attack 12 at
     /// level 2) restores 60 with Medica (power 5).
     /// </summary>
-    public bool Restores(int technique)
-    {
-        int at = _techniques + (technique - 1) * TechniqueSize;
-        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 4] == 1;
-    }
+    public bool Restores(int technique) => Kind(technique) == 1;
 
     /// <summary>A battle section's offset: the table is loaded whole and its header names each section (word n of the file).</summary>
     private int Section(int word) => 4 * word + 4 <= _data.Length && word <= BitConverter.ToInt32(_data, 0) ? BitConverter.ToInt32(_data, 4 * word) : 0;

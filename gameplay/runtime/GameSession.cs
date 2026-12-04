@@ -126,6 +126,7 @@ public sealed class GameSession : IDisposable
         FieldMenu = new FieldMenuSession(fieldMenuOverlay);
         FieldMenu.Entries = _catalog.MenuEntries() ?? Array.Empty<(string, string)>();
         FieldMenu.EtherMenu = _catalog.EtherMenu();
+        FieldMenu.EtherTree = _catalog.EtherTree();
         FieldMenu.TechMenu = _catalog.TechMenu();
         FieldMenu.CharsMenu = _catalog.CharsMenu();
         FieldMenu.SaveMenu = _catalog.SaveMenu();

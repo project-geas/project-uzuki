@@ -33,6 +33,8 @@ public sealed class RetailMenuScreen
         for (int button = 0; button < 4; button++) yield return $"menu_button_{button}";
         yield return "menu_formation_floor";
         yield return "menu_formation_marker";
+        for (int tile = 0; tile < 3; tile++) yield return $"ether_tile_{tile}";
+        yield return "ether_cursor";
         yield return FontPicture;
     }
 

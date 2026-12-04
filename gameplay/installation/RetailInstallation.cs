@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 61;
+    public const int Schema = 62;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -165,8 +165,28 @@ public sealed class RetailInstallation
                     Pointed(0x36dc28).TrimStart('\x01'),
                     string.Join('\t', Pointed(0x4c7dc8), Pointed(0x4c7dcc), Pointed(0x4c7dd0), Pointed(0x4c7dd4)),
                     Pointed(0x4c7dd8),
+                    // The Use E.Pts step's: the suffixes its Evolve and Transfer add to the title, its menu's entries, their
+                    // help (pointers from 0x4c7e50, a help's lines split by tabs) and the line that refuses a step short of E.Pts.
+                    string.Join('\t', Pointed(0x36dc10), Pointed(0x36dc14)),
+                    Pointed(0x36dc1c).Replace('\n', '\t'),
+                    Pointed(0x4c7e50).Replace('\n', '\t'),
+                    Pointed(0x4c7e54).Replace('\n', '\t'),
+                    Pointed(0x4c7e58).Replace('\n', '\t'),
+                    Pointed(0x4c7fa0),
                 });
                 files["menu_ether"] = "menu_ether.txt";
+                // The ether tree (EtherTreeObjectSet): each character's first ethers, up to four bytes a character at
+                // 0x36dd90 (chaos, KOS-MOS, Shion, 4, Ziggy, MOMO, Jr.), then each ether's up to three evolutions,
+                // endou/ether/etree.bin's four bytes an ether.
+                var roots = new List<string>();
+                for (int character = 0; character < 7; character++)
+                    roots.Add(string.Join(',', executable.Data(0x36dd90u + (uint)(4 * character), 4).Where(ether => ether != 0)));
+                var etherTree = data.Read("endou/ether/etree.bin");
+                var evolutions = new List<string> { string.Join('\t', roots) };
+                for (int at = 0; at + 4 <= etherTree.Length; at += 4)
+                    evolutions.Add(string.Join(',', etherTree.Skip(at).Take(3).Where(ether => ether != 0)));
+                File.WriteAllLines(Path.Combine(stage, "ether_tree.txt"), evolutions);
+                files["ether_tree"] = "ether_tree.txt";
                 // The Tech Attacks screen's words: its title and the step's suffix, its entries, their help (pointers from
                 // 0x4c8a70, a help's lines split at its line breaks), its labels (from 0x4db440, after their control
                 // bytes), the improvements' lines (pointers from 0x4c8b98), the question a choice asks, the window that
@@ -395,6 +415,22 @@ public sealed class RetailInstallation
                 for (int row = 0; row < 48; row++) Buffer.BlockCopy(windowParts.Pixels, ((208 + row) * 1024) * 4, grid, row * 384 * 4, 384 * 4);
                 _host.SavePng(new RasterImage(384, 48, RasterFormat.Rgba8, grid), Path.Combine(stage, "menu_help_grid.png"));
                 files["menu_help_grid"] = "menu_help_grid.png";
+                // The ether tree's pictures, from the same sheet in the light palette (CBP 0xfde00, byte 0x37800), as the
+                // sprite table 0x12 cuts them: the three tiles 38 by 48 from 0, 0, the lamp 13 by 16 at 160, 0 and the
+                // cursor's frame 46 by 56 at 114, 0.
+                var lightParts = new RetailSheet(data.Read(MenuPartsSheet), _host.Graphics).DecodePsmt8(_host.Graphics, 0, 16, 1024, 256, 0x37800)
+                    ?? throw new InvalidDataException("The menus' second sheet does not match the retail disc.");
+                foreach (var (name, x, y, width, height) in new[]
+                {
+                    ("ether_tile_0", 0, 0, 38, 48), ("ether_tile_1", 38, 0, 38, 48), ("ether_tile_2", 76, 0, 38, 48),
+                    ("ether_lamp", 160, 0, 13, 16), ("ether_cursor", 114, 0, 46, 56),
+                })
+                {
+                    var cut = new byte[width * height * 4];
+                    for (int row = 0; row < height; row++) Buffer.BlockCopy(lightParts.Pixels, ((y + row) * 1024 + x) * 4, cut, row * width * 4, width * 4);
+                    _host.SavePng(new RasterImage(width, height, RasterFormat.Rgba8, cut), Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
 
                 progress("Rendering the system sounds with the game's sound driver…");
                 byte[] libsd = disc.ReadFile("IOP/LIBSD.IRX"), ssd = disc.ReadFile("IOP/SSD.IRX");

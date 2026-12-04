@@ -62,10 +62,25 @@ public sealed class FieldMenuSession
 
     /// <summary>
     /// Where the Ether screen stands: its menu (Use, Set, Use E.Pts, Cancel), the Use step's list of the member's ethers,
-    /// or the Use step choosing whom the ether is cast on.
+    /// or the Use step choosing whom the ether is cast on; or the Use E.Pts step's list of the member's ethers with what
+    /// evolving each takes, its menu (Evolve, Transfer, Cancel), its choice of the evolution to learn on the tree, or its
+    /// choice of the member to teach the ether to.
     /// </summary>
-    private enum EtherStep { None, Menu, List, Target }
+    private enum EtherStep { None, Menu, List, Target, Points, PointsMenu, Evolve, Transfer }
     private EtherStep _ether;
+
+    /// <summary>The Ether screen's tree, as the installation holds it (schema 62), or null to leave it out.</summary>
+    public RetailEtherTree? EtherTree { get; set; }
+
+    /// <summary>
+    /// The Use E.Pts step's menu cursor and evolution, the frame its list opened at, the tree's point shown at the
+    /// tree's centre and the centre itself, eased toward the chosen tile and the frame's (384, 224) a step at a time,
+    /// and the line that refused the last step.
+    /// </summary>
+    private int _pointsCursor, _evolveChoice;
+    private Vector2 _treeView, _treeCentre;
+    private int _treeFrame;
+    private string _pointsRefusal = "";
 
     /// <summary>
     /// Where the Tech Attacks screen stands: its menu (Set, Use T.Pts, Cancel), the Use T.Pts step's list of the
@@ -310,6 +325,14 @@ public sealed class FieldMenuSession
     /// <summary>The members the menus show, by character number: the party's first three.</summary>
     private List<int> Members() => _state?.PartyMembers.Where(slot => slot.Character > 0).Select(slot => slot.Character).Take(3).ToList() ?? new List<int>();
 
+    /// <summary>The evolutions of the ether the Use E.Pts list's cursor is on.</summary>
+    private IReadOnlyList<int> Evolutions()
+    {
+        if (_state == null || EtherTree == null || Members() is not { Count: > 0 } members) return Array.Empty<int>();
+        var ethers = _state.Vitals(EtherUser(members)).Ethers;
+        return _etherChoice < ethers.Count ? EtherTree.Evolutions(ethers[_etherChoice]) : Array.Empty<int>();
+    }
+
     /// <summary>The member the Ether screen is about.</summary>
     private int EtherUser(List<int> members) => members[Math.Clamp(_etherMember, 0, members.Count - 1)];
 
@@ -553,8 +576,11 @@ public sealed class FieldMenuSession
             var members = Members();
             int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
             if (_ether == EtherStep.Menu) _etherCursor = Wrap(_etherCursor, EtherMenu?.Entries.Length ?? 0);
-            else if (_ether == EtherStep.List) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
+            else if (_ether is EtherStep.List or EtherStep.Points) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
+            else if (_ether == EtherStep.PointsMenu) _pointsCursor = Wrap(_pointsCursor, EtherMenu?.PointEntries.Length ?? 0);
+            else if (_ether == EtherStep.Evolve) _evolveChoice = Wrap(_evolveChoice, Evolutions().Count);
             else _etherTarget = Wrap(_etherTarget, members.Count);
+            _pointsRefusal = "";
             return;
         }
         int count = CurrentList().Length;
@@ -688,6 +714,62 @@ public sealed class FieldMenuSession
                 case EtherStep.Menu when _etherCursor == (EtherMenu?.Entries.Length ?? 4) - 1:
                     _ether = EtherStep.None;
                     break;
+                // Use E.Pts opens the member's list beside its tree, which slides in from the right.
+                case EtherStep.Menu when _etherCursor == 2 && ethers.Count > 0 && EtherTree != null:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Points;
+                    _etherChoice = 0;
+                    _treeFrame = 0;
+                    _pointsRefusal = "";
+                    break;
+                case EtherStep.Points when _etherChoice < ethers.Count:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.PointsMenu;
+                    _pointsCursor = 0;
+                    break;
+                case EtherStep.PointsMenu when _pointsCursor == 2:
+                    _ether = EtherStep.Points;
+                    break;
+                // Evolving and transferring are refused for another's ether, and short of the E.Pts they take
+                // (MenuEtherListMake02: evolving the whole figure, transferring half of it).
+                case EtherStep.PointsMenu when _etherChoice < ethers.Count:
+                {
+                    int ether = ethers[_etherChoice], cost = _state.Units?.EvolveCost(ether) ?? 0;
+                    bool evolving = _pointsCursor == 0;
+                    if (cost <= 0 || RetailEtherTree.Owner(ether) != user || _state.Vitals(user).EtherPoints < (evolving ? cost : cost / 2))
+                    {
+                        _pointsRefusal = EtherMenu?.NotEnough ?? "";
+                        break;
+                    }
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = evolving ? EtherStep.Evolve : EtherStep.Transfer;
+                    _evolveChoice = 0;
+                    _etherTarget = 0;
+                    break;
+                }
+                // Evolving teaches the member the chosen evolution for the ether's whole figure; transferring teaches
+                // another member the ether itself for half of it.
+                case EtherStep.Evolve when _etherChoice < ethers.Count && Evolutions() is { Count: > 0 } evolutions:
+                {
+                    int ether = ethers[_etherChoice], evolution = evolutions[Math.Min(_evolveChoice, evolutions.Count - 1)];
+                    if (ethers.Contains(evolution)) break;
+                    var v = _state.Vitals(user);
+                    v.EtherPoints -= _state.Units?.EvolveCost(ether) ?? 0;
+                    v.Ethers.Add(evolution);
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Points;
+                    break;
+                }
+                case EtherStep.Transfer when _etherChoice < ethers.Count && _etherTarget < members.Count:
+                {
+                    int ether = ethers[_etherChoice], taught = members[_etherTarget];
+                    if (taught == user || _state.Vitals(taught).Ethers.Contains(ether)) break;
+                    _state.Vitals(user).EtherPoints -= (_state.Units?.EvolveCost(ether) ?? 0) / 2;
+                    _state.Vitals(taught).Ethers.Add(ether);
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Points;
+                    break;
+                }
                 case EtherStep.List when _etherChoice < ethers.Count:
                     ConfirmSoundRequested?.Invoke();
                     _ether = EtherStep.Target;
@@ -721,6 +803,9 @@ public sealed class FieldMenuSession
         else if (_tech == TechStep.List) _tech = TechStep.Menu;
         else if (_tech == TechStep.Menu) _tech = TechStep.None;
         else if (_ether == EtherStep.Target) _ether = EtherStep.List;
+        else if (_ether is EtherStep.Evolve or EtherStep.Transfer) _ether = EtherStep.PointsMenu;
+        else if (_ether == EtherStep.PointsMenu) _ether = EtherStep.Points;
+        else if (_ether == EtherStep.Points) _ether = EtherStep.Menu;
         else if (_ether == EtherStep.List) _ether = EtherStep.Menu;
         else if (_ether == EtherStep.Menu) _ether = EtherStep.None;
         else if (_minigamesView) { _minigamesView = false; _cursor = 3; _status = ""; }
@@ -1514,6 +1599,12 @@ public sealed class FieldMenuSession
             return;
         }
 
+        if (_ether is EtherStep.Points or EtherStep.PointsMenu or EtherStep.Evolve or EtherStep.Transfer)
+        {
+            PointsWindows(screen, text, members, user, arrow);
+            return;
+        }
+
         for (int index = 0; index < members.Count; index++)
         {
             float top = 64 + 105 * index;
@@ -1542,6 +1633,94 @@ public sealed class FieldMenuSession
             description = named.Description ?? Array.Empty<string>();
         }
         HelpPanel(screen, string.Join("\n", description));
+    }
+
+    /// <summary>
+    /// The Use E.Pts step in the 512-by-448 frame, placed as the longplay's (1989 to 1995 s): the member's tree behind
+    /// everything, its chosen tile eased to (384, 224) after sliding in from 768; the title band and the E.Pts band, the
+    /// member's window, the list of the member's ethers with what evolving each takes, and the menu of Evolve, Transfer
+    /// and Cancel under the list. Transfer's choice of member lists the party at the left.
+    /// </summary>
+    private void PointsWindows(RetailMenuScreen screen, RetailCatalog.EtherMenuText text, List<int> members, int user, string arrow)
+    {
+        if (_state == null || EtherTree == null) return;
+        var white = Vector4.One;
+        var v = _state.Vitals(user);
+        var ethers = v.Ethers;
+        int chosen = _etherChoice < ethers.Count ? ethers[_etherChoice] : 0;
+        int cursor = _ether == EtherStep.Evolve && Evolutions() is { Count: > 0 } evolutions ? evolutions[Math.Min(_evolveChoice, evolutions.Count - 1)] : chosen;
+
+        // The tree eases four tenths of the way to its place every 30 Hz step (EtherTreeCenterMove).
+        var place = EtherTree.Place(user, ethers, cursor) ?? Vector2.Zero;
+        if (_treeFrame == 0) { _treeView = place; _treeCentre = new Vector2(768f, 224f); }
+        if (_treeFrame++ % 2 == 0)
+        {
+            _treeView += (place - _treeView) * 0.4f;
+            _treeCentre += (new Vector2(384f, 224f) - _treeCentre) * 0.4f;
+        }
+        int Kind(int ether) => _state.Units is { } units ? units.Kind(units.EtherTechnique(ether)) : 0;
+        EtherTree.Draw(screen, user, ethers, Kind, _treeView, _treeCentre, cursor);
+
+        string title = text.Title + (text.Steps.Length > 2 ? text.Steps[2] : "");
+        if (_ether == EtherStep.Evolve && text.PointSteps.Length > 0) title += text.PointSteps[0];
+        if (_ether == EtherStep.Transfer && text.PointSteps.Length > 1) title += text.PointSteps[1];
+        TitleBand(screen, title);
+        PointsBand(screen, text.Points, v.EtherPoints);
+        MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+
+        // The list, each ether with the E.Pts evolving it takes.
+        screen.Quad("", 50, 77, 204, 15, RetailMenuScreen.TitleColour);
+        screen.Letters("List", 18, 77);
+        screen.Letters("E.Pts", 202, 77);
+        screen.Window(10, 92, 244, 173);
+        screen.Edge(10, 92, 244, 173);
+        string[] description = Array.Empty<string>();
+        for (int index = 0; index < ethers.Count && index < 7; index++)
+        {
+            float top = 95 + 24 * index;
+            var named = _state.EtherTexts is { } texts && ethers[index] <= texts.Length ? texts[ethers[index] - 1] : default;
+            screen.Text(named.Name ?? "", 28, top, edged: true);
+            int cost = _state.Units?.EvolveCost(ethers[index]) ?? 0;
+            if (cost > 0) screen.Figures(RetailMenuScreen.Pad(cost, 4), 192, top + 3, large: true);
+            if (index != _etherChoice) continue;
+            // The arrow stays on the chosen ether while its menu is open, as the longplay's (1994 s).
+            screen.Quad(arrow, 12, top + 2, 16, 16, white);
+            description = named.Description ?? Array.Empty<string>();
+        }
+
+        if (_ether == EtherStep.Transfer)
+        {
+            for (int index = 0; index < members.Count; index++)
+            {
+                float top = 280 + 105 * index;
+                if (top > 340) break;
+                MemberWindow(screen, 16, top, members[index], "Target", exp: false);
+                if (index == _etherTarget) screen.Quad(arrow, 17, top + 33, 16, 16, white);
+            }
+        }
+        else if (_ether != EtherStep.Points)
+        {
+            // The menu under the list.
+            screen.Quad("", 183, 273, 75, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Menu", 143, 273);
+            float height = 4 + 24 * text.PointEntries.Length - 1;
+            screen.Window(135, 288, 123, height);
+            screen.Fill(false, 136, 290, 15, height - 4, EtherColumn);
+            screen.Edge(135, 288, 123, height);
+            for (int index = 0; index < text.PointEntries.Length; index++)
+            {
+                float top = 291 + 24 * index;
+                screen.Text(text.PointEntries[index], 154, top, edged: true);
+                if (index == _pointsCursor && _ether == EtherStep.PointsMenu) screen.Quad(arrow, 136, top + 2, 16, 16, white);
+            }
+        }
+
+        string help = _pointsRefusal.Length > 0 ? _pointsRefusal
+            : _ether == EtherStep.Points ? string.Join("\n", description)
+            : _ether == EtherStep.PointsMenu && _pointsCursor < text.PointHelp.Length ? text.PointHelp[_pointsCursor]
+            : _ether == EtherStep.Evolve && text.PointHelp.Length > 0 ? text.PointHelp[0]
+            : text.PointHelp.Length > 1 ? text.PointHelp[1] : "";
+        HelpPanel(screen, help);
     }
 
     private void RefreshMenu()
