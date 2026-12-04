@@ -26,6 +26,8 @@ state.SetFlag(5, 0x0F, 9);
 state.SetRegister(3, 42);
 state.AddGold(250);
 state.AddItem(1, 3);
+// An event item (the retail's kind 10, such as the Mission Key, 12) is held apart from the item of the same number.
+state.AddItem(12, 1, GameState.EventItemKind);
 state.EvsReturn = new GameState.ReturnPoint(240, 1f, 0f, 2f, 0f);
 var shion = state.Vitals(1);
 shion.AwardProgress(150, 30, 25, 20);
@@ -39,7 +41,7 @@ try
     var loaded = new GameState();
     var saved = loaded.LoadFrom(tempSave) ?? throw new InvalidOperationException("Save/Load returned null.");
     if (saved.Place != 240 || saved.Entrance != 2 || loaded.Flag(5, 0x0F) != 9 || loaded.Register(3) != 42
-        || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.EvsReturn?.Place != 240
+        || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.ItemCount(12, GameState.EventItemKind) != 1 || loaded.ItemCount(12) != 0 || loaded.EvsReturn?.Place != 240
         || loaded.Vitals(1).Level != shion.Level || loaded.Vitals(1).TechRank != shion.TechRank)
         throw new InvalidOperationException("GameState save/load round-trip mismatch.");
 }

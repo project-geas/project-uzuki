@@ -3194,17 +3194,19 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.CaptureEnd()V"] = static (_, _) => { },
             ["xeno/util/Runtime.disable(I)V"] = (_, call) => State.Disable(call.Ints[0]),
             ["xeno/util/Runtime.enable(I)V"] = (_, call) => State.Enable(call.Ints[0]),
-            ["xeno/util/Runtime.addItem(II)Z"] = (_, call) => call.Int = State.AddItem(call.Ints[0], call.Ints[1]) ? 1 : 0,
-            ["xeno/util/Runtime.removeItem(II)Z"] = (_, call) => call.Int = State.RemoveItem(call.Ints[0], call.Ints[1]) ? 1 : 0,
-            ["xeno/util/Runtime.checkItem(II)I"] = (_, call) => call.Int = State.HasItem(call.Ints[0], call.Ints[1]) ? 1 : 0,
+            // The item natives name an item by its kind and its number (dataBoxInc, dataBoxDec, dataBoxChk): adding and
+            // removing change its count by one, and the check answers the count. Place 260 checks the Mission Key
+            // (event item 12) to choose between its red box and the box that stands in it.
+            ["xeno/util/Runtime.addItem(II)Z"] = (_, call) => call.Int = State.AddItem(call.Ints[1], 1, call.Ints[0]) ? 1 : 0,
+            ["xeno/util/Runtime.removeItem(II)Z"] = (_, call) => call.Int = State.RemoveItem(call.Ints[1], 1, call.Ints[0]) ? 1 : 0,
+            ["xeno/util/Runtime.checkItem(II)I"] = (_, call) => call.Int = State.ItemCount(call.Ints[1], call.Ints[0]),
             ["xeno/util/Runtime.addItemWin(II)Z"] = (_, call) =>
             {
-                State.AddItem(call.Ints[0], call.Ints[1]);
-                call.Int = 1;
+                call.Int = State.AddItem(call.Ints[1], 1, call.Ints[0]) ? 1 : 0;
                 if (Window is not { Open: true })
                 {
                     Window ??= new FieldWindow();
-                    Window.Print(new[] { $"Obtained Item #{call.Ints[0]} x{call.Ints[1]}./[waitkey(64)]/[close()]" });
+                    Window.Print(new[] { $"Obtained Item #{call.Ints[1]} (kind {call.Ints[0]})./[waitkey(64)]/[close()]" });
                 }
             },
             ["xeno/util/Runtime.checkGold()I"] = (_, call) => call.Int = State.Gold,

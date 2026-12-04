@@ -540,8 +540,8 @@ public sealed class GameState
     public void SaveTo(string path, int place, int entrance, (string First, string Second)? where = null, RasterImage? view = null)
     {
         var items = new JsonArray();
-        foreach (var (id, count) in _items)
-            items.Add(new JsonObject { ["id"] = id, ["count"] = count });
+        foreach (var (kind, id, count) in _items)
+            items.Add(new JsonObject { ["kind"] = kind, ["id"] = id, ["count"] = count });
         var registers = new JsonArray();
         foreach (int value in _registers) registers.Add(value);
         var mails = new JsonArray();
@@ -647,7 +647,7 @@ public sealed class GameState
         PlaySeconds = document["playSeconds"] is JsonValue played ? (double)played : 0;
         if (document["items"] is JsonArray savedItems)
             foreach (var entry in savedItems)
-                AddItem((int)entry!["id"]!, (int)entry["count"]!);
+                AddItem((int)entry!["id"]!, (int)entry["count"]!, entry["kind"] is JsonValue kind ? (int)kind : ItemKind);
         if (document["mail_flags"] is JsonArray savedMails)
             foreach (var id in savedMails) _mailFlags.Add((int)id!);
         if (document["ether_tecs"] is JsonArray savedEthers)
@@ -803,60 +803,66 @@ public sealed class GameState
     }
 
     /// <summary>
-    /// The items the party holds, and how many of each it holds.
+    /// The items the party holds, and how many of each, by the retail's kind of item (its dataBox lists: 0 the items,
+    /// 1 the weapons, 2 the armour, 3 the accessories, 10 the event items) and the item's number within its kind.
     /// </summary>
-    private readonly List<(int Item, int Count)> _items = new();
+    private readonly List<(int Kind, int Item, int Count)> _items = new();
 
-    /// <summary>
-    /// Gives the party an item, as the retail's own setter does: the party keeps as many of it as it is given.
-    /// </summary>
-    /// <param name="item">The number the script names the item with.</param>
+    /// <summary>The retail's kind of the ordinary items (dataItmBox), which the menus and the shop deal in.</summary>
+    public const int ItemKind = 0;
+
+    /// <summary>The retail's kind of the event items (dataEvtBox), such as the Mission Key.</summary>
+    public const int EventItemKind = 10;
+
+    /// <summary>The most of one item the party holds (dataBoxInc's 99).</summary>
+    private const int MostHeld = 99;
+
+    /// <summary>Gives the party <paramref name="count"/> of an item, up to the 99 the retail holds at most.</summary>
+    /// <param name="item">The item's number within its kind.</param>
     /// <param name="count">How many of it the party is given.</param>
-    public bool AddItem(int item, int count)
+    /// <param name="kind">The item's kind.</param>
+    public bool AddItem(int item, int count, int kind = ItemKind)
     {
         if (count <= 0) return false;
         for (int index = 0; index < _items.Count; index++)
-            if (_items[index].Item == item) { _items[index] = (item, _items[index].Count + count); return true; }
-        _items.Add((item, count));
+            if (_items[index].Kind == kind && _items[index].Item == item)
+            {
+                if (_items[index].Count >= MostHeld) return false;
+                _items[index] = (kind, item, Math.Min(MostHeld, _items[index].Count + count));
+                return true;
+            }
+        _items.Add((kind, item, Math.Min(MostHeld, count)));
         return true;
     }
 
-    /// <summary>
-    /// Takes an item away from the party, as the retail's own setter does.
-    /// </summary>
-    /// <param name="item">The number the script names the item with.</param>
+    /// <summary>Takes <paramref name="count"/> of an item away from the party, if it holds that many.</summary>
+    /// <param name="item">The item's number within its kind.</param>
     /// <param name="count">How many of it the party is to lose.</param>
-    public bool RemoveItem(int item, int count)
+    /// <param name="kind">The item's kind.</param>
+    public bool RemoveItem(int item, int count, int kind = ItemKind)
     {
         for (int index = 0; index < _items.Count; index++)
-            if (_items[index].Item == item)
+            if (_items[index].Kind == kind && _items[index].Item == item)
             {
                 if (_items[index].Count < count) return false;
-                _items[index] = (item, _items[index].Count - count);
+                _items[index] = (kind, item, _items[index].Count - count);
                 if (_items[index].Count == 0) _items.RemoveAt(index);
                 return true;
             }
         return false;
     }
 
-    /// <summary>
-    /// Whether the party holds as many of an item as the script asks for.
-    /// </summary>
-    /// <param name="item">The number the script names the item with.</param>
-    /// <param name="count">How many of it the party is to hold.</param>
-    /// <summary>Returns the quantity currently carried for <paramref name="item"/>.</summary>
-    public int ItemCount(int item)
+    /// <summary>How many of an item the party holds (dataBoxChk).</summary>
+    /// <param name="item">The item's number within its kind.</param>
+    /// <param name="kind">The item's kind.</param>
+    public int ItemCount(int item, int kind = ItemKind)
     {
-        for (int index = 0; index < _items.Count; index++)
-            if (_items[index].Item == item) return _items[index].Count;
+        foreach (var (held, number, count) in _items) if (held == kind && number == item) return count;
         return 0;
     }
 
-    public bool HasItem(int item, int count)
-    {
-        foreach (var (held, number) in _items) if (held == item && number >= count) return true;
-        return false;
-    }
+    /// <summary>Whether the party holds at least <paramref name="count"/> of an item.</summary>
+    public bool HasItem(int item, int count, int kind = ItemKind) => ItemCount(item, kind) >= count;
 
     /// <summary>
     /// Binds the natives the scripts call to read and write the flags and the party. A native the caller has already
