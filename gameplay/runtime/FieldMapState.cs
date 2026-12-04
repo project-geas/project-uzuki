@@ -254,6 +254,8 @@ public sealed class FieldMapState
         public bool Battle { get; init; }
         /// <summary>Whether the effect dims the battle until it ends (<see cref="StepDimming"/>).</summary>
         public bool Dims { get; set; }
+        /// <summary>The battle actors the effect's lights reach (sefCreateBattleActorTbl): its user and the unit it reaches.</summary>
+        public IReadOnlyList<string> LitActors { get; init; } = Array.Empty<string>();
         /// <summary>Portable billboard group id in <see cref="IPortableFieldPresentation"/>.</summary>
         public string GroupId { get; init; } = "";
         /// <summary>Godot-free particle simulation driving this effect.</summary>
@@ -1418,6 +1420,7 @@ public sealed class FieldMapState
             Battle = true,
             Called = true,
             Shown = true,
+            LitActors = caster != null ? new[] { caster, aimed } : new[] { aimed },
         };
         effect.Sim.Rewind();
         effect.Sim.Shown = true;
@@ -1448,7 +1451,8 @@ public sealed class FieldMapState
     /// <summary>
     /// Lights the battle's units by its effects' lines (sefAddLightActor): a unit takes the first light that reaches its
     /// first point, from the way of the light, in its colour times how far inside its reach the unit stands, (R² - d²) /
-    /// R², over 128. The battle leaves its studio's third parallel light dark (entryPhase00), and the unit's own light
+    /// R², over 128. An effect lights only its own user and the unit it reaches (sefCreateBattleActorTbl builds the table
+    /// of the actors it lights from the scheduler's two units). The battle leaves its studio's third parallel light dark (entryPhase00), and the unit's own light
     /// takes its place.
     /// </summary>
     private void LightBattleUnits()
@@ -1461,7 +1465,7 @@ public sealed class FieldMapState
             Vector3 point = NullPoint(held.Actor, 8);
             foreach (var effect in _effects.Values)
             {
-                if (!effect.Battle || !effect.Sim.Shown) continue;
+                if (!effect.Battle || !effect.Sim.Shown || !effect.LitActors.Contains(held.Actor)) continue;
                 foreach (var light in effect.Sim.Lights)
                 {
                     float reach = light.Reach * light.Reach;
