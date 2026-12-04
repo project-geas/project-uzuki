@@ -153,6 +153,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
                 "ps_down" => FieldMapState.KeyDown,
                 "ps_left" => FieldMapState.KeyLeft,
                 "ps_right" => FieldMapState.KeyRight,
+                "ps_l1" => FieldMapState.KeyL1,
+                "ps_r1" => FieldMapState.KeyR1,
                 _ => 0,
             };
             if (fieldKey != 0 && _field.HandleKey(fieldKey)) return true;

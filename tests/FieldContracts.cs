@@ -388,6 +388,26 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"Walking into item {symbolSerial} ({symbolContents}) should take it, but it is {(symbol.Gone ? "gone" : "there")} and the window says '{field.Message}'.");
             GD.Print($"FIELD_CONTRACTS_OK: place 231's item {symbolSerial} ({symbol.Model}) is taken: '{field.Message}'");
 
+            // Place 231's crates can be shot (InitMapKoware makes their word at 0x44 one unless the script gives it): the
+            // player standing by one aims at it (AimMapUnit: in reach, the nearest), and the shot breaks the aimed one.
+            for (int frame = 0; frame < 600 && field.Window is { Open: true }; frame++)
+            {
+                if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            var crate = field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) is 2 or 3 && other.GetArgument(0x44, 4) is var shootable && (shootable == -1 || (shootable & 1) == 1) && !other.Gone)
+                ?? throw new InvalidOperationException("Place 231 should hold a crate the player can shoot.");
+            // The shot is the player's from the places before (Runtime.setShootFlag, setShootRange), which the sweep has left off.
+            field.State.ShootEnabled = true;
+            field.State.ShootRange = 5f;
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(crate.Position.X + 1.5f, crate.Position.Y, crate.Position.Z);
+            for (int frame = 0; frame < 10; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (field.AimTarget != crate)
+                throw new InvalidOperationException($"The player beside crate {crate.Serial} should aim at it, not at {field.AimTarget?.Serial.ToString() ?? "nothing"} (shot {field.State.ShootEnabled}, range {field.State.ShootRange}, height {field.State.ShootHeightCheck}, control {field.HasControl}, crate at {crate.Position} visible {crate.Visible} kind {crate.GetArgument(2, 2)} word {crate.GetArgument(0x44, 4)}).");
+            if (!field.Core.HandleKey(FieldMap.KeyShoot) || crate.GetArgument(4, 1) != 1)
+                throw new InvalidOperationException($"The shot should break the aimed crate {crate.Serial}.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 231's crate {crate.Serial} (kind {crate.GetArgument(2, 2)}) is aimed at and shot");
+
             // Place 180's item box 33 raises its special symbol (unit 2, MU_055) as it opens: hidden until then, it climbs
             // and grows each frame until whole (MAP_updateUnitSpecialSymbol).
             field.State.Reset();

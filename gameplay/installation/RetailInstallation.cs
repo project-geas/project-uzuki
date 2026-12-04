@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 65;
+    public const int Schema = 66;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -155,6 +155,19 @@ public sealed class RetailInstallation
                 files["menu_entries"] = "menu_entries.txt";
                 // The face each character's save shows (MenuFaceEpidGet's second table, 0x4c5218: a halfword a character from
                 // 1, sprite table 4's entry in its low byte), a line a character.
+                // The sizes of the objects the player can break (GetPartsSize's table at 0x36e000, a record of 0x30 a
+                // kind): the shape their distance is measured to (1 a circle, 2 a box) and their half width, height and
+                // half depth, a line a kind until the table ends.
+                var breakableSizes = new List<string>();
+                for (uint kind = 0; kind < 256; kind++)
+                {
+                    byte[] record = executable.Data(0x36e000 + kind * 0x30, 0x30);
+                    if (record[0] is not (1 or 2)) break;
+                    breakableSizes.Add(FormattableString.Invariant(
+                        $"{record[0]}\t{BitConverter.ToSingle(record, 0x10)} {BitConverter.ToSingle(record, 0x14)} {BitConverter.ToSingle(record, 0x18)}"));
+                }
+                File.WriteAllLines(Path.Combine(stage, "breakable_sizes.txt"), breakableSizes);
+                files["breakable_sizes"] = "breakable_sizes.txt";
                 File.WriteAllLines(Path.Combine(stage, "menu_save_faces.txt"),
                     Enumerable.Range(0, 12).Select(character => (BitConverter.ToUInt16(executable.Data(0x4c5218 + (uint)character * 2, 2)) & 0xff).ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 files["menu_save_faces"] = "menu_save_faces.txt";
@@ -706,6 +719,9 @@ public sealed class RetailInstallation
                     File.WriteAllLines(Path.Combine(stage, "battle", "decorations.txt"), decorations);
                     files["battle/decorations"] = "battle/decorations.txt";
                     for (int boss = 151; boss <= 186; boss++) effects.Add(Wol.Games.Saga.Runtime.BattleSession.BossDeathEffect(boss));
+                    // The field's aim cursor (DrawActiveCursol): 0x2e2 round what can be shot, 0x2e3 round the aimed one.
+                    effects.Add(0x2e2);
+                    effects.Add(0x2e3);
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";

@@ -103,6 +103,9 @@ public sealed class GameState
     public bool ShootEnabled { get; set; } = true;
     public float ShootRange { get; set; } = 5f;
 
+    /// <summary>Whether the shot aims only at what stands level with the player (<c>Runtime.setShootHeightCheck</c>).</summary>
+    public bool ShootHeightCheck { get; set; }
+
     /// <summary>Return point recorded by <c>Runtime.evsSetRetPoint</c> (0x2f86e8): place id and player transform.</summary>
     public sealed record ReturnPoint(int Place, float X, float Y, float Z, float Yaw);
     public ReturnPoint? EvsReturn { get; set; }
@@ -466,6 +469,7 @@ public sealed class GameState
         MenuLocked = false;
         ShootEnabled = true;
         ShootRange = 5f;
+        ShootHeightCheck = false;
         EvsReturn = null;
         RecoveryCount = 0;
         BattleParty = 0;

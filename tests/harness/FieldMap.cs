@@ -66,6 +66,7 @@ public partial class FieldMap : Node3D
     public int DropDrill() => Core.DropDrill();
     public IReadOnlyList<FieldActor> BreakableActors => Core.BreakableActors;
     public IReadOnlyList<FieldActor> ItemBoxes => Core.ItemBoxes;
+    public FieldActor? AimTarget => Core.AimTarget;
     public string PlayerNode => Core.PlayerNode;
     public bool OverlayOpen { get => Core.OverlayOpen; set => Core.OverlayOpen = value; }
     public bool Shoot(NumVector3? from = null) => Core.Shoot(from);

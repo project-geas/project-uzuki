@@ -245,6 +245,18 @@ public sealed class RetailCatalog : IDisposable
         : 0;
 
     /// <summary>
+    /// The size of each kind of object the player can break (GetPartsSize's table): the shape its distance is measured
+    /// to, 1 a circle and 2 a box, and its half width, height and half depth; empty before schema 66.
+    /// </summary>
+    public (int Shape, System.Numerics.Vector3 Size)[] BreakableSizes() => InstalledPath("breakable_sizes") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts =>
+        {
+            var size = parts[1].Split(' ').Select(word => float.Parse(word, CultureInfo.InvariantCulture)).ToArray();
+            return (int.Parse(parts[0], CultureInfo.InvariantCulture), new System.Numerics.Vector3(size[0], size[1], size[2]));
+        }).ToArray()
+        : Array.Empty<(int, System.Numerics.Vector3)>();
+
+    /// <summary>
     /// The face each character (line n − 1 for character n) shows on a save: sprite table 4's entry (menu_save_face_n), as
     /// MenuFaceEpidGet names it; empty before schema 65.
     /// </summary>

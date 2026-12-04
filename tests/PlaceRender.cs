@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 using Wol.Games.Saga.Runtime;
 using Wol.Engine.World;
@@ -11,7 +12,7 @@ namespace Wol.Games.Saga.Tests;
 /// Draws a place of the field the way the game draws it, from the installed content, and writes the picture out: the
 /// map the place shows and the actors it holds, drawn with the engine's field scene. Arguments: <c>--install-root=</c>
 /// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw, <c>--entrance=N</c> for the entrance it is
-/// entered by (1 when not given), and <c>--lid=N</c> to draw the place's first item box close up with its lid turned
+/// entered by (1 when not given), <c>--aim</c> to stand the player by the place's first crate with the shot, and <c>--lid=N</c> to draw the place's first item box close up with its lid turned
 /// as far as count N turns it.
 /// </summary>
 public partial class PlaceRender : Node
@@ -19,6 +20,7 @@ public partial class PlaceRender : Node
     public override async void _Ready()
     {
         string output = "", place = "210", camera = "check", entrance = "1", lid = "";
+        bool aim = false;
         foreach (string argument in OS.GetCmdlineUserArgs())
         {
             if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
@@ -26,6 +28,7 @@ public partial class PlaceRender : Node
             if (argument.StartsWith("--camera=", StringComparison.Ordinal)) camera = argument["--camera=".Length..];
             if (argument.StartsWith("--entrance=", StringComparison.Ordinal)) entrance = argument["--entrance=".Length..];
             if (argument.StartsWith("--lid=", StringComparison.Ordinal)) lid = argument["--lid=".Length..];
+            if (argument == "--aim") aim = true;
         }
         try
         {
@@ -61,7 +64,7 @@ public partial class PlaceRender : Node
             {
                 var centre = (low + high) / 2f;
                 float radius = MathF.Max((high - low).Length() / 2f, 1f);
-                var eye = centre + new Vector3(0, radius * 0.5f, radius * 2.2f);
+                var eye = centre + new Vector3(0.5f, 3.2f, 0.3f);
                 // The check frames the actors itself, so the engine's camera does not follow the player.
                 field.Field.CameraScriptMode = true;
                 field.Field.CameraEye = eye;
@@ -85,6 +88,23 @@ public partial class PlaceRender : Node
                 field.Field.CameraTarget = centre;
                 field.Field.Camera.Position = eye;
                 field.Field.Camera.LookAt(centre);
+            }
+
+            // The shot's cursor: the player, with the shot, a metre and a half from the place's first crate or trap.
+            if (aim && field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) is 2 or 3 && !other.Gone) is { } crate)
+            {
+                field.State.ShootEnabled = true;
+                field.State.ShootRange = 5f;
+                field.Field.Actors[field.PlayerNode].Position = new Vector3(crate.Position.X + 1.5f, crate.Position.Y, crate.Position.Z);
+                var centre = new Vector3(crate.Position.X + 0.75f, crate.Position.Y + 0.8f, crate.Position.Z);
+                var eye = centre + new Vector3(0.5f, 3.2f, 0.3f);
+                field.Field.CameraScriptMode = true;
+                field.Field.CameraEye = eye;
+                field.Field.CameraTarget = centre;
+                field.Field.Camera.Position = eye;
+                field.Field.Camera.LookAt(centre);
+                for (int frame = 0; frame < 40; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                GD.Print($"PLACE_RENDER_AIM: {field.AimTarget?.Serial.ToString() ?? "nothing"}");
             }
 
             for (int frame = 0; frame < 6; frame++)

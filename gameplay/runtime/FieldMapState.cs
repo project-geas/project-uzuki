@@ -1704,6 +1704,7 @@ public sealed class FieldMapState
         if (_portableField != null) Defocus.Present(_portableField);
         // The objects the player can break: one that is broken is taken away, and the script is told of it.
         Breakables();
+        Aim();
         AdvanceDrill(delta);
         AdvanceElevators();
         AdvanceEnemies(delta);
@@ -2661,16 +2662,184 @@ public sealed class FieldMapState
         }
         if (key == KeyShoot && HasControl && Shoot())
             return true;
+        if (key is KeyL1 or KeyR1 && HasControl && TurnAim(key == KeyR1))
+            return true;
         return false;
     }
 
+    /// <summary>The argument that says an object can be shot (the word at 0x44: odd when it can; InitMapKoware makes it one when the script leaves it at -1).</summary>
+    private const int ShootableSlot = 0x44;
+
+    /// <summary>The arguments of a breakable's size: its own size (0xc, halved across), its offset (0x18) and its shape (0x2d).</summary>
+    private const int SizeSlot = 0xc, SizeOffsetSlot = 0x18, ShapeSlot = 0x2d;
+
+    /// <summary>How far above or below the player a shootable object may stand when the height is checked (AimHeightCheck).</summary>
+    private const float AimHeight = 0.3f;
+
+    /// <summary>The aim cursor's effects (DrawActiveCursol): round each object in reach, and round the aimed one.</summary>
+    private const int ReachCursorEffect = 0x2e2, AimCursorEffect = 0x2e3;
+
+    /// <summary>The cursor's size against its object's (0.55 of its mean half size) and the smallest and largest it is drawn.</summary>
+    private const float CursorScale = 0.55f, CursorLargest = 2f;
+
+    /// <summary>The sound an object coming into reach plays, and the sound of turning the aim (AimMapUnit).</summary>
+    private const int ReachSound = 0x10001, TurnAimSound = 3;
+
+    /// <summary>The object the shot is aimed at (AimMapUnit's target), or null.</summary>
+    public FieldActor? AimTarget { get; private set; }
+
+    /// <summary>The objects in reach of the shot this frame (AimMapUnit's flag 0x40000), nearest to the left of the screen first.</summary>
+    private readonly List<FieldActor> _inReach = new();
+
+    /// <summary>The cursors drawn round the objects in reach: the effect's key and whether it is the aimed one's.</summary>
+    private readonly Dictionary<FieldActor, (object Key, bool Aimed)> _cursors = new();
+
+    private (int Shape, Vector3 Size)[]? _breakableSizes;
+
     /// <summary>
-    /// Fires the player's field shot: breaks the nearest visible crate or trap within <see cref="GameState.ShootRange"/>
-    /// by writing the retail's broken flag (<see cref="BrokenSlot"/> = 1).
+    /// The shape and size of a breakable (GetPartsSize): its own size when its arguments give one (half across and
+    /// deep), or its kind's from the table, and its offset added (half across and deep); the shape its arguments give,
+    /// or its kind's.
+    /// </summary>
+    private (int Shape, Vector3 Size) BreakableSize(FieldActor actor)
+    {
+        _breakableSizes ??= _catalog?.BreakableSizes() ?? Array.Empty<(int, Vector3)>();
+        int kind = actor.GetArgument(SerialSlot, 2);
+        var table = kind >= 0 && kind < _breakableSizes.Length ? _breakableSizes[kind] : (Shape: 0, Size: Vector3.Zero);
+        float Float(int slot) => BitConverter.Int32BitsToSingle(actor.GetArgument(slot, 4));
+        var size = Float(SizeSlot) > 0f ? new Vector3(Float(SizeSlot) * 0.5f, Float(SizeSlot + 4), Float(SizeSlot + 8) * 0.5f) : table.Size;
+        size += new Vector3(Float(SizeOffsetSlot) * 0.5f, Float(SizeOffsetSlot + 4), Float(SizeOffsetSlot + 8) * 0.5f);
+        int shape = (sbyte)actor.GetArgument(ShapeSlot, 1) is var own and not -1 ? own : table.Shape;
+        return (shape, size);
+    }
+
+    /// <summary>
+    /// How far a breakable stands from the player for the shot (CheckCornerDist): across the floor to its centre, less
+    /// its radius when it is round, or less the reach of its nearest corner when it is a box.
+    /// </summary>
+    private float AimDistance(FieldActor actor, Vector3 from)
+    {
+        var at = WorldPosition(actor);
+        float dx = at.X - from.X, dz = at.Z - from.Z, across = MathF.Sqrt(dx * dx + dz * dz);
+        var (shape, size) = BreakableSize(actor);
+        if (shape == 1) return across - size.X;
+        if (shape != 2) return across;
+        float x = MathF.Min(MathF.Abs(dx), size.X), z = MathF.Min(MathF.Abs(dz), size.Z);
+        return across - MathF.Sqrt(x * x + z * z);
+    }
+
+    /// <summary>
+    /// Whether the shot can aim at an object (CheckBrokenMapUnit, AimHeightCheck, CheckCornerDist): one that is there,
+    /// not broken and marked to be shot, level with the player when the height is checked, and within the shot's reach.
+    /// The retail also asks that nothing stands between (AimMapUnitLookCheck), which is not carried out.
+    /// </summary>
+    private bool Aimable(FieldActor actor, Vector3 from)
+    {
+        if (!actor.Breakable || actor.Broken || actor.Gone || !actor.Visible || actor.GetArgument(BrokenSlot, 1) == 1) return false;
+        // The crates and the traps wear the cursor (MAP_updateUnitKoware, MAP_updateUnitTrap).
+        if (actor.GetArgument(PartsSlot, 2) is not (CrateParts or TrapParts)) return false;
+        int shootable = actor.GetArgument(ShootableSlot, 4);
+        if (shootable != -1 && (shootable & 1) == 0) return false;
+        if (State.ShootHeightCheck && MathF.Abs(WorldPosition(actor).Y - from.Y) >= AimHeight) return false;
+        return AimDistance(actor, from) <= (State.ShootRange > 0f ? State.ShootRange : 5f);
+    }
+
+    /// <summary>
+    /// Aims the shot each frame (AimMapUnit): the objects in reach, each that comes into reach with its sound; the aim
+    /// stays on its object while that is in reach, and goes to the nearest otherwise (CheckNearMapUnit). Each object
+    /// in reach wears the cursor, the aimed one its own (DrawActiveCursol).
+    /// </summary>
+    private void Aim()
+    {
+        var reach = new List<FieldActor>();
+        if (State.ShootEnabled && HasControl && !OverlayOpen && _portableField != null && _playerId >= 0 && _portableField.HasActor(_playerId.ToString()))
+        {
+            var from = CurrentPlayerPosition();
+            foreach (var (_, actor) in _loaded)
+                if (Aimable(actor, from))
+                {
+                    reach.Add(actor);
+                    if (!_inReach.Contains(actor)) PlaySoundEffect(ReachSound, 127);
+                }
+            // The objects are ordered as they stand across the screen, left to right, for the aim to turn through.
+            reach.Sort((a, b) => _portableField.ProjectToScreen(WorldPosition(a)).X.CompareTo(_portableField.ProjectToScreen(WorldPosition(b)).X));
+            if (AimTarget == null || !reach.Contains(AimTarget))
+                AimTarget = reach.Count == 0 ? null : reach.MinBy(actor => AimDistance(actor, from));
+        }
+        else AimTarget = null;
+        _inReach.Clear();
+        _inReach.AddRange(reach);
+        ShowCursors();
+    }
+
+    /// <summary>Turns the aim to the next object in reach to the right (R1) or the left (L1), round to the other end, with its sound.</summary>
+    private bool TurnAim(bool right)
+    {
+        if (_inReach.Count == 0) return false;
+        PlaySoundEffect(TurnAimSound, 127);
+        int at = AimTarget is { } aimed ? _inReach.IndexOf(aimed) : -1;
+        AimTarget = _inReach[((at < 0 ? 0 : at + (right ? 1 : -1)) + _inReach.Count) % _inReach.Count];
+        return true;
+    }
+
+    /// <summary>
+    /// The cursors round the objects in reach (DrawActiveCursol): 0x2e3 round the aimed one and 0x2e2 round the rest,
+    /// each carried by its object and as large as 0.55 of its mean half size, from 0.55 to 2; gone with the object's reach.
+    /// </summary>
+    private void ShowCursors()
+    {
+        foreach (var actor in _cursors.Keys.ToList())
+            if (!_inReach.Contains(actor) || _cursors[actor].Aimed != (actor == AimTarget)) DropCursor(actor);
+        foreach (var actor in _inReach)
+        {
+            if (_cursors.ContainsKey(actor)) continue;
+            bool aimed = actor == AimTarget;
+            int number = aimed ? AimCursorEffect : ReachCursorEffect;
+            var size = BreakableSize(actor).Size;
+            float scale = Math.Clamp((size.X + size.Y + size.Z) / 3f * CursorScale, CursorScale, CursorLargest);
+            var effect = new Effect
+            {
+                Id = number,
+                GroupId = $"aim_cursor_{number}_{_effectCounter++}",
+                Sim = new EffectSimulation { Definition = _catalog?.Effect(number), Size = new Vector3(scale) },
+                Scale = new Vector3(scale),
+                Owner = actor,
+                Called = true,
+                Shown = true,
+            };
+            var unit = actor;
+            effect.Sim.Anchor = _ => _actorNodes.TryGetValue(unit, out var node) && _portableField?.HasActor(node) == true
+                ? _portableField.ActorWorldMatrix(node)
+                : System.Numerics.Matrix4x4.CreateTranslation(WorldPosition(unit));
+            effect.Sim.AnchorUnit = 0.1f;
+            effect.Sim.Rewind();
+            effect.Sim.Shown = true;
+            var key = new object();
+            _effects[key] = effect;
+            _cursors[actor] = (key, aimed);
+        }
+    }
+
+    /// <summary>Takes a cursor away from its object.</summary>
+    private void DropCursor(FieldActor actor)
+    {
+        if (!_cursors.Remove(actor, out var cursor) || !_effects.Remove(cursor.Key, out var effect)) return;
+        _portableField?.ClearEffectBillboards(effect.GroupId);
+    }
+
+    /// <summary>
+    /// Fires the player's field shot: breaks the aimed object (AimMapUnit's target), or, when nothing is aimed at, the
+    /// nearest visible crate or trap within <see cref="GameState.ShootRange"/>, by writing the retail's broken flag
+    /// (<see cref="BrokenSlot"/> = 1).
     /// </summary>
     public bool Shoot(Vector3? from = null)
     {
         if (!State.ShootEnabled) return false;
+        if (from == null && AimTarget is { } aimed)
+        {
+            aimed.SetArgument(BrokenSlot, 1, 1);
+            return true;
+        }
         Vector3 origin = from is { } f ? f : CurrentPlayerPosition();
         FieldActor? best = null;
         float bestDistance = State.ShootRange > 0f ? State.ShootRange : 5f;
@@ -2802,7 +2971,7 @@ public sealed class FieldMapState
     /// The retail's own numbering of the keys: sixty-four for the button the player presses, sixty-five for the one
     /// that takes a step back, and the four directions after that.
     /// </summary>
-    public const int KeyCancel = 65, KeyUp = 66, KeyDown = 67, KeyLeft = 68, KeyRight = 69, KeyShoot = 70;
+    public const int KeyCancel = 65, KeyUp = 66, KeyDown = 67, KeyLeft = 68, KeyRight = 69, KeyShoot = 70, KeyL1 = 71, KeyR1 = 72;
 
     /// <summary>
     /// The key the player pressed, as the retail numbers the keys; zero when the input is not a key of its own.
@@ -3254,6 +3423,9 @@ public sealed class FieldMapState
         // The effects of the last place are the last place's: their particles go with them.
         if (_portableField != null) foreach (Effect effect in _effects.Values) _portableField.ClearEffectBillboards(effect.GroupId);
         _effects.Clear();
+        _cursors.Clear();
+        _inReach.Clear();
+        AimTarget = null;
         Jump = null;
         PendingBattle = null;
         PendingShop = -1;
@@ -3529,7 +3701,7 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.setPlayerMoveParam(FFF)V"] = (_, call) => PlayerMove = new MoveParameters(call.Floats[0], call.Floats[1], call.Floats[2]),
             ["xeno/util/Runtime.setMenuLock()V"] = (_, _) => State.MenuLocked = true,
             ["xeno/util/Runtime.setShootFlag(Z)V"] = (_, call) => State.ShootEnabled = call.Ints[0] != 0,
-            ["xeno/util/Runtime.setShootHeightCheck(Z)V"] = static (_, _) => { },
+            ["xeno/util/Runtime.setShootHeightCheck(Z)V"] = (_, call) => State.ShootHeightCheck = call.Ints[0] != 0,
             ["xeno/util/Runtime.setShootRange(F)V"] = (_, call) => State.ShootRange = call.Floats[0],
             ["xeno/util/Runtime.setShootUwaCheck(Z)V"] = static (_, _) => { },
             ["xeno/util/Runtime.setWindParam(IFFFF)V"] = (_, call) => _windParams[call.Ints[0]] = new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], call.Floats[3]),
