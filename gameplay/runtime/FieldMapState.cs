@@ -1518,9 +1518,11 @@ public sealed class FieldMapState
     /// <summary>
     /// The light the actors stand in: the battle's while its map is drawn, else the studio's. The battle lights its units
     /// with the studio's default lights (entryPhase00: xglLightSetDefault), its ambient raised to half and its third
-    /// parallel light left dark: the first parallel light 0.8 and the second 0.5, their directions the third rows of the
-    /// turns the defaults name (X -0.262, Y 0.531, Z -0.020 and X 2.356, Y 1.273, Z 3.142, turned about Z, then Y, then
-    /// X), in the battle's own axes: x toward the enemies, y up, z across.
+    /// parallel light left dark: the first parallel light 0.8 and the second 0.5, their directions the third rows of
+    /// Rx·Ry·Rz for the angles the defaults name (X -0.262, Y 0.531, Z -0.020 and X 2.356, Y 1.273, Z 3.142). They are
+    /// directions of the retail's world (nmlPacketAddParts takes them through the inverse of each part's place), so they
+    /// come into the battle's own axes (x toward the enemies, y up, z across) as its camera's points do, x turned round.
+    /// Against the longplay's first battle (920–924 s) the soldiers' yellow is (160, 116, 6) to its (159, 114, 24).
     /// </summary>
     private PortableVertexLight ActorLight()
     {
@@ -1528,7 +1530,7 @@ public sealed class FieldMapState
         var across = new Vector3(toward.Z, 0f, -toward.X);
         Vector3 World(Vector3 direction) => toward * direction.X + Vector3.UnitY * direction.Y + across * direction.Z;
         return new PortableVertexLight(new Vector3(0.5f),
-            new[] { World(new Vector3(0.507f, 0.223f, 0.833f)), World(new Vector3(0.956f, -0.207f, -0.207f)), Vector3.Zero },
+            new[] { World(new Vector3(-0.494f, 0.249f, 0.833f)), World(new Vector3(-0.676f, 0.708f, -0.207f)), Vector3.Zero },
             new[] { new Vector3(0.8f), new Vector3(0.5f), Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
     }
 
