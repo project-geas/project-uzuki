@@ -118,8 +118,10 @@ public partial class TitleSequenceContracts : Node
             if (title.Field.Place?.Id != 210)
                 throw new InvalidOperationException($"The field should show the place 210, not {title.Field.Place?.Id}.");
             var player = title.Field.Player ?? throw new InvalidOperationException("The field holds no player.");
-            if (Math.Abs(player.Position.X + 1f) > 0.001f || Math.Abs(player.Position.Z - 2f) > 0.001f)
-                throw new InvalidOperationException($"The player should stand at the place's entrance, not at {player.Position}.");
+            // ST0210 places the player nowhere, so the player stands at the map's origin (the longplay's Shion stands
+            // there, beside the soldier, at 811 s).
+            if (player.Position.Length() > 0.001f)
+                throw new InvalidOperationException($"The player should stand at the map's origin, not at {player.Position}.");
             // The game's flags and the party: the opening's script set the first flag, and the place's stage script
             // the party and the flag it sets.
             if (title.Field.State.Flag(1, 1) != 1)
