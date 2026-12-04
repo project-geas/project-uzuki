@@ -616,14 +616,7 @@ public sealed class GameSession : IDisposable
         _scriptIndex = index;
         var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
         _field.State.Bind(natives);
-        natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) =>
-        {
-            // The retail keeps the number as the game's location (which the battle fights on) whether or not a place
-            // goes with it; SCE010B00 sets 36, the tutorial's battle map, before it jumps to its battle.
-            _field.State.SetLocation(call.Ints[0]);
-            if (_catalog.Place(call.Ints[0]) is null) return;
-            if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
-        };
+        natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => SetSceneLocation(call);
         _host.ShowSceneStage(_catalog.PlaceOfStage(_catalog.OpeningSceneNames[index]));
         _stage.Bind(natives);
         using (var document = JsonDocument.Parse(_catalog.OpeningScenes[index]))
@@ -667,6 +660,21 @@ public sealed class GameSession : IDisposable
         else Play(GameStage.NewGame);
     }
 
+    /// <summary>
+    /// A scene's <c>Runtime.setLocation(number, entrance, load)</c> (0x2f7340). The retail keeps the number as the game's
+    /// location (which the battle fights on) whether or not a place goes with it: SCE010B00 sets 36, the tutorial's
+    /// battle map, before it jumps to its battle. Without a third word it changes the map the scene is drawn in to the
+    /// one the number names (MapChange2): SCE01002 cuts between the control room and the ruins this way. A number that
+    /// names a place of the field ends the scene there.
+    /// </summary>
+    private void SetSceneLocation(NativeCall call)
+    {
+        _field.State.SetLocation(call.Ints[0]);
+        if (call.Ints[2] == 0) _stage.ChangeMap(_catalog.MapOfNumber(call.Ints[0]));
+        if (_catalog.Place(call.Ints[0]) is null) return;
+        if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
+    }
+
     private bool RunEvent(int eventId)
     {
         var place = _catalog.Place(eventId | 0x10000000);
@@ -677,14 +685,7 @@ public sealed class GameSession : IDisposable
         _host.ApplyStageView(GameStage.Scene);
         var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
         _field.State.Bind(natives);
-        natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) =>
-        {
-            // The retail keeps the number as the game's location (which the battle fights on) whether or not a place
-            // goes with it; SCE010B00 sets 36, the tutorial's battle map, before it jumps to its battle.
-            _field.State.SetLocation(call.Ints[0]);
-            if (_catalog.Place(call.Ints[0]) is null) return;
-            if (_script is { } running) running.GoTo(new SceneExit(false, call.Ints[0], 0));
-        };
+        natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => SetSceneLocation(call);
         _host.ShowSceneStage(place);
         _stage.Bind(natives);
         using (var document = JsonDocument.Parse(_catalog.StageScript(place.Stage)))

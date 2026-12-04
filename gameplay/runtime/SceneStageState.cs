@@ -40,6 +40,8 @@ public sealed class SceneStageState
     private float _cameraFar = 10000f;
     /// <summary>The actor the map's sky is drawn in.</summary>
     private const string SkyActor = "sky";
+    /// <summary>The actor the place's own map's ground is drawn in.</summary>
+    private const string GroundActor = "0";
     /// <summary>The pictures the scene's models are drawn with, by the name a model gives them.</summary>
     private readonly Dictionary<string, RasterImage> _textures = new(StringComparer.Ordinal);
     /// <summary>The models the scene has loaded, by the name the disc holds them under.</summary>
@@ -210,7 +212,18 @@ public sealed class SceneStageState
     private readonly Dictionary<object, bool> _motNoUpdate = new();
     private readonly Dictionary<int, Vector4> _windParams = new();
     private readonly List<ActorSpline> _splines = new();
-    private readonly Dictionary<int, int[]> _mapGroups = new();
+    /// <summary>
+    /// The maps the scene has drawn, by name: the first is the place's own, and <c>Runtime.setLocation</c> changes to
+    /// others (MapChange2), which stay loaded, hidden, while another is drawn.
+    /// </summary>
+    private readonly Dictionary<string, StageMap> _stageMaps = new();
+
+    /// <summary>A map the scene draws: the actors of its ground and its sky, its ground's groups and its ground's shade.</summary>
+    /// <param name="Ground">The actor the map's ground is drawn in.</param>
+    /// <param name="Sky">The actor the map's sky is drawn in, or null where it has none.</param>
+    /// <param name="Groups">The surfaces of the ground's model that draw each group of the retail's map.</param>
+    /// <param name="Shade">The value the ground typically shows (<see cref="RetailFog.Shade"/>), which fog is fitted to.</param>
+    private sealed record StageMap(string Ground, string? Sky, Dictionary<int, int[]> Groups, float Shade);
 
     /// <summary>
     /// A spline a script builds: the points it gives as (time, x, y, z) records, as a camera's move holds them.
@@ -275,7 +288,7 @@ public sealed class SceneStageState
         _rigs.Clear(); _faces.Clear(); _skeletons.Clear();
         _gazes.Clear(); _effects.Clear(); _signals.Clear(); _flags.Clear(); _motionFlags.Clear(); _pivots.Clear();
         _parents.Clear(); _held.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
-        _mapGroups.Clear();
+        _stageMaps.Clear();
         _resourceNames.Clear();
         _playCamera = null; _playRunning = false; _playFrame = 0f; _playEnd = 0f; _playSpeed = 1f;
         ResetGlobalPointLights();
@@ -298,34 +311,15 @@ public sealed class SceneStageState
         var objects = new List<PortableSceneObject>();
         if (Map.Length > 0)
         {
-            var map = catalog.Map(Map);
-            string prefix = "map/";
-            var mapGroups = new Dictionary<int, List<int>>();
-            // The map's sky is a unit of its own: the script's MAPUnit turns it (the opening's act7_sky turns it by
-            // -60 degrees) while the ground stays where it lies, so the sky is drawn in an actor of its own.
-            var ground = new List<RetailModel.Surface>();
-            var sky = new List<RetailModel.Surface>();
-            foreach (var surface in map.Surfaces)
+            var built = MapModels(Map, "map/");
+            models.Add(built.Ground);
+            objects.Add(new PortableSceneObject(GroundActor, 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
+            if (built.Sky is { } skyModel)
             {
-                if (surface.TextureName.Length > 0 && !_textures.ContainsKey(prefix + surface.TextureName))
-                    _textures[prefix + surface.TextureName] = loadRasterImage($"map/{Map}/{surface.TextureName}");
-                if (surface.TextureName.StartsWith("sky", StringComparison.OrdinalIgnoreCase)) { sky.Add(surface); continue; }
-                if (surface.Group != RetailModel.NoGroup)
-                {
-                    if (!mapGroups.TryGetValue(surface.Group, out var list)) mapGroups[surface.Group] = list = [];
-                    list.Add(ground.Count);
-                }
-                ground.Add(surface);
-            }
-            foreach (var (group, surfaces) in mapGroups) _mapGroups[group] = surfaces.ToArray();
-            _groundShade = RetailFog.Shade(ground, name => _textures.GetValueOrDefault(prefix + name));
-            models.Add(RetailModel.ToPortableModel(ground, prefix, culled: false, fogged: true, actor: false));
-            objects.Add(new PortableSceneObject("0", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true));
-            if (sky.Count > 0)
-            {
-                models.Add(RetailModel.ToPortableModel(sky, prefix, culled: false, fogged: true, actor: false));
+                models.Add(skyModel);
                 objects.Add(new PortableSceneObject(SkyActor, 1, Vector3.Zero, Vector3.Zero, Vector3.One, true));
             }
+            _stageMaps[Map] = new StageMap(GroundActor, built.Sky != null ? SkyActor : null, built.Groups, built.Shade);
         }
         var document = new PortableFieldDocument { Models = models, Objects = objects };
         if (!_portableField.LoadField(document, _textures)) throw new InvalidOperationException($"The engine refused the map {Map}.");
@@ -1661,16 +1655,72 @@ public sealed class SceneStageState
         else _playFrame = MathF.Min(_playFrame + _playSpeed, _playEnd);
     }
 
-    private void SetFog(NativeCall call) => RetailFog.Of(call).Apply(_portableField, _groundShade);
-
-    /// <summary>The value the stage's ground typically shows (<see cref="RetailFog.Shade"/>), which its fog is fitted to.</summary>
-    private float _groundShade = 0.5f;
+    private void SetFog(NativeCall call) => RetailFog.Of(call).Apply(_portableField, _stageMaps.TryGetValue(Map, out var map) ? map.Shade : 0.5f);
 
     private void SetStageVisible(int group, bool visible)
     {
-        if (group < 0) _portableField.SetActorVisible("0", visible);
-        else if (_mapGroups.TryGetValue(group, out var surfaces))
-            foreach (int surface in surfaces) _portableField.SetActorSurfaceVisible("0", surface, visible);
+        if (!_stageMaps.TryGetValue(Map, out var map)) return;
+        if (group < 0) _portableField.SetActorVisible(map.Ground, visible);
+        else if (map.Groups.TryGetValue(group, out var surfaces))
+            foreach (int surface in surfaces) _portableField.SetActorSurfaceVisible(map.Ground, surface, visible);
+    }
+
+    /// <summary>
+    /// The models of a map: its ground, and its sky, a unit of its own that the script's MAPUnit turns (the opening's
+    /// act7_sky turns it by -60 degrees) while the ground stays where it lies.
+    /// </summary>
+    /// <param name="name">The map's name, as the retail names it ("MC_VOK23").</param>
+    /// <param name="prefix">What the names of the map's textures are kept under, apart from another map's.</param>
+    private (PortableModel Ground, PortableModel? Sky, Dictionary<int, int[]> Groups, float Shade) MapModels(string name, string prefix)
+    {
+        var map = _catalog!.Map(name);
+        var groups = new Dictionary<int, List<int>>();
+        var ground = new List<RetailModel.Surface>();
+        var sky = new List<RetailModel.Surface>();
+        foreach (var surface in map.Surfaces)
+        {
+            if (surface.TextureName.Length > 0 && !_textures.ContainsKey(prefix + surface.TextureName))
+                _textures[prefix + surface.TextureName] = _loadRasterImage!($"map/{name}/{surface.TextureName}");
+            if (surface.TextureName.StartsWith("sky", StringComparison.OrdinalIgnoreCase)) { sky.Add(surface); continue; }
+            if (surface.Group != RetailModel.NoGroup)
+            {
+                if (!groups.TryGetValue(surface.Group, out var list)) groups[surface.Group] = list = [];
+                list.Add(ground.Count);
+            }
+            ground.Add(surface);
+        }
+        float shade = RetailFog.Shade(ground, texture => _textures.GetValueOrDefault(prefix + texture));
+        return (RetailModel.ToPortableModel(ground, prefix, culled: false, fogged: true, actor: false),
+            sky.Count > 0 ? RetailModel.ToPortableModel(sky, prefix, culled: false, fogged: true, actor: false) : null,
+            groups.ToDictionary(entry => entry.Key, entry => entry.Value.ToArray()), shade);
+    }
+
+    /// <summary>
+    /// Draws another map in the scene's place, as <c>Runtime.setLocation</c>'s MapChange2 (0x246718) loads the map its
+    /// number names: SCE01002 cuts between the control room (16, MC_VOK01) and the ruins Shion stands in (38,
+    /// MC_VOK23). The characters stay as they stand; the map that was drawn stays loaded, hidden, for the next change.
+    /// </summary>
+    /// <param name="name">The map's name; an empty name, or one the installation does not hold, changes nothing.</param>
+    public void ChangeMap(string name)
+    {
+        if (_catalog == null || name.Length == 0 || name == Map || !_catalog.HasAsset($"map/{name}")) return;
+        if (!_stageMaps.ContainsKey(name))
+        {
+            var built = MapModels(name, $"map/{name}/");
+            var models = built.Sky is { } skyModel ? new[] { built.Ground, skyModel } : new[] { built.Ground };
+            if (!_portableField.LoadModels(models, _textures)) throw new InvalidOperationException($"The engine refused the map {name}.");
+            int first = _portableField.LoadedModels - models.Length;
+            string ground = $"map/{name}", sky = $"map/{name}/sky";
+            if (!_portableField.AddActor(ground, first, Vector3.Zero)) throw new InvalidOperationException($"The engine refused the map {name}.");
+            if (built.Sky != null && !_portableField.AddActor(sky, first + 1, Vector3.Zero)) throw new InvalidOperationException($"The engine refused the sky of {name}.");
+            _stageMaps[name] = new StageMap(ground, built.Sky != null ? sky : null, built.Groups, built.Shade);
+        }
+        foreach (var (drawn, map) in _stageMaps)
+        {
+            _portableField.SetActorVisible(map.Ground, drawn == name);
+            if (map.Sky != null) _portableField.SetActorVisible(map.Sky, drawn == name);
+        }
+        Map = name;
     }
 
     private void SetGlobalPointLightColour(int index, Vector3 colour)

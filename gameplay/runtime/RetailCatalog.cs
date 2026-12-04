@@ -273,6 +273,17 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Select(line => int.Parse(line, CultureInfo.InvariantCulture)).ToArray()
         : Array.Empty<int>();
 
+    /// <summary>
+    /// The map a number names (<c>Runtime.setLocation</c>'s MapChange2 loads it), or an empty name where the retail
+    /// has none or the installation predates schema 72.
+    /// </summary>
+    public string MapOfNumber(int number)
+    {
+        if (number < 0 || InstalledPath("map_numbers") is not { } path) return "";
+        string[] names = File.ReadAllLines(path);
+        return number < names.Length ? names[number] : "";
+    }
+
     /// <summary>The field menu's entries and their help lines, as the retail lists them, or null before schema 45.</summary>
     public (string Name, string Help)[]? MenuEntries() => InstalledPath("menu_entries") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Where(parts => parts.Length == 2).Select(parts => (parts[0], parts[1])).ToArray()

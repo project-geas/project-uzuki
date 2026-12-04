@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 71;
+    public const int Schema = 72;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -168,6 +168,18 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllLines(Path.Combine(stage, "breakable_sizes.txt"), breakableSizes);
                 files["breakable_sizes"] = "breakable_sizes.txt";
+                // The maps by their numbers (a pointer to each one's name from 0x362858, a map's number its index, ending at a
+                // null pointer): Runtime.setLocation's MapChange2 loads the map its number names. A number the retail left
+                // without a map has an empty line.
+                var mapNumbers = new List<string>();
+                for (uint number = 0; number < 1024; number++)
+                {
+                    uint name = BitConverter.ToUInt32(executable.Data(0x362858 + number * 4, 4));
+                    if (name == 0) break;
+                    mapNumbers.Add(executable.String(name));
+                }
+                File.WriteAllLines(Path.Combine(stage, "map_numbers.txt"), mapNumbers);
+                files["map_numbers"] = "map_numbers.txt";
                 File.WriteAllLines(Path.Combine(stage, "menu_save_faces.txt"),
                     Enumerable.Range(0, 12).Select(character => (BitConverter.ToUInt16(executable.Data(0x4c5218 + (uint)character * 2, 2)) & 0xff).ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 files["menu_save_faces"] = "menu_save_faces.txt";
