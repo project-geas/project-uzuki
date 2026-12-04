@@ -77,6 +77,12 @@ public sealed class EffectDefinition
         public int Count { get; init; }
         /// <summary>The flags the scheduler record gives the line.</summary>
         public int Flags { get; init; }
+        /// <summary>
+        /// The line of the same slot whose particles this one starts from (the scheduler record's fourth word), or -1:
+        /// such a line makes its particles once for each living particle of that one, where it stands and along its
+        /// way (sefExecLineGlobalData, sefGetPoint and sefGetSpeed's mode 4).
+        /// </summary>
+        public int Parent { get; init; } = -1;
         /// <summary>The gravity of the line, as the retail counts it.</summary>
         public int Gravity { get; init; }
         /// <summary>The collision of the line, as the retail counts it.</summary>
@@ -269,6 +275,7 @@ public sealed class EffectDefinition
         End = (int)line["end"]!,
         Count = (int)line["count"]!,
         Flags = (int)line["flags"]!,
+        Parent = (int)line["parent"]!,
         Gravity = (int)line["gravity"]!,
         Collision = (int)line["collision"]!,
         Height = (int)line["height"]!,

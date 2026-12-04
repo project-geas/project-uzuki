@@ -169,7 +169,7 @@ var effectJson = System.Text.Json.Nodes.JsonNode.Parse("""
   "slots": [{
     "start": 0,
     "lines": [{
-      "start": 0, "end": 10, "count": 1, "flags": 0, "gravity": 0, "collision": 0, "height": 0,
+      "start": 0, "end": 10, "count": 1, "flags": 0, "parent": -1, "gravity": 0, "collision": 0, "height": 0,
       "position": { "prefix": [], "keys": [] }, "volume": { "prefix": [], "keys": [] },
       "target": { "prefix": [], "keys": [] }, "targetVolume": { "prefix": [], "keys": [] },
       "direction": { "prefix": [], "keys": [] }, "speed": { "prefix": [], "keys": [] },
@@ -208,7 +208,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 70 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 71 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree

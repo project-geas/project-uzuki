@@ -131,6 +131,12 @@ public sealed class RetailEffect
         public int Count { get; init; }
         /// <summary>The flags the scheduler record gives the line.</summary>
         public int Flags { get; init; }
+        /// <summary>
+        /// The line of the same slot whose particles this one starts from (the scheduler record's fourth word), or -1:
+        /// such a line makes its particles once for each living particle of that one, where it stands and along its
+        /// way (sefExecLineGlobalData, sefGetPoint and sefGetSpeed's mode 4).
+        /// </summary>
+        public int Parent { get; set; } = -1;
         /// <summary>The gravity of the line, as the retail counts it.</summary>
         public int Gravity { get; init; }
         /// <summary>The collision of the line, as the retail counts it.</summary>
@@ -529,16 +535,24 @@ public sealed class RetailEffect
             at += 3;
             if (commands == None || commands >= words.Length) continue;
             var lines = new List<Line>();
-            // The command list: a record of six words for every line the slot makes.
+            // The command list: a record of six words for every line the slot makes. A line's parent names the record
+            // of another, which the slot keeps among its lines only if it has a header.
+            var kept = new Dictionary<int, int>();
+            var links = new List<int>();
             int command = commands;
-            while (command + 6 <= words.Length)
+            for (int index = 0; command + 6 <= words.Length; index++, command += 6)
             {
                 int start = words[command], end = words[command + 1], header = words[command + 2];
-                int link = words[command + 3], count = words[command + 4], flags = words[command + 5];
+                int link = (short)words[command + 3], count = words[command + 4], flags = words[command + 5];
                 if (start == End) break;
-                if (header != None && header < words.Length) lines.Add(ReadLine(words, header, start, end, count, flags));
-                command += 6;
+                if (header == None || header >= words.Length) continue;
+                kept[index] = lines.Count;
+                links.Add(link);
+                lines.Add(ReadLine(words, header, start, end, count, flags));
             }
+            for (int i = 0; i < lines.Count; i++)
+                if (links[i] >= 0 && kept.TryGetValue(links[i], out int parent) && parent != i)
+                    lines[i].Parent = parent;
             // The start of a slot is the frame it begins at, which the retail keeps in the low bits of its category.
             slots.Add(new Slot { Start = category & 0x3ff, Lines = lines });
         }
@@ -744,6 +758,7 @@ public sealed class RetailEffect
         ["end"] = line.End,
         ["count"] = line.Count,
         ["flags"] = line.Flags,
+        ["parent"] = line.Parent,
         ["gravity"] = line.Gravity,
         ["collision"] = line.Collision,
         ["height"] = line.Height,

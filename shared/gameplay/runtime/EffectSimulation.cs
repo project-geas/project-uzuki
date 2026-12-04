@@ -121,7 +121,7 @@ public sealed class EffectSimulation
                 if (counted < slot.Start + line.Start) continue;
                 if (_started.Contains(line)) continue;
                 _started.Add(line);
-                _lines.Add(new Running(this, line));
+                _lines.Add(new Running(this, line, line.Parent >= 0 && line.Parent < slot.Lines.Count ? slot.Lines[line.Parent] : null));
             }
         }
         for (int i = _lines.Count - 1; i >= 0; i--)
@@ -231,13 +231,15 @@ public sealed class EffectSimulation
         private int _counter;
         private readonly List<Particle> _particles = new();
         private readonly int _end;
+        private readonly EffectDefinition.Line? _parent;
 
         public int Count => _particles.Count;
 
-        public Running(EffectSimulation sim, EffectDefinition.Line line)
+        public Running(EffectSimulation sim, EffectDefinition.Line line, EffectDefinition.Line? parent)
         {
             Sim = sim;
             Line = line;
+            _parent = parent;
             _end = line.End == 0 ? -1 : line.End - line.Start;
         }
 
@@ -270,14 +272,23 @@ public sealed class EffectSimulation
             int made = (int)Line.Particles.Value(_tick);
             int interval = (int)Line.Interval.Value(_tick);
             // A line makes its particles from its start to its end; those it made live out their lives after it.
+            // A line whose parent line runs makes them once for each of that line's living particles, and none while it
+            // has none (sefExecLineGlobalData); its points of kind 4 stand on that particle (sefGetPoint).
             if ((_end < 0 || _tick <= _end) && interval > 0 && _counter % interval == 0 && made > 0)
-                for (int i = 0; i < made; i++)
-                {
-                    // Each particle is born, and aimed, somewhere in its line's volumes.
-                    Vector3 born = Placed(Line.Position, (at + Spread(Line.Volume)) * EffectDefinition.Hundredth);
-                    Vector3 aimed = Placed(Line.Target, (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth);
-                    Make(born, aimed, direction, speed);
-                }
+            {
+                Running? parents = _parent != null ? Sim._lines.FirstOrDefault(running => running.Line == _parent) : null;
+                IEnumerable<Particle?> from = parents != null ? parents._particles.ToArray() : new Particle?[] { null };
+                foreach (Particle? parent in from)
+                    for (int i = 0; i < made; i++)
+                    {
+                        // Each particle is born, and aimed, somewhere in its line's volumes.
+                        Vector3 born = parent != null && Kind(Line.Position) == 4 ? parent.Position + (at + Spread(Line.Volume)) * EffectDefinition.Hundredth
+                            : Placed(Line.Position, (at + Spread(Line.Volume)) * EffectDefinition.Hundredth);
+                        Vector3 aimed = parent != null && Kind(Line.Target) == 4 ? parent.Position + (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth
+                            : Placed(Line.Target, (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth);
+                        Make(born, aimed, direction, speed, parent);
+                    }
+            }
             _counter++;
             if (_counter > 0x3ff) _counter = 1;
             for (int i = _particles.Count - 1; i >= 0; i--)
@@ -321,6 +332,9 @@ public sealed class EffectSimulation
             };
         }
 
+        /// <summary>The kind of place a track's first prefix names, or -1 for none.</summary>
+        private static int Kind(EffectDefinition.Track track) => track.Prefix.Count > 0 ? track.Prefix[0] : -1;
+
         /// <summary>The turn of the place a track's first prefix names, without its size: none for the effect's own frame.</summary>
         private Matrix4x4 Frame(EffectDefinition.Track track)
         {
@@ -335,7 +349,7 @@ public sealed class EffectSimulation
                 ? Vector3.Transform(point / EffectDefinition.Hundredth * Sim.AnchorUnit, from)
                 : point;
 
-        private void Make(Vector3 position, Vector3 target, Vector3 direction, float speed)
+        private void Make(Vector3 position, Vector3 target, Vector3 direction, float speed, Particle? parent)
         {
             int life = Line.Life;
             if (Line.Extra > 0) life += (int)(Sim.Draw() % (uint)Line.Extra);
@@ -351,7 +365,7 @@ public sealed class EffectSimulation
             }
             int extra = Line.Speed.Prefix.Count > 0 ? Line.Speed.Prefix[0] : 0;
             speed += Sim.Draw() / 32768f * extra * 0.01f;
-            _particles.Add(new Particle(this, position, target, direction, speed, life, turned, Frame(Line.Position)));
+            _particles.Add(new Particle(this, position, target, direction, speed, life, turned, Frame(Line.Position), parent));
         }
     }
 
@@ -367,10 +381,16 @@ public sealed class EffectSimulation
         private readonly int _life;
         private readonly Vector3 _turned;
         private readonly Matrix4x4 _frame;
+        private readonly Particle? _parent;
+        private Vector3 _velocity;
 
-        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life, Vector3 turned, Matrix4x4 frame)
+        /// <summary>Where the particle stands now.</summary>
+        public Vector3 Position => _position;
+
+        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life, Vector3 turned, Matrix4x4 frame, Particle? parent)
         {
             _running = running;
+            _parent = parent;
             _turned = turned;
             _frame = frame;
             _position = position;
@@ -405,7 +425,8 @@ public sealed class EffectSimulation
             Vector3 offset = line.Size.Keys.Count > 0
                 ? new Vector3(line.Size.Value(_age, 0) * EffectDefinition.Hundredth * scale.X, line.Size.Value(_age, 1) * EffectDefinition.Hundredth * scale.Y, 0f)
                 : Vector3.Zero;
-            _position += Direction() * _speed;
+            _velocity = Direction() * _speed;
+            _position += _velocity;
             _fall += line.Gravity * 0.001f;
             _position.Y -= _fall;
             int worn = Worn();
@@ -438,17 +459,18 @@ public sealed class EffectSimulation
             if (mode == 3) return along * 10f;
             // Mode 1 turns it by the effect's own matrix.
             if (mode == 1) return Vector3.TransformNormal(along, _running.Sim.Turn);
-            // Mode 4 turns it by a unit's frame; until that is read, it goes to the target.
-            if (mode == 4)
-            {
-                Vector3 to = _target - _position;
-                return to.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(to);
-            }
             // From mode 5 a particle is aimed (sefGetSpeed): its line's bent direction is turned so that z points from
             // the particle to its target (sefGetVecMatrix, sefGetDirMatrix: yaw and pitch of the way back,
             // sefGetDirVector: z negated). A direction straight along z goes to the target; the others spread about it,
-            // as the opening's fires climb.
+            // as the opening's fires climb. Mode 4 turns it the same way by the velocity of the particle of its parent
+            // line it was made from (the particle's +0x158, which sefExecLineLocalData makes current each step), and
+            // goes along it as it is without one.
             Vector3 back = _position - _target;
+            if (mode == 4)
+            {
+                if (_parent == null || _parent._velocity.LengthSquared() < 0.000001f) return along;
+                back = _parent._velocity;
+            }
             float yaw = MathF.Atan2(back.X, back.Z);
             float pitch = MathF.Atan2(back.Y, MathF.Sqrt(back.X * back.X + back.Z * back.Z));
             Matrix4x4 aim = Matrix4x4.CreateRotationX(-pitch) * Matrix4x4.CreateRotationY(yaw);
