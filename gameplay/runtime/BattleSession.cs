@@ -891,6 +891,13 @@ public sealed class BattleSession
     /// </summary>
     private BattleCombatant? _comboTarget;
 
+    /// <summary>
+    /// The technique a member's combo last played, which the end of its turn hands camera event 1 (0x8012): the camera
+    /// program locks the shot for a technique from 45 on, so the longplay's camera holds on Drone M after Lightning
+    /// Blast (60) as Shion steps back (950.5 s), where a lower one would follow her home.
+    /// </summary>
+    private int _comboTechnique;
+
     /// <summary>Whether a member's turn waits for the next key of its combo.</summary>
     public bool ComboOpen => _comboOpen != null;
 
@@ -950,7 +957,7 @@ public sealed class BattleSession
         if (_comboOpen is not { } actor) return;
         _comboOpen = null;
         _comboKeys.Clear();
-        ShowReturn(actor, 0);
+        ShowReturn(actor, _comboTechnique);
         ShowFalls();
         if (!_active) return;
         FinishTurn(actor, extraTurn: false);
@@ -964,6 +971,7 @@ public sealed class BattleSession
     /// </remarks>
     private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true)
     {
+        _comboTechnique = technique;
         int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
@@ -1821,7 +1829,7 @@ public sealed class BattleSession
                 if (member.Alive && models != null && member.CharacterId > 0 && member.CharacterId < models.Length
                     && _catalog!.BattleMotionTiming(models[member.CharacterId], 36) is { } timing)
                     pose = Math.Max(pose, timing.Frames * 2);
-            if (_comboKeys.Count > 0) ShowReturn(actor, 0);
+            if (_comboKeys.Count > 0) ShowReturn(actor, _comboTechnique);
             ShowFalls();
             _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
             {
@@ -1841,7 +1849,7 @@ public sealed class BattleSession
             return;
         }
         _comboOpen = null;
-        if (_comboKeys.Count > 0) ShowReturn(actor, 0);
+        if (_comboKeys.Count > 0) ShowReturn(actor, _comboTechnique);
         ShowFalls();
         _comboKeys.Clear();
         FinishTurn(actor, extraTurn);
