@@ -272,15 +272,20 @@ public sealed class EffectSimulation
             Vector3 position = Placed(Line.Position, at * EffectDefinition.Hundredth);
             Vector3 target = Placed(Line.Target, aim * EffectDefinition.Hundredth);
             // The line lights the units near it while any of its colour is keyed (sefExecLineLocalData): the reach is
-            // counted in the units of its places, a hundredth of one of them for each of its own.
+            // counted in the units of its places, a hundredth of one of them for each of its own. The light stands at
+            // the place its own track keys (sefExecLineData puts it at the line's +0xb0 by sefGetPosition, which
+            // sefAddLightActor lights from), not where the particles start: Lightning Blast's glow stands on Shion
+            // (point 0x100) and lights her back orange as she fires (longplay 948.7 s).
             if (Line.PointLight.Keys.Count > 0)
             {
                 var colour = new Vector3(MathF.Truncate(Line.PointLight.Value(_tick, 0)), MathF.Truncate(Line.PointLight.Value(_tick, 1)), MathF.Truncate(Line.PointLight.Value(_tick, 2)));
                 if (colour != Vector3.Zero)
                 {
-                    bool anchored = Line.Position.Prefix.Count > 0 && Sim.Anchor?.Invoke(Line.Position.Prefix[0]) != null;
+                    Vector3 lightAt = new(Line.Light.Value(_tick, 0), Line.Light.Value(_tick, 1), Line.Light.Value(_tick, 2));
+                    Vector3 shining = Placed(Line.Light, lightAt * EffectDefinition.Hundredth);
+                    bool anchored = Line.Light.Prefix.Count > 0 && Sim.Anchor?.Invoke(Line.Light.Prefix[0]) != null;
                     float reach = MathF.Truncate(Line.PointLight.Value(_tick, 3)) * (anchored ? Sim.AnchorUnit : EffectDefinition.Hundredth);
-                    Sim._lights.Add(new EffectLight(position, colour, reach));
+                    Sim._lights.Add(new EffectLight(shining, colour, reach));
                 }
             }
             Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
