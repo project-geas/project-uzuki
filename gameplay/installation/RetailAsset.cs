@@ -26,7 +26,7 @@ public sealed class RetailAsset
     public const string Magic = "XSGM";
 
     /// <summary>The version of the file the installation writes.</summary>
-    public const byte Version = 6;
+    public const byte Version = 7;
 
     /// <summary>The group number that means the surface draws no group of the retail's own.</summary>
     private const ushort NoGroup = ushort.MaxValue;
@@ -72,9 +72,10 @@ public sealed class RetailAsset
         {
             string texture = reader.ReadString();
             // The surface's flags: unshaded, then whether its picture repeats across it horizontally and vertically, then
-            // whether its edge is soft, whose reference follows.
+            // whether its edge is soft, whose reference follows, then whether it has a specular colour, which follows.
             int flags = reader.ReadByte();
             int softEdge = (flags & 8) != 0 ? reader.ReadByte() : 0;
+            var specular = (flags & 16) != 0 ? new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()) : Vector3.Zero;
             bool unshaded = (flags & 1) != 0;
             int named = reader.ReadUInt16();
             int group = named == NoGroup ? RetailModel.NoGroup : named;
@@ -82,7 +83,7 @@ public sealed class RetailAsset
             var diffuse = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
             int vertices = reader.ReadInt32();
             if (vertices < 0) throw new InvalidDataException("The installed model holds a negative number of vertices.");
-            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Diffuse = diffuse, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0, SoftEdge = softEdge };
+            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Diffuse = diffuse, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0, SoftEdge = softEdge, Specular = specular };
             for (int i = 0; i < vertices; i++)
                 surface.Vertices.Add(new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
             for (int i = 0; i < vertices; i++)
@@ -121,8 +122,9 @@ public sealed class RetailAsset
         foreach (var surface in Surfaces)
         {
             writer.Write(surface.TextureName);
-            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0) | (surface.SoftEdge > 0 ? 8 : 0)));
+            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0) | (surface.SoftEdge > 0 ? 8 : 0) | (surface.Specular != Vector3.Zero ? 16 : 0)));
             if (surface.SoftEdge > 0) writer.Write((byte)surface.SoftEdge);
+            if (surface.Specular != Vector3.Zero) { writer.Write(surface.Specular.X); writer.Write(surface.Specular.Y); writer.Write(surface.Specular.Z); }
             if (surface.Group == RetailModel.NoGroup) writer.Write(NoGroup);
             else
             {

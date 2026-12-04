@@ -76,6 +76,8 @@ public partial class SceneRender : Node
             stage.Show(content, place);
             var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
             stage.Bind(natives);
+            // The map changes the game makes for a scene (GameSession.SetSceneLocation): SCE01002 cuts to the ruins.
+            natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => { if (call.Ints[2] == 0) stage.State.ChangeMap(content.Catalog.MapOfNumber(call.Ints[0])); };
             using var document = JsonDocument.Parse(scene.Length > 0 ? content.StageScript(scene) : content.OpeningScenes[1]);
             var script = new SceneScript(document.RootElement, natives);
             script.Start();

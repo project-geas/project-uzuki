@@ -81,6 +81,9 @@ public static class RetailModel
     /// <summary>The material flags that draw a group's edge soft, and that make it turn solid at 0x7f.</summary>
     private const int SoftEdgeFlag = 0x4, SolidSoftEdgeFlag = 0x10;
 
+    /// <summary>The material flag that gives a group a specular colour, and where the colour is.</summary>
+    private const int SpecularFlag = 0x8, MaterialSpecular = 0xf0;
+
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
 
@@ -247,13 +250,13 @@ public static class RetailModel
             foreach (var part in groups[index].Parts)
             {
                 int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
-                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}";
+                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}|{part.Specular}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none, unless its part is one
                     // the scripts hide by number, which it names instead.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Specular = part.Specular, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -312,7 +315,7 @@ public static class RetailModel
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
             foreach (var group in surfaces.GroupBy(surface => surface.Group))
-                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse, surface.SoftEdge)))
+                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse, surface.Specular, surface.SoftEdge)))
                 {
                     var set = material.ToList();
                     if (set.Count == 1) { packed.Add(set[0]); continue; }
@@ -333,7 +336,7 @@ public static class RetailModel
                 {
                     var first = packed[index]; var second = packed[index + 1];
                     if (first.TextureName.Length == 0 || second.TextureName.Length == 0 || first.Group != second.Group) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge) continue;
+                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge || first.Specular != second.Specular) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -373,6 +376,7 @@ public static class RetailModel
             Texture = surfaces[0].Texture,
             Unshaded = surfaces[0].Unshaded,
             Diffuse = surfaces[0].Diffuse,
+            Specular = surfaces[0].Specular,
             SoftEdge = surfaces[0].SoftEdge,
             Group = surfaces[0].Group,
         };
@@ -571,6 +575,14 @@ public static class RetailModel
         public Vector3 Diffuse { get; init; } = Vector3.One;
 
         /// <summary>
+        /// The group's specular colour (+0xf0, sent with its material to VU memory 970), zero for none: the retail's VU1
+        /// renderer adds each directional light's colour times max(0, L·R)², R the eye direction reflected about the
+        /// normal, times this colour, capped at 1, to the lit colour (0x0890 of its lit program). The flags hold 0x8
+        /// exactly when the colour is set; Shion's hair reflects white (1, 1, 1), her jacket purple.
+        /// </summary>
+        public Vector3 Specular { get; init; }
+
+        /// <summary>
         /// The runs of strips the group is drawn in: each with the material in force while it is drawn, because a
         /// material batch in the model's own stream switches the texture in the middle of a block.
         /// </summary>
@@ -605,6 +617,9 @@ public static class RetailModel
 
         /// <summary>The group's diffuse share (<see cref="Group.Diffuse"/>).</summary>
         public Vector3 Diffuse { get; init; } = Vector3.One;
+
+        /// <summary>The group's specular colour (<see cref="Group.Specular"/>).</summary>
+        public Vector3 Specular { get; init; }
 
         /// <summary>Whether the retail draws the part without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
@@ -679,6 +694,9 @@ public static class RetailModel
 
         /// <summary>The soft edge the surface is drawn with (<see cref="Group.SoftEdge"/>), zero for none.</summary>
         public int SoftEdge { get; init; }
+
+        /// <summary>The surface's specular colour (<see cref="Group.Specular"/>), zero for none.</summary>
+        public Vector3 Specular { get; init; }
 
         /// <summary>The texture registers the surface is drawn with.</summary>
         public Texture Texture { get; init; } = new();
@@ -870,6 +888,7 @@ public static class RetailModel
             Unshaded = map && (flags & NormalIndices) == 0,
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
             Diffuse = Diffuse(model, offset),
+            Specular = (flags & SpecularFlag) == 0 ? Vector3.Zero : new Vector3(Float(model, offset + MaterialSpecular), Float(model, offset + MaterialSpecular + 4), Float(model, offset + MaterialSpecular + 8)),
             Part = Word(model, offset + GroupPart),
             Matrices = matrices,
             Bones = Bones(matrices),
@@ -880,6 +899,7 @@ public static class RetailModel
             Texture = texture,
             Unshaded = group.Unshaded,
             Diffuse = group.Diffuse,
+            Specular = group.Specular,
             SoftEdge = group.SoftEdge,
         };
         group.Parts.Add(part);
@@ -904,6 +924,7 @@ public static class RetailModel
                     Texture = material,
                     Unshaded = group.Unshaded,
                     Diffuse = group.Diffuse,
+                    Specular = group.Specular,
                     SoftEdge = group.SoftEdge,
                 };
                 group.Parts.Add(part);
@@ -1350,6 +1371,7 @@ public static class RetailModel
                 Normals = normals,
                 LightNormals = vertexLit ? normals : null,
                 LightDiffuse = vertexLit && src.Diffuse != Vector3.One ? src.Diffuse : null,
+                LightSpecular = vertexLit && src.Specular != Vector3.Zero ? src.Specular : null,
                 Uvs = uvs,
                 WrapU = src.WrapU,
                 WrapV = src.WrapV,
