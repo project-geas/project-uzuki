@@ -493,6 +493,9 @@ public sealed class SceneStageState
         // retail's short form plays the whole motion; its long form plays the frames the script gives.
         natives["xeno/Chr.mtn(IIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], -1, -1, call.Floats[0], call.Ints[2] != 0));
         natives["xeno/Chr.mtn(IIIIIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], call.Ints[1], call.Ints[2], call.Floats[0], call.Ints[5] != 0));
+        // A script that waits on a character's motion goes on once it has played through; a character with no rig, or
+        // no motion of its own, holds no one up.
+        natives[SceneScript.MotionPlaying] = (_, call) => call.Int = _rigs.TryGetValue(ActorOf(call.This), out var playing) && playing.Playing ? 1 : 0;
         natives["xeno/Unit.mtn(IIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], -1, -1, call.Floats[0], call.Ints[2] != 0));
         natives["xeno/Unit.mtn(IIIIIFZ)V"] = (_, call) => Play(call.This, new Motion(call.Ints[0], call.Ints[1], call.Ints[2], call.Floats[0], call.Ints[5] != 0));
         natives["xeno/Chr.stop()V"] = (_, call) => ClearAction(call.This);

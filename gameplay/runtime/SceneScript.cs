@@ -93,6 +93,14 @@ public sealed class NativeCall
 /// </summary>
 public sealed class SceneScript : IFlowPresentation<SceneCommand>
 {
+    /// <summary>
+    /// The question a translated script asks while it waits on a character's motion (Chr.mtn with its last argument
+    /// true): one while the motion has yet to play through, zero once it has. It is the translation's own, not the
+    /// retail's: CHR_motion (0x2fe5f8) parks the calling thread on the character, and the flow asks each tick instead.
+    /// A runtime that does not answer it lets the script go on at once.
+    /// </summary>
+    public const string MotionPlaying = "saga/Chr.motionPlaying()I";
+
     private readonly Dictionary<string, ScriptClass> _classes = new(StringComparer.Ordinal);
     private readonly ScriptSlots[] _slots;
     private readonly FlowRuntime<SceneScript, SceneCommand> _runtime;

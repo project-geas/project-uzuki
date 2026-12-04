@@ -619,6 +619,23 @@ public sealed class SceneTranslation
             flow.Jump(resume, new JsonArray(new JsonObject { ["type"] = "wait", ["args"] = new JsonObject { ["ticks"] = arguments[0].Expression.DeepClone() }, ["await"] = true }));
             return null;
         }
+        // A motion whose last argument is true holds the thread that plays it until it has played through: CHR_motion
+        // (0x2fe5f8) parks the calling thread on the character (SCE01002's c2_3 plays Allen's motion 259 to frame 210,
+        // then from 210 on). The flow asks the character each tick whether its motion still plays.
+        if (signature is "xeno/Chr.mtn(IIFZ)V" or "xeno/Chr.mtn(IIIIIFZ)V" && arguments[^1].Integer is 1 && receiver is { } mover)
+        {
+            Native(flow, signature, false, mover, arguments, null, resume, null);
+            int held = flow.Local('A');
+            flow.Effect(Assign(held, 'A', mover.Expression));
+            _natives[Wol.Games.Saga.Runtime.SceneScript.MotionPlaying] = _natives.GetValueOrDefault(Wol.Games.Saga.Runtime.SceneScript.MotionPlaying) + 1;
+            var playing = new JsonObject { ["call"] = Wol.Games.Saga.Runtime.SceneScript.MotionPlaying, ["args"] = new JsonArray(), ["this"] = Local(held, 'A') };
+            string check = flow.Label("motion"), sleep = flow.Label("motion");
+            flow.Begin(check);
+            flow.Test(new[] { ((JsonNode)new JsonObject { ["cmp"] = "eq", ["a"] = playing, ["b"] = new JsonObject { ["i"] = 0 } }, resume) }, sleep);
+            flow.Begin(sleep);
+            flow.Jump(check, new JsonArray(new JsonObject { ["type"] = "wait", ["args"] = new JsonObject { ["ticks"] = new JsonObject { ["i"] = 1 } }, ["await"] = true }));
+            return null;
+        }
         if (signature == "xeno/vm/System.waitFor(Ljava/lang/Object;)V")
         {
             // The VM's waitFor resumes once the awaited thread has ended; checked each tick like the library's waits.

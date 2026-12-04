@@ -31,6 +31,7 @@ public sealed class RetailRigState
     private float _speed = 1f;
     private bool _loop;
     private float _frame;
+    private bool _played;
 
     /// <param name="held">
     /// Whether something else places the rig, as a unit places the weapon in its hand. The motion's own placing of the
@@ -108,6 +109,12 @@ public sealed class RetailRigState
     /// <summary>The frame the motion stands at, at 30 frames a second.</summary>
     public float Frame => _frame;
 
+    /// <summary>
+    /// Whether the motion has yet to play its frames through once: a script that waits on the motion (Chr.mtn with its
+    /// last argument true) goes on when it has, a looping motion when it first comes round.
+    /// </summary>
+    public bool Playing => _motion != null && !_played;
+
     /// <summary>Where joint <paramref name="joint"/> of the skeleton stands in the model's space, as the motion poses it.</summary>
     public RetailJoint.JointTransform JointPose(int joint) => joint >= 0 && joint < _global.Length ? _global[joint] : RetailJoint.JointTransform.Identity;
 
@@ -171,7 +178,9 @@ public sealed class RetailRigState
         if (_last < _first) _last = _first;
         _speed = speed;
         _loop = loop;
-        _frame = _first;
+        // A motion played backwards runs from its last frame to its first.
+        _frame = speed < 0f ? _last : _first;
+        _played = false;
         Sample();
     }
 
@@ -187,6 +196,7 @@ public sealed class RetailRigState
     {
         if (_motion == null) return;
         _frame += _speed;
+        if (_frame >= _last && _speed >= 0f || _frame <= _first && _speed < 0f) _played = true;
         if (_frame > _last)
         {
             // A held rig goes back to its holder's hand when its motion is done (Shion's case, closed at her side by
@@ -195,6 +205,13 @@ public sealed class RetailRigState
             if (!_loop) { _frame = _last; Sample(); return; }
             float span = _last - _first + 1;
             _frame = _first + (_frame - _first) % span;
+        }
+        else if (_frame < _first && _speed < 0f)
+        {
+            // Played backwards, it holds its first frame, or comes round to its last.
+            if (!_loop) { _frame = _first; Sample(); return; }
+            float span = _last - _first + 1;
+            _frame = _last - (_last - _frame) % span;
         }
         Sample();
     }
