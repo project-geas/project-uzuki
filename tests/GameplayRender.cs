@@ -257,11 +257,13 @@ public partial class GameplayRender : Node
 
             // 7. Win the battle: its last action plays out, then the result screen comes up out of black and counts.
             bool comboPlayed = false;
+            bool kosmosCombo = false;
             for (int turn = 0; turn < 80 && title.Session.Battle.Active; turn++)
             {
                 // A member's turn stays open for a second key until its technique has played: a command before then
                 // would end it and act for the next unit.
-                for (int wait = 0; wait < 600 && title.Session.Battle.Active && (title.Session.Battle.Busy || title.Session.Battle.ComboOpen || title.Session.Battle.Message is { Waiting: true }); wait++)
+                // The enemies' turns between may play for longer than ten seconds.
+                for (int wait = 0; wait < 1800 && title.Session.Battle.Active && (title.Session.Battle.Busy || title.Session.Battle.ComboOpen || title.Session.Battle.Message is { Waiting: true }); wait++)
                 {
                     title.Session.Battle.Confirm();
                     await Frames(1);
@@ -273,8 +275,10 @@ public partial class GameplayRender : Node
                     comboPlayed = true;
                     for (int cycle = 0; cycle < title.Session.Battle.Enemies.Count && title.Session.Battle.Enemies[title.Session.Battle.TargetIndex].Name != "Drone M"; cycle++)
                         title.Session.Battle.CycleTarget();
-                    // The combo's techniques play in the command view, as the first turn's Firecracker does.
-                    title.Session.Battle.Dice = new ShareDice(0.7);
+                    // The combo's techniques play in the command view until its first hit, when camera event 2 rolls 20
+                    // to 39 of 200: a shot from beyond Drone M back at Shion (longplay 941–945 s). Its hits are the
+                    // longplay's: Knuckle 23, then Power Kick critically for 37 and Lightning Blast critically for 51.
+                    title.Session.Battle.Dice = new ListedDice(0.7, (201, 30), (5, 2), (100, 99), (5, 4), (100, 0), (6, 2), (100, 0));
                     title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
                     await Frames(30);
                     if (!title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Knuckle should leave her combo open.");
@@ -283,11 +287,24 @@ public partial class GameplayRender : Node
                     title.Session.Battle.Combo(4);
                     if (title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Lightning Blast should end her combo.");
                     for (int wait = 0; wait < 900 && title.Session.Battle.Busy; wait++) await Frames(1);
-                    // A fixed share keeps the rest of the battle the same each run.
-                    title.Session.Battle.Dice = new ShareDice(0.5);
+                    // A fixed share keeps the rest of the battle the same each run; KOS-MOS's BLASTERs strike for the
+                    // longplay's 56 and 55.
+                    title.Session.Battle.Dice = new ListedDice(0.5, (8, 5), (8, 4));
                     continue;
                 }
-                // As in the longplay (961 s), KOS-MOS deals the last blow: with one enemy left, Shion guards.
+                // As in the longplay (949.5–958 s), KOS-MOS's next turn is a combo on the Attack Drone: BLASTER and
+                // BLASTER again, triangle and triangle, the second key pressed while the first technique plays.
+                if (title.Session.Battle.Active && comboPlayed && !kosmosCombo && title.Session.Battle.Acting?.CharacterId == 2)
+                {
+                    kosmosCombo = true;
+                    title.Session.Battle.ExecuteAction(BattleActionKind.Tech);
+                    await Frames(30);
+                    if (!title.Session.Battle.ComboOpen) throw new InvalidOperationException("KOS-MOS's BLASTER should leave her combo open.");
+                    title.Session.Battle.Combo(2);
+                    for (int wait = 0; wait < 900 && title.Session.Battle.Active && title.Session.Battle.Busy; wait++) await Frames(1);
+                    continue;
+                }
+                // Otherwise KOS-MOS deals the last blow: with one enemy left, Shion guards.
                 if (title.Session.Battle.Active)
                     title.Session.Battle.ExecuteAction(title.Session.Battle.Enemies.Count(e => e.Alive) == 1 && title.Session.Battle.Acting?.CharacterId == 3
                         ? BattleActionKind.Guard : BattleActionKind.Attack);

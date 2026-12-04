@@ -878,6 +878,11 @@ public sealed class BattleSession
     /// </summary>
     private readonly List<int> _comboKeys = new();
     private BattleCombatant? _comboOpen;
+    /// <summary>
+    /// The unit a member's command struck: its combo's keys go on striking it even once it has fallen, as the longplay's
+    /// Lightning Blast still strikes the Drone M its Knuckle and Power Kick felled (944.6–949 s).
+    /// </summary>
+    private BattleCombatant? _comboTarget;
 
     /// <summary>Whether a member's turn waits for the next key of its combo.</summary>
     public bool ComboOpen => _comboOpen != null;
@@ -913,7 +918,7 @@ public sealed class BattleSession
     {
         if (_comboOpen is not { } actor || !_active) return;
         int technique = ComboTechnique(actor, _comboKeys.Append(key).ToList());
-        if (technique == 0 || actor.Ap < TechniqueAp || CurrentTarget() is not { } target) return;
+        if (technique == 0 || actor.Ap < TechniqueAp || (_comboTarget ?? CurrentTarget()) is not { } target) return;
         _comboKeys.Add(key);
         actor.Ap -= TechniqueAp;
         var slot = CurrentEventSlot;
@@ -939,6 +944,7 @@ public sealed class BattleSession
         _comboOpen = null;
         _comboKeys.Clear();
         ShowReturn(actor, 0);
+        ShowFalls();
         if (!_active) return;
         FinishTurn(actor, extraTurn: false);
     }
@@ -1032,25 +1038,53 @@ public sealed class BattleSession
         // A unit struck down falls in its pack's motion 6 (unitCmdDead) once the strikes have landed; an enemy then leaves
         // the field (unitTelOut) as the camera turns away, while a fallen member stays where it lies.
         bool kills = target.Hp - damage <= 0;
-        if (kills)
-        {
-            var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
-            // An enemy falls in its death effect (battleExecDead's decoEffCall), which the longplay shows as it falls.
-            _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
-            {
-                Play(target, 6);
-                if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
-            }));
-        }
+        // A member's combo strikes on at the unit it fells, which falls once the combo is over (ShowFalls), as the
+        // longplay's Drone M falls only after Shion's Lightning Blast (949 s); a unit falls once.
+        bool deferred = kills && _party.Contains(actor);
+        if (deferred && !_felled.Contains(target)) _felled.Add(target);
+        else if (kills && !deferred) ShowFall(target);
         // A kill in the points slot names its multiplier on the banner (battleExecDead).
         int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
         if (returns) ShowReturn(actor, technique);
         _shows.Enqueue((0, null, 0, null, 0, () =>
         {
             if (!kills) Play(target, 1, loop: true);
-            else if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
+            else if (!deferred) Leave(target);
             if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
         }));
+    }
+
+    /// <summary>The units a member's open combo has felled, which fall when the combo is over.</summary>
+    private readonly List<BattleCombatant> _felled = new();
+
+    /// <summary>
+    /// A unit struck down falls in its pack's motion 6 (unitCmdDead); an enemy falls in its death effect
+    /// (battleExecDead's decoEffCall), which the longplay shows as it falls.
+    /// </summary>
+    private void ShowFall(BattleCombatant target)
+    {
+        string[]? models = _catalog?.BattleModels();
+        var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
+        _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
+        {
+            Play(target, 6);
+            if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
+        }));
+    }
+
+    /// <summary>A fallen enemy leaves the field (unitTelOut) as the camera turns away; a fallen member stays where it lies.</summary>
+    private void Leave(BattleCombatant target)
+    {
+        if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
+    }
+
+    /// <summary>The units the combo that has just ended felled fall, once its user has stepped back.</summary>
+    private void ShowFalls()
+    {
+        foreach (var target in _felled) ShowFall(target);
+        var gone = _felled.ToList();
+        if (gone.Count > 0) _shows.Enqueue((0, null, 0, null, 0, () => { foreach (var target in gone) Leave(target); }));
+        _felled.Clear();
     }
 
     /// <summary>
@@ -1268,6 +1302,8 @@ public sealed class BattleSession
         _mapTop = MapFrom;
         _panelWait = PanelWaitFrames;
         _figures.Clear();
+        _felled.Clear();
+        _comboTarget = null;
         _eventSlot = -1;
         _slotShown = -1;
         _gained = default;
@@ -1624,6 +1660,7 @@ public sealed class BattleSession
         if (actor == null) { End(BattleOutcome.Defeat); return; }
         var target = CurrentTarget();
         if (target == null) { End(BattleOutcome.Victory); return; }
+        _comboTarget = target;
 
         actor.Guarding = false;
         _comboKeys.Clear();
@@ -1768,6 +1805,7 @@ public sealed class BattleSession
                     && _catalog!.BattleMotionTiming(models[member.CharacterId], 36) is { } timing)
                     pose = Math.Max(pose, timing.Frames * 2);
             if (_comboKeys.Count > 0) ShowReturn(actor, 0);
+            ShowFalls();
             _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
             {
                 _victory = true;
@@ -1787,6 +1825,7 @@ public sealed class BattleSession
         }
         _comboOpen = null;
         if (_comboKeys.Count > 0) ShowReturn(actor, 0);
+        ShowFalls();
         _comboKeys.Clear();
         FinishTurn(actor, extraTurn);
     }
@@ -1865,11 +1904,11 @@ public sealed class BattleSession
             : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
         if (damage < 0) return 0;
         damage += Dice.Next(damage / 10 + 3);
-        // calcCrit: a plain technique strikes critically one time in ten, five in ten in the critical event slot, or
-        // eight in ten once the user has struck critically this turn (the HI-CRITICAL), for three halves of the damage;
-        // calcTurnEnd clears the streak.
+        // calcCrit: an attack command's technique, a special one too, strikes critically one time in ten, five in ten
+        // in the critical event slot, or eight in ten once the user has struck critically this turn (the HI-CRITICAL),
+        // for three halves of the damage; calcTurnEnd clears the streak.
         int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
-        if (!units.Special(technique) && Dice.Next(100) + 1 <= chance)
+        if (Dice.Next(100) + 1 <= chance)
         {
             damage = damage * 3 / 2;
             attacker.CriticalStreak = true;
