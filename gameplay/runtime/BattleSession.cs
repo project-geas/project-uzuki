@@ -76,6 +76,13 @@ public sealed class BattleSession
     /// when the next turn's camera starts, as the longplay's does at 927 s.
     /// </summary>
     private int _slotShown = -1;
+
+    /// <summary>
+    /// The coming turns the attack order shows: the stock as it stood when the shown turn's camera began. A turn's
+    /// commands are settled before they have played, so the stock may already have moved on; the longplay's shows
+    /// Shion alone through her combo, the last of its stock, while the next is made.
+    /// </summary>
+    private List<BattleCombatant>? _orderShown;
     private bool _active;
     private string _header = "";
     private string _log = "";
@@ -1156,7 +1163,8 @@ public sealed class BattleSession
                 _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
                 var first = _stock[_stockAt];
                 int firstSlot = _eventSlot;
-                _shows.Enqueue((6, first, 0, CurrentTarget(), 0, () => { (_turnShown, _slotShown) = (first, firstSlot); _apUnshown = null; }));
+                var firstOrder = UpcomingTurns().ToList();
+                _shows.Enqueue((6, first, 0, CurrentTarget(), 0, () => { (_turnShown, _slotShown, _orderShown) = (first, firstSlot, firstOrder); _apUnshown = null; }));
             }
         }
         if (_entryFrames == 0)
@@ -1307,6 +1315,7 @@ public sealed class BattleSession
         _comboTarget = null;
         _eventSlot = -1;
         _slotShown = -1;
+        _orderShown = null;
         _gained = default;
         _counted.Clear();
         _rewards.Clear();
@@ -2011,7 +2020,8 @@ public sealed class BattleSession
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
             // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
             int slot = _eventSlot;
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown) = (fighter, slot); _apUnshown = null; }));
+            var order = UpcomingTurns().ToList();
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null; }));
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
@@ -2308,7 +2318,7 @@ public sealed class BattleSession
         // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
         // 64 frames); the target's face stands 4 higher.
         int slot = 0;
-        var order = UpcomingTurns();
+        var order = _orderShown?.Where(f => f.Alive) ?? UpcomingTurns();
         if (_turnShown is { Alive: true } showing && order.FirstOrDefault() != showing) order = order.Where(f => f != showing).Prepend(showing);
         foreach (var fighter in order.Take(entering ? 0 : 4))
         {
