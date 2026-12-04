@@ -853,10 +853,11 @@ public sealed class BattleSession
     private BattleCombatant? _turnShown;
 
     /// <summary>
-    /// The motion a special's user charges in, and the frames the charge lasts before its own motion: the longplay's
-    /// Lightning Blast ring rises 57 frames before its close-up (a show holds a frame past its count).
+    /// The motion a special's user charges in, and the frames the charge lasts before its own motion: the retail waits
+    /// for the charge motion to end (scenarioBatExecPhase20 polls the model's 0x1000 flag), and motion 40's 30 frames
+    /// take 60 battle steps; the longplay cuts to Lightning Blast's close-up between 284.9 and 286.9 (945.3 s).
     /// </summary>
-    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 56;
+    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 60;
 
     /// <summary>
     /// The frames between a combo's technique ending and the next one's motion, or a special's charge: from the
