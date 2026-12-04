@@ -285,6 +285,17 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// Whether technique <paramref name="technique"/> is used at close quarters, so its user moves to its target first
+    /// (unitCmdListSet queues unitCmdMoveCha when its record's first byte's low two bits are 0, and only a turn toward
+    /// the target otherwise): Shion's Knuckle leaps her to Drone M (940.8 s), her Firecracker aims from her place.
+    /// </summary>
+    public bool Closes(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && (_data[at] & 3) == 0;
+    }
+
+    /// <summary>
     /// Whether technique <paramref name="technique"/> is a special one: its record's sixth byte, which the battle
     /// overlay's menuKeyGuideHelp reads to draw its command bar pink instead of blue.
     /// </summary>

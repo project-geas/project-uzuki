@@ -293,6 +293,8 @@ public sealed class BattleSession
         var (x, z) = _places[Math.Abs(unit.Place)];
         bool party = _party.Contains(unit);
         var at = new Vector3(party ? -x : x, joint != 0 ? 0.9f : 0f, z);
+        // A unit that has moved to its target stands there until it goes back (unitCmdMoveCha, unitCmdMovePos).
+        if (_standing.TryGetValue(unit, out var moved)) at = at with { X = moved.X, Z = moved.Z };
         if (joint != 0 && UnitJoint?.Invoke(UnitIndex(unit), joint - 1) is { } posed) at = posed;
         return (at, party ? -MathF.PI / 2 : MathF.PI / 2);
     }
@@ -322,10 +324,11 @@ public sealed class BattleSession
         var first = UnitBase(point.First, point.FirstJoint);
         if (point.Second < 0) return first;
         var second = UnitBase(point.Second, point.SecondJoint);
-        // MCamCalcBaseCoord blends from the second unit toward the first by the share, and turns along the line from the
-        // first to the second (MMathVectorInterpolation, MMathCalcDir).
-        var along = second.At - first.At;
-        return (Vector3.Lerp(second.At, first.At, point.Share), MathF.Atan2(along.X, along.Z));
+        // MCamCalcBaseCoord blends from the first unit toward the second by the share, and turns along the line from the
+        // second to the first (MMathVectorInterpolation, MMathCalcDir): event 2's a1bea, its offset turned 207 from it,
+        // looks past Knuckle's target back at Shion beside it (941.3 s), as the longplay's does.
+        var along = first.At - second.At;
+        return (Vector3.Lerp(first.At, second.At, point.Share), MathF.Atan2(along.X, along.Z));
     }
 
     /// <summary>Where a camera point stands now.</summary>
@@ -367,11 +370,6 @@ public sealed class BattleSession
         return taken;
     }
 
-    /// <summary>Hands over the motions the units are to start playing, oldest first.</summary>
-    /// <summary>
-    /// The effects the battle has started since last asked (scenarioEffCall): each effect's number, the unit that
-    /// uses it and the unit it reaches, numbered among the party and then the enemies.
-    /// </summary>
     /// <summary>The size class of battle unit <paramref name="number"/> (its parameter 13), by which an effect finds its middle.</summary>
     public int UnitSize(int number) => UnitParameter(number, 13);
 
@@ -391,9 +389,15 @@ public sealed class BattleSession
     /// <summary>A boss's death effect, from the table at 0x410af0: three apart from 2683, but 184 to 186 share others'.</summary>
     public static int BossDeathEffect(int boss) => boss switch { 184 => 2689, 185 => 2692, 186 => 2740, _ => 2683 + 3 * (boss - 151) };
 
-    public IReadOnlyList<(int Effect, int Source, int Target)> TakeEffects()
+    /// <summary>
+    /// The effects the battle has started since last asked (scenarioEffCall): each effect's number, the unit that
+    /// uses it and the unit it reaches, numbered among the party and then the enemies, and the size class of the unit
+    /// it reaches, by which it finds that unit's middle.
+    /// </summary>
+    public IReadOnlyList<(int Effect, int Source, int Target, int Size)> TakeEffects()
     {
-        var taken = _effectsStarted.ToArray();
+        var taken = _effectsStarted.Select(started => (started.Effect, started.Source, started.Target,
+            UnitSize(started.Target < _party.Count ? started.Target : 3 + started.Target - _party.Count))).ToArray();
         _effectsStarted.Clear();
         return taken;
     }
@@ -425,7 +429,9 @@ public sealed class BattleSession
             }
         }
         if (chosen == null) return;
-        _effectCamera = (chosen, source, target);
+        // The camera finds units by the battle's numbering (the party's three places, then the enemies').
+        int Number(int index) => index < _party.Count ? index : 3 + index - _party.Count;
+        _effectCamera = (chosen, Number(source), Number(target));
         _effectCameraKeys = new int[3];
         _effectCameraStep = 0;
         _effectCameraFrames = 0;
@@ -527,6 +533,106 @@ public sealed class BattleSession
     /// its place faces: the longplay's Shion turns from the camera to aim her case at Drone F (924.9 s).
     /// </summary>
     private readonly List<(int Unit, int Toward)> _turns = new();
+
+    /// <summary>Where each unit moving off its place stands in battle space, by its number, as it moves.</summary>
+    private readonly List<(int Unit, Vector3 At)> _moves = new();
+
+    /// <summary>Hands over where the moving units stand now, oldest first.</summary>
+    public IReadOnlyList<(int Unit, Vector3 At)> TakeMoves()
+    {
+        var taken = _moves.ToArray();
+        _moves.Clear();
+        return taken;
+    }
+
+    /// <summary>The units standing off their places, where they stand (on the floor).</summary>
+    private readonly Dictionary<BattleCombatant, Vector3> _standing = new();
+
+    /// <summary>
+    /// The leaps under way (unitCmdJump): the unit, where it leaves from and lands, its frames standing before it leaves,
+    /// the frames its flight takes and the frames gone.
+    /// </summary>
+    private readonly List<Leap> _leaps = new();
+    private sealed class Leap
+    {
+        public required BattleCombatant Unit;
+        public Vector3 From, To;
+        public int Before, Flight, Elapsed;
+        public bool Home;
+    }
+
+    /// <summary>
+    /// The frames a leaping unit stands before it leaves its place (unitCmdJump's first stages, its take-off motion 13):
+    /// the longplay's Shion is off the floor 8 frames after Knuckle is chosen (940.63 s to 940.77 s), and lands, her
+    /// flight over, 12 frames on (940.97 s).
+    /// </summary>
+    private const int LeapBefore = 8, LeapLanding = 2;
+
+    /// <summary>The fall of a leap each camera step squared (unitCmdVASet's 0x3ca76c8b), the floor it covers each step, in metres.</summary>
+    private const float LeapGravity = 0.020437f, LeapStride = 0.4f;
+
+    /// <summary>
+    /// Sends <paramref name="unit"/> leaping from where it stands to <paramref name="to"/> (unitCmdMoveChaJump and, home,
+    /// unitCmdMovePosJump), and gives the frames until it has landed. Its run-up is the first 0.8 m (1 m for a large
+    /// unit); the rest it flies at 0.4 m a camera step (unitCmdVASet), rising and falling as a thrown body does.
+    /// </summary>
+    private int StartLeap(BattleCombatant unit, Vector3 to, bool home)
+    {
+        var from = UnitBase(UnitNumber(unit), 0).At with { Y = 0f };
+        to.Y = 0f;
+        int flight = LeapFlight(unit, from, to);
+        _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = LeapBefore, Flight = flight, Home = home });
+        Play(unit, 13);
+        return LeapBefore + flight + LeapLanding;
+    }
+
+    /// <summary>The frames of <paramref name="unit"/>'s flight from <paramref name="from"/> to <paramref name="to"/>, after its run-up.</summary>
+    private int LeapFlight(BattleCombatant unit, Vector3 from, Vector3 to)
+    {
+        float length = MathF.Sqrt((to.X - from.X) * (to.X - from.X) + (to.Z - from.Z) * (to.Z - from.Z));
+        float runUp = Math.Min(length, UnitParameter(UnitNumber(unit), 13) < 2 ? 0.8f : 1f);
+        return CameraStepFrames * Math.Max(1, (int)MathF.Ceiling((length - runUp) / LeapStride));
+    }
+
+    /// <summary>
+    /// Steps the leaps: the unit leaves in its jump motion (15), turns to falling (16) halfway (unitCmdJump, when its
+    /// count of steps is half gone), and lands in motion 17, standing where it lands.
+    /// </summary>
+    private void StepLeaps()
+    {
+        for (int at = _leaps.Count - 1; at >= 0; at--)
+        {
+            var leap = _leaps[at];
+            int index = UnitIndex(leap.Unit), frame = ++leap.Elapsed - leap.Before;
+            if (frame < 0 || index < 0) continue;
+            if (frame == 0) Play(leap.Unit, 15);
+            if (frame == leap.Flight / 2) Play(leap.Unit, 16);
+            float share = Math.Min(1f, frame / (float)leap.Flight);
+            float steps = leap.Flight / (float)CameraStepFrames, step = share * steps;
+            var spot = Vector3.Lerp(leap.From, leap.To, share);
+            if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = spot;
+            _moves.Add((index, spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
+            if (frame < leap.Flight) continue;
+            if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = leap.To;
+            // It lands (motion 17); home, it stands again (unitCmdMoveNext's unitMotStandSet).
+            if (leap.Home) Play(leap.Unit, 1, loop: true); else Play(leap.Unit, 17);
+            _leaps.RemoveAt(at);
+        }
+    }
+
+    /// <summary>
+    /// Where <paramref name="actor"/> lands to strike <paramref name="target"/> at close quarters (unitCmdDstSet): the
+    /// target's own place, short along x by the two units' reach (unitColiGet: the mover's unit word at 0x10 and the
+    /// target's at 0x12, in hundredths).
+    /// </summary>
+    private Vector3 Closing(BattleCombatant actor, BattleCombatant target)
+    {
+        int user = UnitNumber(actor), reached = UnitNumber(target);
+        var from = UnitBase(user, 0).At;
+        var to = UnitBase(reached, 0).At;
+        float reach = (UnitParameter(user, 10) + UnitParameter(reached, 11)) * 0.01f;
+        return to with { X = to.X - reach * MathF.Sign(to.X - from.X), Y = 0f };
+    }
 
     /// <summary>Hands over the turns the units are to make, oldest first.</summary>
     public IReadOnlyList<(int Unit, int Toward)> TakeTurns()
@@ -662,12 +768,11 @@ public sealed class BattleSession
     private const int SpecialChargeMotion = 40, SpecialChargeFrames = 58;
 
     /// <summary>
-    /// The frames between a combo's later technique being chosen, as the one before it ends, and its motion: the
-    /// longplay's Power Kick strikes about 62 frames after its list shows (940.6 s), its motion's strike 16 in. A
-    /// special charges after the first technique's lead instead: Lightning Blast's ring rises 44 frames after Power
-    /// Kick ends.
+    /// The frames between a combo's technique ending and the next one's motion, or a special's charge: from the
+    /// longplay's command (940.633 s), Shion leaps to Drone M and Knuckle strikes at 60 frames, Power Kick at about 147
+    /// and Lightning Blast's ring rises at 225, its close-up at 282.
     /// </summary>
-    private const int FollowLeadFrames = 44;
+    private const int FollowLeadFrames = 8;
 
     /// <summary>The frames a technique's user stands between its choosing and its motion.</summary>
     private const int TechniqueLeadFrames = 20;
@@ -784,6 +889,21 @@ public sealed class BattleSession
         var keys = _comboKeys.ToArray();
         // The list offers the next step as the technique is chosen; its camera starts with its motion, a lead later
         // (the longplay's combo cuts to Knuckle 42 frames after the list changes, 940.6 s).
+        // A technique at close quarters first takes its user to the target, once a turn (unitCmdListSet's flag 0x100):
+        // a leaping unit (move kind 0) leaps there while the command view holds, and the technique's lead follows.
+        bool closes = technique > 0 && lead && _state?.Units is { } reach && reach.Closes(technique) && !_standing.ContainsKey(actor)
+            && UnitIndex(actor) >= 0 && UnitIndex(target) >= 0 && UnitParameter(UnitNumber(actor), 9) == 0 && _party.Contains(actor);
+        if (closes)
+        {
+            var landing = Closing(actor, target);
+            _standing[actor] = UnitBase(UnitNumber(actor), 0).At with { Y = 0f };
+            int leapFrames = LeapBefore + LeapFlight(actor, _standing[actor], landing) + LeapLanding;
+            _shows.Enqueue((0, actor, technique, target, leapFrames, () =>
+            {
+                if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
+                StartLeap(actor, landing, home: false);
+            }));
+        }
         _shows.Enqueue((0, actor, technique, target, technique > 0 ? (lead || pack != null ? TechniqueLeadFrames : FollowLeadFrames) : 0, () =>
         {
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
@@ -852,13 +972,22 @@ public sealed class BattleSession
     /// The end of a unit's action (scenarioSrcEndChk): the camera takes event 1, and the unit stands again, turned back
     /// the way its place faces.
     /// </summary>
-    private void ShowReturn(BattleCombatant actor, int technique) =>
+    private void ShowReturn(BattleCombatant actor, int technique)
+    {
+        // A unit that moved to its target goes back to its place (unitCmdListSet's end: unitCmdMovePos).
+        if (_standing.ContainsKey(actor) && UnitIndex(actor) >= 0 && _places != null && Math.Abs(actor.Place) < _places.Length)
+        {
+            var (x, z) = _places[Math.Abs(actor.Place)];
+            var home = new Vector3(_party.Contains(actor) ? -x : x, 0f, z);
+            _shows.Enqueue((0, actor, technique, null, 0, () => StartLeap(actor, home, home: true)));
+        }
         _shows.Enqueue((1, actor, technique, null, 30, () =>
         {
             if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
-            Play(actor, 1, loop: true);
+            if (!_leaps.Any(leap => leap.Unit == actor)) Play(actor, 1, loop: true);
             _comboMember = null;
         }));
+    }
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
     /// <remarks>An ended battle still plays out the actions it was showing, and withdraws its screen when they are done.</remarks>
@@ -873,6 +1002,7 @@ public sealed class BattleSession
             for (int index = _figures.Count - 1; index >= 0; index--)
                 if (_figures[index].Ticks == 0) _figures.RemoveAt(index);
                 else _figures[index] = _figures[index] with { Ticks = _figures[index].Ticks - 1 };
+        StepLeaps();
         if (_showFrames > 0) _showFrames--;
         // A combo no key has carried on ends with the last of its techniques.
         else if (_shows.Count == 0 && _comboOpen != null) EndCombo();
@@ -1035,6 +1165,9 @@ public sealed class BattleSession
         _targetPoint = _eyePoint = _targetTo = _eyeTo = CameraPoint.At(Vector3.Zero);
         _effectCamera = null;
         _lensFrames = 0;
+        _standing.Clear();
+        _leaps.Clear();
+        _moves.Clear();
         _shows.Clear();
         _showFrames = 0;
         _motions.Clear();
@@ -1088,8 +1221,7 @@ public sealed class BattleSession
                 ["think/CAM_SET_POS(III)V"] = (_, call) => Put(CameraPoint.At(Point(call))),
                 // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
                 // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
-                // from the second toward the first, turned along the line from the first to the second (Firecracker's
-                // wide shot, event 3's a1ea4, looks from beside Shion across at the soldier and her Drone, 947.6 s); CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
+                // from the first toward the second, turned along the line from the second to the first; CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
                 // then puts it a length (hundredths) from that base, raised by one angle and turned by the other
                 // (degrees) back from the base's own, against the way a unit's angle runs: map 1's command view (event 6,
                 // turned 312 from a fixed point) then looks at the party from the enemies' side, as the longplay's does.

@@ -1283,6 +1283,20 @@ public sealed class FieldMapState
             new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f));
     }
 
+    /// <summary>
+    /// Stands battle unit <paramref name="unit"/> at <paramref name="at"/> in the battle's own space (x toward the
+    /// enemies, y up, z across), keeping the way it faces: a unit moving to its target (unitCmdMoveCha) and back.
+    /// </summary>
+    public void MoveBattleUnit(int unit, Vector3 at)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
+        var (centre, toward) = BattleFrame();
+        var across = new Vector3(toward.Z, 0f, -toward.X);
+        var frame = _portableField.ActorWorldMatrix(held.Actor);
+        _portableField.SetActorBasisTransform(held.Actor, centre + toward * at.X + Vector3.UnitY * at.Y + across * at.Z,
+            frame with { M41 = 0f, M42 = 0f, M43 = 0f });
+    }
+
     /// <summary>The specials' own motion packs, by name, as they are first played.</summary>
     private readonly Dictionary<string, RetailMotion.Pack?> _specialPacks = new(StringComparer.Ordinal);
 
