@@ -1249,6 +1249,8 @@ public sealed class BattleSession
         {
             if (_resultFrames < ResultShown + ResultSettled) return true;
             _resultPage = _resultPage == 1 ? 2 : 0;
+            // The last page's close ends the battle's screen: nothing presents it again, so its windows come off now.
+            if (_resultPage == 0 && !_active && !Busy) Withdraw();
             return true;
         }
         // A press ends the victory before its motions do (battleAfter's dataPadRead): the longplay's player cuts KOS-MOS's
