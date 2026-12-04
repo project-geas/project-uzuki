@@ -876,7 +876,6 @@ public sealed class BattleSession
 
     /// <summary>The member whose turn has started but whose turn camera has not, and the AP the panels hold back until it does.</summary>
     private (BattleCombatant Member, int Ap)? _apUnshown;
-    private int[] _comboShown = Array.Empty<int>();
 
     /// <summary>
     /// The keys the acting member has pressed this turn, numbered as their glyphs are (1 the square, 2 the triangle, 4 the
@@ -1016,7 +1015,7 @@ public sealed class BattleSession
         _shows.Enqueue((0, actor, technique, target, technique > 0 ? (lead ? TechniqueLeadFrames : FollowLeadFrames) : 0, () =>
         {
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
-            if (_party.Contains(actor) && keys.Length is 1 or 2) (_comboMember, _comboShown) = (actor, keys);
+            if (_party.Contains(actor) && keys.Length is 1 or 2) _comboMember = actor;
             else _comboMember = null;
         }));
         // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its decoration of kind 1
@@ -2393,7 +2392,10 @@ public sealed class BattleSession
             }
         }
         if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
-        else if (_comboMember is { Alive: true } combo) Commands(combo, _comboShown, Put);
+        // The list offers the steps after the keys pressed so far, as they are pressed, until none can follow: the
+        // longplay's turns to Lightning Blast as the square goes in (941.9 s), while Knuckle still plays, and goes as
+        // the circle does (942.6 s), while Power Kick does.
+        else if (_comboMember is { Alive: true } combo && ComboGoesOn(combo)) Commands(combo, _comboKeys, Put);
         if (_bannerX is { } bannerX)
         {
             Put("battle_crit_plate", bannerX, BannerY, 132, 24);

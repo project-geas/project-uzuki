@@ -272,10 +272,12 @@ public partial class GameplayRender : Node
                     // longplay's: Knuckle 23, then Power Kick critically for 37 and Lightning Blast critically for 51.
                     title.Session.Battle.Dice = new ListedDice(0.7, (201, 30), (5, 2), (100, 99), (5, 4), (100, 0), (6, 2), (100, 0));
                     title.Session.Battle.ExecuteAction(BattleActionKind.Attack);
-                    await Frames(30);
+                    // The keys go in when the longplay's player presses them: the square as Knuckle ends (941.9 s), the
+                    // circle while Power Kick plays (942.6 s), when its list goes.
+                    await Frames(82);
                     if (!title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Knuckle should leave her combo open.");
                     title.Session.Battle.Combo(1);
-                    await Frames(30);
+                    await Frames(40);
                     title.Session.Battle.Combo(4);
                     if (title.Session.Battle.ComboOpen) throw new InvalidOperationException("Shion's Lightning Blast should end her combo.");
                     for (int wait = 0; wait < 900 && title.Session.Battle.Busy; wait++) await Frames(1);
