@@ -764,8 +764,11 @@ public sealed class BattleSession
     /// </summary>
     private BattleCombatant? _turnShown;
 
-    /// <summary>The motion a special's user charges in, and the frames the charge lasts before its own motion.</summary>
-    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 58;
+    /// <summary>
+    /// The motion a special's user charges in, and the frames the charge lasts before its own motion: the longplay's
+    /// Lightning Blast ring rises 57 frames before its close-up (a show holds a frame past its count).
+    /// </summary>
+    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 56;
 
     /// <summary>
     /// The frames between a combo's technique ending and the next one's motion, or a special's charge: from the
@@ -904,7 +907,7 @@ public sealed class BattleSession
                 StartLeap(actor, landing, home: false);
             }));
         }
-        _shows.Enqueue((0, actor, technique, target, technique > 0 ? (lead || pack != null ? TechniqueLeadFrames : FollowLeadFrames) : 0, () =>
+        _shows.Enqueue((0, actor, technique, target, technique > 0 ? (lead ? TechniqueLeadFrames : FollowLeadFrames) : 0, () =>
         {
             // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
             if (_party.Contains(actor) && keys.Length is 1 or 2) (_comboMember, _comboShown) = (actor, keys);
