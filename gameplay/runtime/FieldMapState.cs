@@ -1025,6 +1025,8 @@ public sealed class FieldMapState
         _battleFrame = (centre, toward);
         var across = new Vector3(toward.Z, 0f, -toward.X);
         ShowBattleMap(map, centre, toward);
+        _dimSteps = 0;
+        ShowDimming();
         string playerKey = _playerId.ToString();
         _battleUnits.Clear();
         foreach (var (model, place, weapons) in units)
@@ -1449,14 +1451,22 @@ public sealed class FieldMapState
         ShowDimming();
     }
 
+    /// <summary>
+    /// The battle map's colour, which multiplies the values the screen shows of its floor and backdrop. Measured from the
+    /// longplay's first battle (920.5 s, the same camera as the attack capture): its floor, backdrop band and sky are
+    /// uniformly (0.80, 0.83, 0.89) of saga's, while the units, lit by the studio light, already match. Where the retail
+    /// takes this colour from is not known (mapMulSet stays 1, and the battle sets no fog or light of its own).
+    /// </summary>
+    private static readonly Vector3 BattleMapColour = new(0.80f, 0.83f, 0.89f);
+
     /// <summary>The map's colour and the actors' ambient light as the dimming leaves them.</summary>
     private void ShowDimming()
     {
         if (_portableField == null) return;
         float share = 1f - 0.5f * _dimSteps / 20f;
         // The map's colour multiplies the values the screen shows (nmlModelSetMulColor), so it is passed as one.
-        byte shown = (byte)MathF.Round(share * 255f);
-        _portableField.SetFieldLight(new Rgba32(shown, shown, shown, 255));
+        var shown = BattleMapColour * share * 255f;
+        _portableField.SetFieldLight(new Rgba32((byte)MathF.Round(shown.X), (byte)MathF.Round(shown.Y), (byte)MathF.Round(shown.Z), 255));
         var light = VertexLight(StudioLight);
         _portableField.SetVertexLight(light with { Ambient = light.Ambient * share });
     }
@@ -1575,7 +1585,10 @@ public sealed class FieldMapState
         foreach (var key in _battleEffects)
             if (_effects.Remove(key, out var ended)) { _portableField.ClearEffectBillboards(ended.GroupId); ended.Sim.RemoveModels(_portableField); }
         _battleEffects.Clear();
-        if (_dimSteps > 0) { _dimSteps = 0; ShowDimming(); }
+        _dimSteps = 0;
+        ShowDimming();
+        // The field's own surfaces take their colour back.
+        _portableField.SetFieldLight(new Rgba32(255, 255, 255, 255));
         _dimming = 0;
         // The player stands in the field's own idle again.
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
