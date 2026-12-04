@@ -1000,14 +1000,13 @@ public sealed class FieldMenuSession
     /// bar near its left edge and the menus' grid over its right, its squares fading in from the left.
     /// </summary>
     /// <summary>
-    /// The help along the foot of the screen. With <paramref name="grow"/> the panel rises 21 a line past the first, as
-    /// the Save screen's three-line card messages raise it (longplay 1877.9 s).
+    /// The help along the foot of the screen, from <paramref name="top"/> (its red band) to <paramref name="bottom"/>:
+    /// the menus' own panel stands from 380 to 436, the Save screen's where each of its steps puts it.
     /// </summary>
-    private static Vector2 HelpPanel(RetailMenuScreen screen, string text, bool grow = false)
+    private static Vector2 HelpPanel(RetailMenuScreen screen, string text, float top = 380, float bottom = 436)
     {
         static Vector4 Mix(Vector3 from, Vector3 to, float share) { var c = Vector3.Lerp(from, to, share) / 255f; return new Vector4(c, 1f); }
-        int lines = grow ? screen.TextLines(text) : 1;
-        float top = 380 - 21 * (lines - 1), body = 48 + 21 * (lines - 1);
+        float body = bottom - top - 8;
         for (int column = 0; column < 512; column += 16)
         {
             float across = column / 512f;
@@ -1167,7 +1166,17 @@ public sealed class FieldMenuSession
                 break;
             }
         }
-        var end = HelpPanel(screen, help, grow: true);
+        // The panel stands where each step puts it (longplay 1876.75 to 1890.25 s): the card's question, the overwrite
+        // question and the completion from 373 to 428, the check from 347 to 426, the files' line from 399 to 430 and
+        // the saving from 331 to 410.
+        var (panelTop, panelBottom) = _save switch
+        {
+            SaveStep.Checking => (347f, 426f),
+            SaveStep.Files => (399f, 430f),
+            SaveStep.Saving => (331f, 410f),
+            _ => (373f, 428f),
+        };
+        var end = HelpPanel(screen, help, panelTop, panelBottom);
         if (marker) screen.Quad($"menu_marker_{_frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, white);
     }
 
