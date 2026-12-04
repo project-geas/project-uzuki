@@ -104,6 +104,8 @@ public partial class StateContracts : Node
             state.SetRegister(5, 77);
             state.SetLocation(210);
             state.PartyMembers[0].Character = 1;
+            // A new game's purse holds 1000 (PartyDataInit).
+            if (state.Gold != 1000) throw new InvalidOperationException($"A new game's purse should hold 1000, not {state.Gold}.");
             state.AddGold(1250);
             state.AddItem(10, 3);
             state.ExecMail(7);
@@ -123,7 +125,7 @@ public partial class StateContracts : Node
                 var point = restored.LoadFrom(savePath) ?? throw new InvalidOperationException("LoadFrom returned null for existing save.");
                 var restoredShion = restored.Vitals(1);
                 if (point.Place != 210 || point.Entrance != 2 || restored.Flag(42, 1) != 1 || restored.Register(5) != 77
-                    || restored.Location != 210 || restored.PartyMembers[0].Character != 1 || restored.Gold != 1250
+                    || restored.Location != 210 || restored.PartyMembers[0].Character != 1 || restored.Gold != 2250
                     || !restored.HasItem(10, 3) || restored.ItemCount(10) != 3 || !restored.HasMail(7) || !restored.HasEtherTec(12)
                     || restoredShion.Exp != 150 || restoredShion.TechRank != 2 || restoredShion.WeaponBonus != 8 || restoredShion.ArmorBonus != 6)
                     throw new InvalidOperationException("Loaded game state did not match saved state.");
