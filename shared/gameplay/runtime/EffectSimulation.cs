@@ -105,12 +105,16 @@ public sealed class EffectSimulation
         }
         _frame++;
 
+        // The retail scheduler counts its frames from 0 and counts one only after its step (sefExecScheduler), and a
+        // slot and its lines start when that count reaches their starts (sefExecEffectData): a line starting at frame
+        // 72 starts in the 73rd step.
+        int counted = _frame - 1;
         foreach (EffectDefinition.Slot slot in Definition.Slots)
         {
-            if (_frame < slot.Start) continue;
+            if (counted < slot.Start) continue;
             foreach (EffectDefinition.Line line in slot.Lines)
             {
-                if (_frame < slot.Start + line.Start) continue;
+                if (counted < slot.Start + line.Start) continue;
                 if (_started.Contains(line)) continue;
                 _started.Add(line);
                 _lines.Add(new Running(this, line));
