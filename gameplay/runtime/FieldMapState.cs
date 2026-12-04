@@ -2053,6 +2053,39 @@ public sealed class FieldMapState
     private static readonly Vector2 RadarDots = new(425.5f, 360f);
     private int _radarPulse;
 
+    /// <summary>
+    /// DrawRadarPing's ring (0x253258): its size byte grows 8 a frame and wraps at 256, a size that GameRadarInit
+    /// leaves as it is. The ring runs from half the size out to half of it plus 16, clear inside and dark blue-grey at
+    /// its edge, at half the radar's level, about the panel's centre and cut to the square 16 to
+    /// 128 from GameStep's place for the radar (352, 288).
+    /// </summary>
+    private int _radarPing;
+    private readonly HashSet<int> _radarPingsGiven = new();
+    private static readonly Vector2 RadarPingFrom = new(368f, 304f);
+    private const float RadarPingSide = 112f;
+
+    /// <summary>
+    /// The ring for one size of DrawRadarPing, its alpha rising from its inner edge out. It is drawn without a picture,
+    /// so its colour is the vertices' own bytes (0x60, 0x60, 0x80 of 0xff), mixed in by the radar's ALPHA (0x44).
+    /// </summary>
+    private static RasterImage RadarPingRing(int size)
+    {
+        const int Scale = 2, Side = (int)RadarPingSide * Scale;
+        float inner = size * 0.5f, outer = (size + 16) * 0.5f;
+        var pixels = new byte[Side * Side * 4];
+        for (int y = 0; y < Side; y++)
+            for (int x = 0; x < Side; x++)
+            {
+                float dx = RadarPingFrom.X + (x + 0.5f) / Scale - RadarCentre.X, dy = RadarPingFrom.Y + (y + 0.5f) / Scale - RadarCentre.Y;
+                float r = MathF.Sqrt(dx * dx + dy * dy);
+                int at = (y * Side + x) * 4;
+                pixels[at] = pixels[at + 1] = 0x60;
+                pixels[at + 2] = 0x80;
+                pixels[at + 3] = r < inner || r > outer ? (byte)0 : (byte)MathF.Round((r - inner) / (outer - inner) * 255f);
+            }
+        return new RasterImage(Side, Side, RasterFormat.Rgba8, pixels);
+    }
+
     /// <summary>The radar's level (0 to 0x80), which GameRadarInit sets to 0 as a place begins.</summary>
     private int _radarLevel;
 
@@ -2075,6 +2108,7 @@ public sealed class FieldMapState
                 if (_catalog.InstalledPath(name) != null) pictures[name] = _loadImage(name);
             if (pictures.Count < 3) return;
             _radarMarksGiven.Clear();
+            _radarPingsGiven.Clear();
             _radarPictures = true;
         }
         // GameRadarDraw's level: it halves each frame while a window is open (the place 210 intro's), and otherwise closes
@@ -2098,6 +2132,12 @@ public sealed class FieldMapState
         _radarQuads.Add(new PortableScreenQuad("radar_panel", RadarPoint(RadarPanel.X, RadarPanel.Y), RadarPoint(RadarSide, RadarSide), Tint: tint));
         _radarQuads.Add(new PortableScreenQuad("radar_bar_left", RadarPoint(RadarPanel.X - RadarBarWidth, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
         _radarQuads.Add(new PortableScreenQuad("radar_bar_right", RadarPoint(RadarPanel.X + RadarSide, RadarBarTop), RadarPoint(RadarBarWidth, RadarBarHeight), Tint: tint));
+        // The ring goes out from the centre, under the marks; it stands still while the game is paused.
+        if (_radarPingsGiven.Add(_radarPing))
+            (pictures ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[$"radar_ping_{_radarPing}"] = RadarPingRing(_radarPing);
+        _radarQuads.Add(new PortableScreenQuad($"radar_ping_{_radarPing}", RadarPoint(RadarPingFrom.X, RadarPingFrom.Y), RadarPoint(RadarPingSide, RadarPingSide),
+            Tint: new System.Numerics.Vector4(1f, 1f, 1f, (_radarLevel >> 1) / 128f)));
+        _radarPing = (_radarPing + 8) & 0xff;
         // DrawRadarInfo (0x253520): every character within 56 across and 48 down of the radar's centre (425.5, 360), at
         // 4 of the frame's pixels to a unit of the field, as a triangle pointing where it faces (DrawActorPoint); enemies
         // pulse red (the red steps 16 a frame), the characters the game marks yellow and the rest green; the player is
