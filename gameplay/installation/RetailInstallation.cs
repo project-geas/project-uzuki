@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 63;
+    public const int Schema = 64;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -304,6 +304,13 @@ public sealed class RetailInstallation
                 files["battle/ethers"] = "battle/ethers.txt";
                 File.WriteAllLines(Path.Combine(stage, "battle", "enemies.txt"), EnemyNames(battleOverlay));
                 files["battle/enemies"] = "battle/enemies.txt";
+                // The items' names and what each item box holds: GetItemName's kinds 0 to 3 from the battle overlay's
+                // tables, the event items (kind 10) from karakama/evtitem.dat, and the boxes' contents
+                // (karakama/itembox.dat, kept as the disc holds it).
+                File.WriteAllLines(Path.Combine(stage, "items.txt"), ItemNames(battleOverlay, data.Read("karakama/evtitem.dat")));
+                files["items"] = "items.txt";
+                File.WriteAllBytes(Path.Combine(stage, "itembox.bin"), data.Read("karakama/itembox.dat"));
+                files["itembox"] = "itembox.bin";
                 // Where a battle's units stand: posTbl (0xa3dcf0, dataPosTblGet) holds 36 rows of 32 bytes, x, y, z and w as
                 // floats and the battle line as a halfword; the party stands at a row mirrored. And the character each
                 // unit is drawn with: cidChgTbl (0xa3e258, dataCidGet), a halfword for each of the 196 units, which the
@@ -582,14 +589,19 @@ public sealed class RetailInstallation
 
                 // The models of the objects Unit_CreateUwamono's kinds draw (the table at 0x4c9f20 that its loader reads
                 // data\obj\muobj\<name>.lex and .xtx from): the item boxes, the save and shop symbols and the rest, a
-                // line each in the table's order, empty where the disc holds none.
+                // line each in the table's order, empty where the disc holds none. A model of more than one part names,
+                // after a tab, where its part 1 stands: the item box's lid turns about it.
                 var uwamono = new List<string>();
                 for (uint entry = 0; entry < 14; entry++)
                 {
                     string name = executable.String(BitConverter.ToUInt32(executable.Data(0x4c9f20 + 4 * entry, 4)));
                     string file = name.Replace('\\', '/')["data/".Length..] + RetailNames.ModelExtension;
-                    if (data.Contains(file)) { models.Add(file); uwamono.Add(Asset(file)); }
-                    else uwamono.Add("");
+                    if (!data.Contains(file)) { uwamono.Add(""); continue; }
+                    models.Add(file);
+                    string line = Asset(file);
+                    if (RetailModel.PartOrigin(ArxArchive.Extract(data.Read(file)), 1) is { } hinge)
+                        line += FormattableString.Invariant($"\t{hinge.X} {hinge.Y} {hinge.Z}");
+                    uwamono.Add(line);
                 }
                 File.WriteAllLines(Path.Combine(stage, "uwamono_models.txt"), uwamono);
                 files["uwamono_models"] = "uwamono_models.txt";
@@ -1466,6 +1478,33 @@ public sealed class RetailInstallation
         {
             int entry = OverlayOffset(overlay, 0xa3f7e8 + 12 * ether);
             yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+        }
+    }
+
+    /// <summary>
+    /// The items' names, a line each: the kind, the number and the name, tab-separated, as GetItemName names them. Kinds
+    /// 0 to 3 are the battle overlay's tables of 12-byte entries whose first word points to the name (dataItmNameGet
+    /// from 0xa3fba0, dataWepNameGet from 0xa40a98, dataBltNameGet from 0xa40ff0, dataAccNameGet from 0xa40228), each
+    /// running to a null name or to the next table; kind 10 is evtitem.dat's, 0x80 bytes an item, the name first.
+    /// </summary>
+    public static IEnumerable<string> ItemNames(byte[] overlay, byte[] eventItems)
+    {
+        int[] starts = { 0xa3fba0, 0xa40228, 0xa40a98, 0xa40ff0 };
+        foreach (var (kind, first) in new[] { (0, 0xa3fba0), (1, 0xa40a98), (2, 0xa40ff0), (3, 0xa40228) })
+        {
+            int end = starts.Where(start => start > first).DefaultIfEmpty(int.MaxValue).Min();
+            for (int number = 1; first + 12 * (number - 1) < end; number++)
+            {
+                int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, first + 12 * (number - 1)));
+                if (pointer == 0) break;
+                int at = OverlayOffset(overlay, pointer);
+                yield return $"{kind}\t{number}\t{System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at)}";
+            }
+        }
+        for (int number = 1; number * 0x80 <= eventItems.Length; number++)
+        {
+            int at = (number - 1) * 0x80, end = Array.IndexOf(eventItems, (byte)0, at, 0x80);
+            if (end > at) yield return $"10\t{number}\t{System.Text.Encoding.Latin1.GetString(eventItems, at, end - at)}";
         }
     }
 

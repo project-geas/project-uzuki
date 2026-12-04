@@ -283,14 +283,53 @@ public sealed class RetailCatalog : IDisposable
             l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
     }
 
+    /// <summary>An object Unit_CreateUwamono draws: its model, and where its part 1 stands when it has one (the item box's lid's hinge).</summary>
+    public readonly record struct UwamonoModel(string Name, System.Numerics.Vector3? Hinge);
+
     /// <summary>
     /// The models of the objects Unit_CreateUwamono draws, in the retail's table's order (0 to 3 MU_001 to MU_004, 4
-    /// the item box, 5 the save symbol, 6 the shop symbol, 7 the second item box, 8 to 13 MU_009 to MU_014), "" where
-    /// none; empty before schema 59.
+    /// the item box, 5 the save symbol, 6 the shop symbol, 7 the second item box, 8 to 13 MU_009 to MU_014), with no
+    /// name where none.
     /// </summary>
-    public string[] UwamonoModels() => _uwamonoModels ??= InstalledPath("uwamono_models") is { } path ? File.ReadAllLines(path) : Array.Empty<string>();
+    public UwamonoModel[] UwamonoModels() => _uwamonoModels ??= InstalledPath("uwamono_models") is { } path
+        ? File.ReadAllLines(path).Select(line =>
+        {
+            var fields = line.Split('\t');
+            var at = fields.Length > 1 ? fields[1].Split(' ').Select(word => float.Parse(word, CultureInfo.InvariantCulture)).ToArray() : null;
+            return new UwamonoModel(fields[0], at is { Length: 3 } ? new System.Numerics.Vector3(at[0], at[1], at[2]) : null);
+        }).ToArray()
+        : Array.Empty<UwamonoModel>();
 
-    private string[]? _uwamonoModels;
+    private UwamonoModel[]? _uwamonoModels;
+
+    /// <summary>
+    /// The name of item <paramref name="number"/> of kind <paramref name="kind"/> (GetItemName: 0 items, 1 to 3 the
+    /// equipment tables, 10 event items), or "" when the installation names none.
+    /// </summary>
+    public string ItemName(int kind, int number)
+    {
+        _itemNames ??= InstalledPath("items") is { } path
+            ? File.ReadLines(path).Select(line => line.Split('\t')).Where(fields => fields.Length == 3)
+                .ToDictionary(fields => (int.Parse(fields[0], CultureInfo.InvariantCulture), int.Parse(fields[1], CultureInfo.InvariantCulture)), fields => fields[2])
+            : new Dictionary<(int, int), string>();
+        return _itemNames.GetValueOrDefault((kind, number), "");
+    }
+
+    private Dictionary<(int Kind, int Number), string>? _itemNames;
+
+    /// <summary>What an item box holds (karakama/itembox.dat's 8-byte record): the item's kind, number and count, and the gold.</summary>
+    public readonly record struct ItemBoxContents(int Kind, int Item, int Count, int Gold);
+
+    /// <summary>What item box <paramref name="serial"/> holds, as taskItemGet reads it, or null when the installation holds no such box.</summary>
+    public ItemBoxContents? ItemBox(int serial)
+    {
+        _itemBoxes ??= InstalledPath("itembox") is { } path ? File.ReadAllBytes(path) : Array.Empty<byte>();
+        int at = serial * 8;
+        if (serial < 0 || at + 8 > _itemBoxes.Length) return null;
+        return new ItemBoxContents(_itemBoxes[at], _itemBoxes[at + 1], _itemBoxes[at + 2], BitConverter.ToInt32(_itemBoxes, at + 4));
+    }
+
+    private byte[]? _itemBoxes;
 
     /// <summary>The two lines a save shows for the place it was made in, by the place's map ("MC_VOK25"), or null.</summary>
     public (string First, string Second)? SavePlace(string map)

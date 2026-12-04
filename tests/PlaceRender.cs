@@ -11,19 +11,21 @@ namespace Wol.Games.Saga.Tests;
 /// Draws a place of the field the way the game draws it, from the installed content, and writes the picture out: the
 /// map the place shows and the actors it holds, drawn with the engine's field scene. Arguments: <c>--install-root=</c>
 /// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw, <c>--entrance=N</c> for the entrance it is
-/// entered by (1 when not given).
+/// entered by (1 when not given), and <c>--lid=N</c> to draw the place's first item box close up with its lid turned
+/// as far as count N turns it.
 /// </summary>
 public partial class PlaceRender : Node
 {
     public override async void _Ready()
     {
-        string output = "", place = "210", camera = "check", entrance = "1";
+        string output = "", place = "210", camera = "check", entrance = "1", lid = "";
         foreach (string argument in OS.GetCmdlineUserArgs())
         {
             if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
             if (argument.StartsWith("--place=", StringComparison.Ordinal)) place = argument["--place=".Length..];
             if (argument.StartsWith("--camera=", StringComparison.Ordinal)) camera = argument["--camera=".Length..];
             if (argument.StartsWith("--entrance=", StringComparison.Ordinal)) entrance = argument["--entrance=".Length..];
+            if (argument.StartsWith("--lid=", StringComparison.Ordinal)) lid = argument["--lid=".Length..];
         }
         try
         {
@@ -67,6 +69,22 @@ public partial class PlaceRender : Node
                 field.Field.Camera.Position = eye;
                 field.Field.Camera.LookAt(centre);
                 GD.Print($"PLACE_RENDER_FRAME: low={low} high={high} centre={centre} radius={radius}");
+            }
+
+            if (lid.Length > 0 && field.ItemBoxes.Count > 0)
+            {
+                var box = field.ItemBoxes[0];
+                box.Count = int.Parse(lid, System.Globalization.CultureInfo.InvariantCulture);
+                box.Step = 3;
+                float yaw = Mathf.DegToRad(box.Turn.Y);
+                var centre = new Vector3(box.Position.X, box.Position.Y + 0.4f, box.Position.Z);
+                // From the box's front (away from its lid's hinge) and to one side, a little above it.
+                var eye = centre + new Vector3(-1.4f * Mathf.Sin(yaw) + 0.8f * Mathf.Cos(yaw), 0.9f, -1.4f * Mathf.Cos(yaw) - 0.8f * Mathf.Sin(yaw));
+                field.Field.CameraScriptMode = true;
+                field.Field.CameraEye = eye;
+                field.Field.CameraTarget = centre;
+                field.Field.Camera.Position = eye;
+                field.Field.Camera.LookAt(centre);
             }
 
             for (int frame = 0; frame < 6; frame++)

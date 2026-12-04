@@ -158,6 +158,15 @@ public sealed class FieldActor
     public int Frames { get; set; }
 
     /// <summary>
+    /// The step the retail's own object's update has reached (the unit's byte at 0xa2): the item box's 0 shut, 1
+    /// asked to open, 2 its lid turning and 3 open.
+    /// </summary>
+    public int Step { get; set; }
+
+    /// <summary>The frames the retail's own object has counted (the unit's halfword at 0xa8): how far the item box's lid has turned.</summary>
+    public int Count { get; set; }
+
+    /// <summary>
     /// Writes the bytes of the argument block, as the retail's own setter does: the offset is the byte offset of the
     /// field the bytes belong to and the width is the width of the field.
     /// </summary>

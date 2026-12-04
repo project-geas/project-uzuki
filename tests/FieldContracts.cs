@@ -225,6 +225,7 @@ public partial class FieldContracts : Node
             var unfinished = new List<string>();
             var withoutPlayer = new List<int>();
             var controlledPlaces = new List<int>();
+            var boxPlaces = new List<(int Place, int Serial)>();
             foreach (var place in content.Places.Values)
             {
                 if (place.Id >= 0x10000000) continue;
@@ -242,6 +243,7 @@ public partial class FieldContracts : Node
                 if (field.HasControl) controlled++; else controlledPlaces.Add(place.Id);
                 if (field.Window is { Open: true }) windows.Add(place.Id);
                 if (field.Menu is { Items.Count: > 0 }) menus.Add(place.Id);
+                foreach (var itemBox in field.ItemBoxes) boxPlaces.Add((place.Id, itemBox.GetArgument(2, 2)));
                 if (field.Script != null) foreach (var (signature, count) in field.Script.Unpresented) unpresented[signature] = unpresented.GetValueOrDefault(signature) + count;
                 foreach (int id in field.Missing) if (!missing.Contains(id)) missing.Add(id);
             }
@@ -293,6 +295,7 @@ public partial class FieldContracts : Node
             GD.Print($"FIELD_CONTRACTS_OK: {controlled} places give the player the control, and {string.Join(", ", controlledPlaces)} take it away");
             GD.Print($"FIELD_CONTRACTS_OK: {windows.Count} places open the retail's window: {string.Join(", ", windows)}");
             GD.Print($"FIELD_CONTRACTS_OK: {menus.Count} places open the retail's menu: {string.Join(", ", menus)}");
+            GD.Print($"FIELD_CONTRACTS_OK: {boxPlaces.Count} item boxes (place:serial): {string.Join(", ", boxPlaces.Select(found => $"{found.Place}:{found.Serial}"))}");
             GD.Print($"FIELD_CONTRACTS_OK: the places load the faces of their characters: {dressed.Faces.Count} in the place 322");
             int calls = 0;
             foreach (var count in unpresented.Values) calls += count;
@@ -319,6 +322,39 @@ public partial class FieldContracts : Node
             if (field.Window == null || !field.Window.Open)
                 throw new InvalidOperationException("Place 210's talkto handler should open the field window.");
             GD.Print($"FIELD_CONTRACTS_OK: Chr.talkto opens the field window in place 210 and {field.RigCount} rigs are attached");
+
+            // Place 231's item box (InitItemBox, serial 4: the longplay's two Med Kit S): the player stands in front of it, facing it, and presses the circle
+            // (checkTalkPoint, checkItemBox). The box gives what itembox.dat says it holds and says so (taskItemGet),
+            // sets its opened flag, and its lid turns until its count passes 16 (MAP_updateUnitItemBox).
+            field.Show(content, 231);
+            var box = field.ItemBoxes.FirstOrDefault(held => held.Step == 0)
+                ?? throw new InvalidOperationException($"Place 231 should hold a shut item box, not {field.ItemBoxes.Count} boxes.");
+            int serial = box.GetArgument(2, 2);
+            var contents = content.Catalog.ItemBox(serial) ?? throw new InvalidOperationException($"The installation should say what item box {serial} holds.");
+            string itemName = content.Catalog.ItemName(contents.Kind, contents.Item);
+            int held = field.State.ItemCount(contents.Item, contents.Kind), gold = field.State.Gold;
+            // The place opens with a message that holds the player; the player answers it first.
+            for (int frame = 0; frame < 3000 && !field.HasControl; frame++)
+            {
+                if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            if (!field.HasControl) throw new InvalidOperationException($"The player should have the control in place 231, but the window shows '{field.Message}'.");
+            float yaw = Mathf.DegToRad(box.Turn.Y);
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(box.Position.X - 0.7f * Mathf.Sin(yaw), box.Position.Y, box.Position.Z - 0.7f * Mathf.Cos(yaw));
+            ((FieldScene)field.Field).ActorHeadings[field.PlayerNode] = yaw;
+            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!field.Core.HandleKey(FieldWindow.ConfirmKey))
+                throw new InvalidOperationException($"The circle in front of item box {serial} should open it.");
+            for (int frame = 0; frame < 2000 && box.Step != 3; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (box.Step != 3 || box.Count != 17)
+                throw new InvalidOperationException($"Item box {serial} should stand open with its count at 17, not step {box.Step} count {box.Count}.");
+            if (!field.State.ItemBoxOpened(serial))
+                throw new InvalidOperationException($"Opening item box {serial} should set its flag.");
+            bool given = contents.Gold != 0 ? field.State.Gold == gold + contents.Gold : field.State.ItemCount(contents.Item, contents.Kind) == held + Math.Min(contents.Count, 99);
+            if (!given || !field.Message.StartsWith("Obtained ", StringComparison.Ordinal) || (contents.Gold == 0 && !field.Message.Contains(itemName, StringComparison.Ordinal)))
+                throw new InvalidOperationException($"Item box {serial} ({contents}) should give its {itemName} and say so, but says '{field.Message}'.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 231's item box {serial} opens: '{field.Message}'");
 
             GetTree().Quit(0);
         }

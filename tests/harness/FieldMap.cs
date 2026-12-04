@@ -65,6 +65,8 @@ public partial class FieldMap : Node3D
     public bool MoveDrill(NumVector3 delta) => Core.MoveDrill(delta);
     public int DropDrill() => Core.DropDrill();
     public IReadOnlyList<FieldActor> BreakableActors => Core.BreakableActors;
+    public IReadOnlyList<FieldActor> ItemBoxes => Core.ItemBoxes;
+    public string PlayerNode => Core.PlayerNode;
     public bool OverlayOpen { get => Core.OverlayOpen; set => Core.OverlayOpen = value; }
     public bool Shoot(NumVector3? from = null) => Core.Shoot(from);
     public const float TalkDistance = FieldMapState.TalkDistance, TouchDistance = FieldMapState.TouchDistance;

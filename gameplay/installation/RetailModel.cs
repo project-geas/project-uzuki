@@ -469,6 +469,17 @@ public static class RetailModel
     }
 
     /// <summary>
+    /// Where part <paramref name="part"/> of a model stands in the model: its own matrix's translation. The item box's
+    /// lid is its part 1, and the retail turns the lid about that point (InitItemBox keeps it, MAP_drawUnitItemBox
+    /// turns about it); null when the model has no such part.
+    /// </summary>
+    public static Vector3? PartOrigin(byte[] model, int part)
+    {
+        if (model.Length < GroupTable || Word(model, 0) != Magic || part < 0 || part >= Word(model, PartCount)) return null;
+        return Matrix(model, Word(model, PartMatrices) + part * 64).Origin;
+    }
+
+    /// <summary>
     /// One of the retail's own matrices: the translation sits in the last row and the rotation in the three rows above
     /// it, and the retail turns a point that is a row vector. Godot's transforms turn a point that is a column vector,
     /// so the rotation is the other way round and the translation sits in the origin.

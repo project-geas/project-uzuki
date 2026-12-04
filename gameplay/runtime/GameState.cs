@@ -67,6 +67,14 @@ public sealed class GameState
     /// <summary>The flags: one bit for each number a script names.</summary>
     private readonly byte[] _flags = new byte[FlagBytes];
 
+    /// <summary>
+    /// How many item boxes the retail numbers (InitItemBox takes a serial below 0x25a): each box's opened flag is the
+    /// retail's flag 0x79ec7 plus its serial, past every flag the scripts name, so it is held apart.
+    /// </summary>
+    public const int ItemBoxCount = 0x25a;
+
+    private readonly byte[] _itemBoxes = new byte[(ItemBoxCount + 7) / 8];
+
     /// <summary>The party, as the retail keeps it: the fields in the order it holds them.</summary>
     private readonly byte[] _party = new byte[PartySize];
 
@@ -444,6 +452,7 @@ public sealed class GameState
     public void Reset()
     {
         Array.Clear(_flags);
+        Array.Clear(_itemBoxes);
         Array.Clear(_party);
         Array.Clear(_registers);
         _items.Clear();
@@ -588,6 +597,7 @@ public sealed class GameState
             ["gold"] = Gold,
             ["playSeconds"] = PlaySeconds,
             ["flags"] = Convert.ToBase64String(_flags),
+            ["item_boxes"] = Convert.ToBase64String(_itemBoxes),
             ["party"] = Convert.ToBase64String(_party),
             ["registers"] = registers,
             ["items"] = items,
@@ -639,6 +649,8 @@ public sealed class GameState
 
         Reset();
         Buffer.BlockCopy(flags, 0, _flags, 0, _flags.Length);
+        if (document["item_boxes"] is JsonValue boxes && Convert.FromBase64String((string)boxes!) is { } opened && opened.Length == _itemBoxes.Length)
+            Buffer.BlockCopy(opened, 0, _itemBoxes, 0, _itemBoxes.Length);
         Buffer.BlockCopy(party, 0, _party, 0, _party.Length);
         for (int i = 0; i < _registers.Length; i++) _registers[i] = (int)registers[i]!;
         _location = (int)document["location"]!;
@@ -772,6 +784,15 @@ public sealed class GameState
             if ((value & (1 << bit)) == 0) _flags[at >> 3] &= (byte)~mask;
             else _flags[at >> 3] |= mask;
         }
+    }
+
+    /// <summary>Whether item box <paramref name="serial"/> has been opened (xglFlagsGet1(0x79ec7 + serial)).</summary>
+    public bool ItemBoxOpened(int serial) => serial >= 0 && serial < ItemBoxCount && (_itemBoxes[serial >> 3] & (1 << (serial & 7))) != 0;
+
+    /// <summary>Marks item box <paramref name="serial"/> opened, as taskItemGet does when it gives what the box holds.</summary>
+    public void OpenItemBox(int serial)
+    {
+        if (serial >= 0 && serial < ItemBoxCount) _itemBoxes[serial >> 3] |= (byte)(1 << (serial & 7));
     }
 
     /// <summary>

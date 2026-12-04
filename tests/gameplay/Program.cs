@@ -28,6 +28,8 @@ state.AddGold(250);
 state.AddItem(1, 3);
 // An event item (the retail's kind 10, such as the Mission Key, 12) is held apart from the item of the same number.
 state.AddItem(12, 1, GameState.EventItemKind);
+// An opened item box (the retail's flag 0x79ec7 plus its serial) stays open.
+state.OpenItemBox(17);
 state.EvsReturn = new GameState.ReturnPoint(240, 1f, 0f, 2f, 0f);
 var shion = state.Vitals(1);
 shion.AwardProgress(150, 30, 25, 20);
@@ -42,6 +44,7 @@ try
     var saved = loaded.LoadFrom(tempSave) ?? throw new InvalidOperationException("Save/Load returned null.");
     if (saved.Place != 240 || saved.Entrance != 2 || loaded.Flag(5, 0x0F) != 9 || loaded.Register(3) != 42
         || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.ItemCount(12, GameState.EventItemKind) != 1 || loaded.ItemCount(12) != 0 || loaded.EvsReturn?.Place != 240
+        || !loaded.ItemBoxOpened(17) || loaded.ItemBoxOpened(16)
         || loaded.Vitals(1).Level != shion.Level || loaded.Vitals(1).TechRank != shion.TechRank)
         throw new InvalidOperationException("GameState save/load round-trip mismatch.");
 }
@@ -205,7 +208,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 63 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 64 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree

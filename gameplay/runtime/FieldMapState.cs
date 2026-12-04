@@ -207,6 +207,9 @@ public sealed class FieldMapState
     private readonly Dictionary<FieldActor, string> _actorNodes = new();
     /// <summary>Face actor nodes linked to their owning character actor node.</summary>
     private readonly List<(string BodyId, string FaceId)> _faceLinks = new();
+
+    /// <summary>The item boxes' lids: each drawn as an object of its own, the box's model with only its lid shown, turned about its hinge.</summary>
+    private readonly List<(FieldActor Box, string BodyId, string LidId, Vector3 Hinge)> _lids = new();
     /// <summary>Skeleton rigs attached to field actors and their faces, by engine actor node id.</summary>
     private readonly Dictionary<string, RetailRigState> _rigs = new();
     private readonly Dictionary<string, RetailJoint> _skeletons = new(StringComparer.Ordinal);
@@ -496,6 +499,7 @@ public sealed class FieldMapState
         _actorNodes.Clear();
         _actorGroups.Clear();
         _faceLinks.Clear();
+        _lids.Clear();
         _rigs.Clear();
         _rigTickAccum = 0;
         _motions = found.Stage.Length > 0 && catalog.MotionPack(found.Stage) is { } motions ? new RetailMotion.Pack(motions) : null;
@@ -552,6 +556,16 @@ public sealed class FieldMapState
                 new Vector3(0f, DegToRad(fieldActor.Turn.Y), 0f),
                 Vector3.One, true));
             number++;
+            // The item box's lid is drawn apart, so that it turns about its hinge as the box opens (MAP_drawUnitItemBox).
+            if (LidHinge(fieldActor) is { } hinge && actorGroups.ContainsKey(LidGroup))
+            {
+                string lidId = number.ToString();
+                _lids.Add((fieldActor, bodyId, lidId, hinge));
+                _actorGroups[lidId] = _actorGroups[bodyId];
+                models.Add(RetailModel.ToPortableModel(held.Surfaces, prefix));
+                objects.Add(new PortableSceneObject(lidId, number, fieldActor.Position, new Vector3(0f, DegToRad(fieldActor.Turn.Y), 0f), Vector3.One, true));
+                number++;
+            }
             // The face of the actor is a model of its own, drawn with the actor.
             number = AddFace(catalog, bodyId, fieldActor.Model, fieldActor.Position, DegToRad(fieldActor.Turn.Y), number, models, objects, textures, modelBindings);
         }
@@ -1681,6 +1695,7 @@ public sealed class FieldMapState
         AdvanceRigs(delta);
         StepEffects();
         SpinSymbols(delta);
+        OpenItemBoxes(delta);
         ApplyActors();
         LightActors();
         AdvanceFade();
@@ -2017,7 +2032,7 @@ public sealed class FieldMapState
     /// </summary>
     private string UwamonoModel(FieldActor actor)
     {
-        var models = _catalog?.UwamonoModels() ?? Array.Empty<string>();
+        var models = _catalog?.UwamonoModels() ?? Array.Empty<RetailCatalog.UwamonoModel>();
         int entry = actor.GetArgument(PartsSlot, 2) switch
         {
             ItemBoxParts => actor.ModelId == 0x7008 ? 7 : 4,
@@ -2025,7 +2040,143 @@ public sealed class FieldMapState
             ShopParts => 6,
             _ => -1,
         };
-        return entry >= 0 && entry < models.Length ? models[entry] : "";
+        return entry >= 0 && entry < models.Length ? models[entry].Name : "";
+    }
+
+    /// <summary>Where the item box's lid turns about in its model (InitItemBox: its part 1's place), or null for any other object.</summary>
+    private Vector3? LidHinge(FieldActor actor) =>
+        actor.GetArgument(PartsSlot, 2) == ItemBoxParts && _catalog?.UwamonoModels() is { } models && (actor.ModelId == 0x7008 ? 7 : 4) is var entry
+            && entry < models.Length && models[entry].Name == actor.Model ? models[entry].Hinge : null;
+
+    /// <summary>The item box's lid: its model's group 1 (part 1).</summary>
+    private const int LidGroup = 1;
+
+    /// <summary>The frames over which the item box's lid turns a radian (MAP_drawUnitItemBox's RotX(count / 9)).</summary>
+    private const float LidTurn = 9f;
+
+    /// <summary>The frames the item box's lid turns for (MAP_updateUnitItemBox opens it when its count passes 16), and the count an opened box starts at (InitItemBox).</summary>
+    private const int LidFrames = 16;
+
+    /// <summary>The argument the player's circle sets to open the box (checkTalkPoint: byte 4), and the box it opens with it (byte 5, -1 for none).</summary>
+    private const int OpenSlot = 4;
+
+    /// <summary>The item box's serial (InitItemBox: the halfword at 2, below 0x25a), which numbers its opened flag and its contents.</summary>
+    private const int SerialSlot = 2;
+
+    /// <summary>The sound the item box plays as it opens (the word at 0x34: InitItemBox makes it 6 for 0x7005 and 0x39 for 0x7008).</summary>
+    private const int OpenSoundSlot = 0x34;
+
+    /// <summary>
+    /// How near the player stands to open a box (checkItemBox): within 1.8 m up or down, its distance across squared
+    /// below the box's larger reach (0.3 m) squared and one, and facing it within 60 degrees.
+    /// </summary>
+    private const float BoxHeight = 1.8f, BoxReach = 0.3f, BoxFacing = 1.0471976f;
+
+    private double _boxTicks;
+
+    /// <summary>
+    /// Starts the item boxes as InitItemBox does: the sound each opens with, and a box already opened standing open.
+    /// </summary>
+    private void StartItemBoxes()
+    {
+        foreach (var (_, actor) in _loaded)
+        {
+            if (actor.GetArgument(PartsSlot, 2) != ItemBoxParts) continue;
+            if (actor.ModelId is 0x7005 or 0x7008) actor.SetArgument(OpenSoundSlot, actor.ModelId == 0x7005 ? 6 : 0x39, 4);
+            if (State.ItemBoxOpened(actor.GetArgument(SerialSlot, 2))) { actor.Step = 3; actor.Count = LidFrames; }
+            else { actor.Step = 0; actor.Count = 0; }
+        }
+    }
+
+    /// <summary>
+    /// Opens the item boxes the player has asked to open, a step each of the retail's frames (MAP_updateUnitItemBox):
+    /// asked, the box plays its sound; next frame it gives what it holds (taskItemGet) and its lid starts to turn; the
+    /// lid turns a frame at a time until its count passes 16, and the box stands open.
+    /// </summary>
+    private void OpenItemBoxes(double delta)
+    {
+        _boxTicks += delta * FieldRate;
+        for (; _boxTicks >= 1; _boxTicks--)
+            foreach (var (_, actor) in _loaded)
+            {
+                if (actor.GetArgument(PartsSlot, 2) != ItemBoxParts) continue;
+                switch (actor.Step)
+                {
+                    case 0 when actor.GetArgument(OpenSlot, 1) == 1:
+                        actor.Step = 1;
+                        if (actor.GetArgument(OpenSoundSlot, 4) is >= 0 and var sound) PlaySoundEffect(sound, 127);
+                        break;
+                    case 1:
+                        actor.Count++;
+                        GiveItemBox(actor.GetArgument(SerialSlot, 2));
+                        actor.Step = 2;
+                        break;
+                    case 2:
+                        if (++actor.Count > LidFrames) actor.Step = 3;
+                        break;
+                }
+            }
+    }
+
+    /// <summary>
+    /// Gives what item box <paramref name="serial"/> holds and says so (taskItemGet): its flag is set, and its gold or
+    /// its items (as many as it holds, up to 99) are added.
+    /// </summary>
+    private void GiveItemBox(int serial)
+    {
+        if (_catalog?.ItemBox(serial) is not { } contents) return;
+        State.OpenItemBox(serial);
+        if (contents.Gold != 0)
+        {
+            State.AddGold(contents.Gold);
+            SayObtained($"Obtained {contents.Gold} G.");
+            return;
+        }
+        int count = Math.Min(contents.Count, 99);
+        for (int added = 0; added < Math.Max(count, 1); added++) State.AddItem(contents.Item, 1, contents.Kind);
+        string name = _catalog.ItemName(contents.Kind, contents.Item);
+        SayObtained(count switch
+        {
+            1 => $"Obtained {name}.",
+            < 10 => $"Obtained {count} {name}.",
+            _ => $"Obtained {count} {name}",
+        });
+    }
+
+    /// <summary>Shows the window that says what was obtained (createItemGetWin), which waits for the button and closes.</summary>
+    private void SayObtained(string text)
+    {
+        if (Window is { Open: true }) return;
+        Window ??= new FieldWindow();
+        Window.Print(new[] { $"{text}/[waitkey(64)]/[close()]" });
+    }
+
+    /// <summary>
+    /// The item box the player's circle opens (checkItemBox), or null: of the shut boxes within reach, in front of the
+    /// box (its side away from the lid's hinge) and that the player faces, the nearest.
+    /// </summary>
+    private FieldActor? ItemBoxInReach()
+    {
+        if (_portableField == null || _playerId < 0 || !_portableField.HasActor(_playerId.ToString())) return null;
+        var origin = CurrentPlayerPosition();
+        float heading = _portableField.ActorHeading(_playerId.ToString());
+        FieldActor? nearest = null;
+        float best = float.MaxValue;
+        foreach (var (_, actor) in _loaded)
+        {
+            if (actor.GetArgument(PartsSlot, 2) != ItemBoxParts || actor.Step != 0 || actor.Gone || !actor.Visible) continue;
+            var at = WorldPosition(actor);
+            float dx = at.X - origin.X, dy = at.Y - origin.Y, dz = at.Z - origin.Z, across = dx * dx + dz * dz;
+            if (MathF.Abs(dy) >= BoxHeight || across >= BoxReach * BoxReach + 1f || across >= best) continue;
+            float turn = MathF.Atan2(dx, dz) - heading;
+            turn = MathF.IEEERemainder(turn, MathF.Tau);
+            if (MathF.Abs(turn) >= BoxFacing) continue;
+            float yaw = DegToRad(actor.Turn.Y);
+            if (-dx * MathF.Sin(yaw) - dz * MathF.Cos(yaw) >= 0f) continue;
+            nearest = actor;
+            best = across;
+        }
+        return nearest;
     }
 
     /// <summary>Turns the save symbols, as the retail turns each a step every frame.</summary>
@@ -2069,6 +2220,12 @@ public sealed class FieldMapState
 
     /// <summary>The frames the retail's broken trap is still drawn for.</summary>
     private const int TrapFrames = 5;
+
+    /// <summary>The node the player's actor is drawn as, or "" when the place has no player.</summary>
+    public string PlayerNode => _playerId >= 0 ? _playerId.ToString() : "";
+
+    /// <summary>The place's item boxes (InitItemBox's kind 4).</summary>
+    public IReadOnlyList<FieldActor> ItemBoxes => _loaded.Where(held => held.Actor.GetArgument(PartsSlot, 2) == ItemBoxParts).Select(held => held.Actor).ToList();
 
     /// <summary>The objects the place's script made that the player can break.</summary>
     public IReadOnlyList<FieldActor> BreakableActors => _loaded.Where(held => held.Actor.Breakable).Select(held => held.Actor).ToList();
@@ -2140,10 +2297,23 @@ public sealed class FieldMapState
         FollowFaces();
     }
 
-    /// <summary>Puts each face model on its body's head, where the body stands and as its head is turned.</summary>
+    /// <summary>
+    /// Puts each face model on its body's head, where the body stands and as its head is turned, and each item box's
+    /// lid on its box, turned about its hinge by the frames the box has counted over nine (MAP_drawUnitItemBox's
+    /// RotX(count / 9)).
+    /// </summary>
     private void FollowFaces()
     {
         if (_portableField == null) return;
+        foreach (var (box, bodyId, lidId, hinge) in _lids)
+        {
+            if (!_portableField.HasActor(bodyId) || !_portableField.HasActor(lidId)) continue;
+            var placed = System.Numerics.Matrix4x4.CreateTranslation(-hinge) * System.Numerics.Matrix4x4.CreateRotationX(box.Count / LidTurn)
+                * System.Numerics.Matrix4x4.CreateTranslation(hinge) * _portableField.ActorWorldMatrix(bodyId) with { M41 = 0f, M42 = 0f, M43 = 0f };
+            var at = _portableField.ActorPosition(bodyId) + placed.Translation;
+            _portableField.SetActorBasisTransform(lidId, at, placed with { M41 = 0f, M42 = 0f, M43 = 0f });
+            _portableField.SetActorVisible(lidId, _portableField.ActorVisible(bodyId));
+        }
         foreach (var (bodyId, faceId) in _faceLinks)
         {
             if (!_portableField.HasActor(bodyId) || !_portableField.HasActor(faceId)) continue;
@@ -2353,6 +2523,11 @@ public sealed class FieldMapState
         }
         if (key == FieldWindow.ConfirmKey && HasControl && Talk())
             return true;
+        if (key == FieldWindow.ConfirmKey && HasControl && ItemBoxInReach() is { } box)
+        {
+            box.SetArgument(OpenSlot, 1, 1);
+            return true;
+        }
         if (key == FieldWindow.ConfirmKey && HasControl && NearSavePoint())
         {
             SavePointUsed = true;
@@ -3241,19 +3416,16 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.disable(I)V"] = (_, call) => State.Disable(call.Ints[0]),
             ["xeno/util/Runtime.enable(I)V"] = (_, call) => State.Enable(call.Ints[0]),
             // The item natives name an item by its kind and its number (dataBoxInc, dataBoxDec, dataBoxChk): adding and
-            // removing change its count by one, and the check answers the count. Place 260 checks the Mission Key
-            // (event item 12) to choose between its red box and the box that stands in it.
+            // removing change its count by one, and the check answers the count. Place 260 checks
+            // event item 12 to choose between its red box and the box that stands in it.
             ["xeno/util/Runtime.addItem(II)Z"] = (_, call) => call.Int = State.AddItem(call.Ints[1], 1, call.Ints[0]) ? 1 : 0,
             ["xeno/util/Runtime.removeItem(II)Z"] = (_, call) => call.Int = State.RemoveItem(call.Ints[1], 1, call.Ints[0]) ? 1 : 0,
             ["xeno/util/Runtime.checkItem(II)I"] = (_, call) => call.Int = State.ItemCount(call.Ints[1], call.Ints[0]),
             ["xeno/util/Runtime.addItemWin(II)Z"] = (_, call) =>
             {
+                // CreateEvtItemGetTask: the item is added and its window says so (taskEvtItemGet's "Obtained %s.").
                 call.Int = State.AddItem(call.Ints[1], 1, call.Ints[0]) ? 1 : 0;
-                if (Window is not { Open: true })
-                {
-                    Window ??= new FieldWindow();
-                    Window.Print(new[] { $"Obtained Item #{call.Ints[1]} (kind {call.Ints[0]})./[waitkey(64)]/[close()]" });
-                }
+                SayObtained($"Obtained {_catalog?.ItemName(call.Ints[0], call.Ints[1])}.");
             },
             ["xeno/util/Runtime.checkGold()I"] = (_, call) => call.Int = State.Gold,
             ["xeno/util/Runtime.removeGold(I)Z"] = (_, call) => call.Int = State.RemoveGold(call.Ints[0]) ? 1 : 0,
@@ -3358,6 +3530,7 @@ public sealed class FieldMapState
             Unfinished = error.Message;
         }
         PlaceActors(script);
+        StartItemBoxes();
         return script;
     }
 
@@ -3722,10 +3895,16 @@ public sealed class FieldMapState
     {
         if (_portableField == null) return;
         if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_actorGroups.TryGetValue(nodeId, out var groups)) return;
+        // A box whose lid is drawn apart shows its lid on the lid's object and the rest on its own.
+        string? lidId = _lids.FirstOrDefault(lid => lid.Box == actor).LidId;
         foreach (var (group, surfaces) in groups)
         {
             bool visible = !actor.HiddenGroups.Contains(group);
-            foreach (int surface in surfaces) _portableField.SetActorSurfaceVisible(nodeId, surface, visible);
+            foreach (int surface in surfaces)
+            {
+                _portableField.SetActorSurfaceVisible(nodeId, surface, visible && (lidId == null || group != LidGroup));
+                if (lidId != null) _portableField.SetActorSurfaceVisible(lidId, surface, visible && group == LidGroup);
+            }
         }
     }
 
