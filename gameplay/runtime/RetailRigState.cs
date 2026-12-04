@@ -34,8 +34,8 @@ public sealed class RetailRigState
 
     /// <param name="held">
     /// Whether something else places the rig, as a unit places the weapon in its hand. The motion's own placing of the
-    /// joint the bones hang from is then taken out of the bones and given as <see cref="Placed"/>: Shion's case's
-    /// motion 47 stands the whole case on her shoulder, in her own space, while its bones move against it.
+    /// joint the bones hang from is taken out of the bones: the retail's holder writes its joint over the weapon's root
+    /// (JC_setParent), so a weapon's motion moves its parts against the hand and never moves the whole of it.
     /// </param>
     public RetailRigState(RetailJoint skeleton, bool held = false)
     {
@@ -95,12 +95,6 @@ public sealed class RetailRigState
         _eyes = eyes.ToArray();
         Apply();
     }
-
-    /// <summary>
-    /// Where the motion places a held rig in its holder's space, when it places it at all; null while the rig stands
-    /// where its holder holds it.
-    /// </summary>
-    public RetailJoint.JointTransform? Placed { get; private set; }
 
     public string Skeleton => _skeleton.Name;
     /// <summary>The skeleton's body joints, the joints its motions move.</summary>
@@ -184,7 +178,6 @@ public sealed class RetailRigState
     public void Stop()
     {
         _motion = null;
-        Placed = null;
         if (_global.Length != _skeleton.Rest.Length) _global = new RetailJoint.JointTransform[_skeleton.Rest.Length];
         Array.Copy(_skeleton.Rest, _global, _skeleton.Rest.Length);
         Apply();
@@ -213,9 +206,7 @@ public sealed class RetailRigState
         _global = _skeleton.Compose(pose);
         if (_holder >= 0 && _holder < _global.Length)
         {
-            var placed = _global[_holder] * _skeleton.Rest[_holder].Inverse();
-            Placed = placed.Basis.IsEqualApprox(RetailJoint.JointBasis.Identity) && placed.Origin.LengthSquared() < 1e-10f ? null : placed;
-            var undo = placed.Inverse();
+            var undo = (_global[_holder] * _skeleton.Rest[_holder].Inverse()).Inverse();
             for (int index = 0; index < _global.Length; index++) _global[index] = undo * _global[index];
         }
         Apply();

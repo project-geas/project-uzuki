@@ -1262,8 +1262,9 @@ public sealed class FieldMapState
             var holder = new RetailJoint.JointTransform(
                 new RetailJoint.JointBasis(new Vector3(m.M11, m.M12, m.M13), new Vector3(m.M21, m.M22, m.M23), new Vector3(m.M31, m.M32, m.M33)),
                 new Vector3(m.M41, m.M42, m.M43));
-            // A weapon's own motion may stand it in the unit's space rather than in its hand.
-            var place = holder * (_rigs.TryGetValue(actor, out var carried) && carried.Placed is { } placed ? placed : rig.JointPose(joint));
+            // The weapon hangs from its joint whatever its own motion does (JC_setParent writes the joint over the weapon's
+            // root): the longplay's Lightning Blast swings Shion's case up beside her with her hand (945.6 s).
+            var place = holder * rig.JointPose(joint);
             var b = place.Basis;
             _portableField.SetActorBasisTransform(actor, place.Origin,
                 new System.Numerics.Matrix4x4(b.X.X, b.X.Y, b.X.Z, 0f, b.Y.X, b.Y.Y, b.Y.Z, 0f, b.Z.X, b.Z.Y, b.Z.Z, 0f, 0f, 0f, 0f, 1f));
