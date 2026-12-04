@@ -32,7 +32,10 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
         ControlLabels: SagaAppDefaults.ControlLabels,
         RequiredNativeClass: "NativePs2IopAudioSandbox",
         VirtualWidth: SagaAppDefaults.VirtualWidth,
-        VirtualHeight: SagaAppDefaults.VirtualHeight);
+        VirtualHeight: SagaAppDefaults.VirtualHeight,
+        // Scenes are drawn in the 4:3 screen's shape: the retail's camera projects for the 512-by-448 frame shown at 4:3
+        // (SCE01002's Allen stood 7/6 too wide in a picture of the frame's own shape).
+        StageSquarePixels: true);
 
     private readonly RetailCatalog _catalog = new();
     private readonly Dictionary<string, RasterImage> _rasterCache = new(StringComparer.Ordinal);
