@@ -76,6 +76,23 @@ public sealed class FieldMapState
     /// <summary>Actors whose touchto handler is currently triggered while the player stands inside their touch radius.</summary>
     private readonly HashSet<object> _touching = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<int, LightSet> _lights = new();
+
+    /// <summary>The light set the stage's light object writes (xglStudioGetLight2): the stage's own light.</summary>
+    private const int StudioLight = 0;
+
+    /// <summary>The map's light zones (UnduDataGetHeader(0x306)): the light each triangle names, zero for the studio's.</summary>
+    private Vector3[] _lightVertices = Array.Empty<Vector3>();
+    private (int A, int B, int C)[] _lightTriangles = Array.Empty<(int, int, int)>();
+    private int[] _lightIds = Array.Empty<int>();
+
+    /// <summary>
+    /// The light each character is lit by: the light its floor names, and the light it shows while it blends into it
+    /// over <see cref="LightBlendFrames"/> frames; none once it shows the studio's own.
+    /// </summary>
+    private readonly Dictionary<string, (int Light, int Left, PortableVertexLight? Shown)> _actorLights = new();
+
+    /// <summary>The frames a character takes to change from one light to another (the draw's counter of four).</summary>
+    private const int LightBlendFrames = 4;
     private readonly Dictionary<int, PointLight> _pointLights = new();
     private readonly Dictionary<int, CameraPreset> _cameras = new();
     private readonly Dictionary<int, (float Move, float Angle)> _cameraHokan = new();
@@ -445,6 +462,7 @@ public sealed class FieldMapState
             var map = catalog.Map(found.Map);
             LoadCameras(catalog, found.Map);
             LoadGroups(catalog, found.Map);
+            LoadLights(catalog, found.Map);
 
             // The map the place shows is the first model of the scene.
             string mapPrefix = "map/";
@@ -1561,6 +1579,31 @@ public sealed class FieldMapState
     /// </summary>
     /// <param name="catalog">The installed catalog the map comes from.</param>
     /// <param name="map">The map's name, as the retail names it ("MC_VOK21").</param>
+    /// <summary>Reads the map's light zones: the light each part of the map lights the characters on it with.</summary>
+    private void LoadLights(RetailCatalog catalog, string map)
+    {
+        _lightVertices = Array.Empty<Vector3>();
+        _lightTriangles = Array.Empty<(int, int, int)>();
+        _lightIds = Array.Empty<int>();
+        _actorLights.Clear();
+        if (!catalog.HasAsset($"map/{map}.lights")) return;
+        using var document = JsonDocument.Parse(catalog.Lights(map));
+        var vertices = document.RootElement.GetProperty("vertices");
+        _lightVertices = new Vector3[vertices.GetArrayLength()];
+        int index = 0;
+        foreach (var vertex in vertices.EnumerateArray()) _lightVertices[index++] = new(vertex[0].GetSingle(), vertex[1].GetSingle(), vertex[2].GetSingle());
+        var triangles = document.RootElement.GetProperty("triangles");
+        _lightTriangles = new (int, int, int)[triangles.GetArrayLength()];
+        _lightIds = new int[_lightTriangles.Length];
+        index = 0;
+        foreach (var triangle in triangles.EnumerateArray())
+        {
+            var corners = triangle.GetProperty("vertices");
+            _lightTriangles[index] = (corners[0].GetInt32(), corners[1].GetInt32(), corners[2].GetInt32());
+            _lightIds[index++] = triangle.GetProperty("light").GetInt32();
+        }
+    }
+
     private void LoadGroups(RetailCatalog catalog, string map)
     {
         _groups = Array.Empty<int>();
@@ -1639,6 +1682,7 @@ public sealed class FieldMapState
         StepEffects();
         SpinSymbols(delta);
         ApplyActors();
+        LightActors();
         AdvanceFade();
         // The screen's effects are carried on with the script that asks for them.
         if (_overlay != null) Defocus.Present(_overlay);
@@ -2924,15 +2968,17 @@ public sealed class FieldMapState
             // A model the script loads is an actor of the field, standing where the script put it.
             ["xeno/util/Toolkit.loadResource(Ljava/lang/Object;I)V"] = (_, call) => PlaceActor(call),
             ["xeno/util/Toolkit.loadResource(Ljava/lang/Object;II)V"] = (_, call) => PlaceActor(call),
-            // The lights of the map: a light set holds the ambient light and the three lights that shine on the map.
+            // The id lights (the table at 0x368ca0): a light set holds the ambient light and three lights, and lights the
+            // characters standing where the map's light zones name it.
             ["xeno/util/Runtime.setIdLightCol(IIFFF)V"] = (_, call) => LightColour(call.Ints[0], call.Ints[1],
                 new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], 1f)),
             ["xeno/util/Runtime.setIdLightVec(IIFFF)V"] = (_, call) => LightDirection(call.Ints[0], call.Ints[1],
                 new Vector3(call.Floats[0], call.Floats[1], call.Floats[2])),
-            // The light object of the stage holds the map's current light set.
-            ["xeno/Light.setColor(FFF)V"] = (scene, call) => LightColour(CurrentLightSet(), LightId(scene, call.This),
+            // The stage's light object writes the studio's own light, which lights the map and the characters standing
+            // where the map's light zones name no light of their own.
+            ["xeno/Light.setColor(FFF)V"] = (scene, call) => LightColour(StudioLight, LightId(scene, call.This),
                 new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], 1f)),
-            ["xeno/Light.setDirection2(FFF)V"] = (scene, call) => LightDirection(CurrentLightSet(), LightId(scene, call.This),
+            ["xeno/Light.setDirection2(FFF)V"] = (scene, call) => LightDirection(StudioLight, LightId(scene, call.This),
                 new Vector3(call.Floats[0], call.Floats[1], call.Floats[2])),
             // The stage's colour tints the light the map is lit by.
             ["xeno/Stage.setColor(FFF)V"] = (_, call) => _stageColour = new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], 1f),
@@ -3315,14 +3361,6 @@ public sealed class FieldMapState
         return script;
     }
 
-    /// <summary>The light set the stage's light object addresses: the map's current one.</summary>
-    private int CurrentLightSet()
-    {
-        int lowest = 0;
-        foreach (int id in _lights.Keys) if (lowest == 0 || id < lowest) lowest = id;
-        return lowest == 0 ? 1 : lowest;
-    }
-
     /// <summary>The light a light object holds: the ambient light, or one of the three that shine on the map.</summary>
     private static int LightId(SceneScript scene, object? light) => SceneScript.Field(light, "id") switch
     {
@@ -3360,35 +3398,113 @@ public sealed class FieldMapState
     private void ApplyLighting()
     {
         if (_portableField == null) return;
-        var directions = new List<Vector3>();
-        var colours = new List<Vector3>();
-        var ambient = new Vector3(0.65f, 0.65f, 0.7f);
-        if (!_lights.TryGetValue(CurrentLightSet(), out var lights))
+        if (!_lights.TryGetValue(StudioLight, out var lights))
         {
             _portableField.SetAmbientLight(ToRgba32(new Vector4(0.65f, 0.65f, 0.7f, 1f)));
             _portableField.PrepareDirectionalLight("light1");
             _portableField.SetDirectionalLight("light1", ToRgba32(new Vector4(0.85f, 0.85f, 0.9f, 1f)), new Vector3(0.4f, -0.8f, 0.4f));
-            directions.Add(new Vector3(0.4f, -0.8f, 0.4f));
-            colours.Add(new Vector3(0.85f, 0.85f, 0.9f));
         }
         else
         {
             if (lights.Lit[0]) _portableField.SetAmbientLight(ToRgba32(Tint(lights.Colours[0])));
-            ambient = lights.Lit[0] ? Shade(Tint(lights.Colours[0])) : Vector3.Zero;
             for (int light = 1; light < 4; light++)
             {
                 if (!lights.Lit[light]) continue;
                 string id = $"light{light}";
                 _portableField.PrepareDirectionalLight(id);
                 _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
-                directions.Add(lights.Directions[light]);
-                colours.Add(Shade(Tint(lights.Colours[light])));
             }
         }
         // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them; the
         // engine's lights above still light the map's lit blocks.
-        _portableField.SetVertexLight(new PortableVertexLight(ambient, directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
+        _portableField.SetVertexLight(VertexLight(StudioLight));
         ApplyPointLights();
+    }
+
+    /// <summary>
+    /// A light set as the actors' vertex light: its ambient light and its three lights, as the stage's colour tints them;
+    /// the studio's own, when the stage script set none, is a grey ambient light and one light from above.
+    /// </summary>
+    private PortableVertexLight VertexLight(int set)
+    {
+        if (!_lights.TryGetValue(set, out var lights))
+            return new PortableVertexLight(new Vector3(0.65f, 0.65f, 0.7f), new[] { new Vector3(0.4f, -0.8f, 0.4f), Vector3.Zero, Vector3.Zero },
+                new[] { new Vector3(0.85f, 0.85f, 0.9f), Vector3.Zero, Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+        var directions = new Vector3[3];
+        var colours = new Vector3[3];
+        for (int light = 1; light < 4; light++)
+        {
+            if (!lights.Lit[light]) continue;
+            directions[light - 1] = lights.Directions[light];
+            colours[light - 1] = Shade(Tint(lights.Colours[light]));
+        }
+        var ambient = lights.Lit[0] ? Shade(Tint(lights.Colours[0])) : Vector3.Zero;
+        return new PortableVertexLight(ambient, directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+    }
+
+    /// <summary>The light the map's light zones name at a point: zero, the studio's own, where they name none.</summary>
+    private int LightAt(Vector3 position)
+    {
+        int best = -1;
+        float bestDist = float.PositiveInfinity;
+        for (int i = 0; i < _lightTriangles.Length; i++)
+        {
+            var (ia, ib, ic) = _lightTriangles[i];
+            var a = _lightVertices[ia];
+            var b = _lightVertices[ib];
+            var c = _lightVertices[ic];
+            if (!PointInTriangleXZ(position.X, position.Z, a, b, c, out float u, out float v, out float w)) continue;
+            float dy = MathF.Abs(position.Y - (u * a.Y + v * b.Y + w * c.Y));
+            if (dy < bestDist) { bestDist = dy; best = i; }
+        }
+        return best >= 0 ? _lightIds[best] : 0;
+    }
+
+    /// <summary>
+    /// Lights each character by the light the floor under it names (the field's draw of a Chr, the player and the
+    /// enemies): an id light set by <c>Runtime.setIdLightCol</c>, or the studio's own. A character that comes onto a
+    /// floor of another light blends into it in four steps, a quarter, a third, a half and the whole of the way.
+    /// </summary>
+    private void LightActors()
+    {
+        if (_portableField == null) return;
+        foreach (var (actor, nodeId) in _actorNodes)
+            if (_rigs.ContainsKey(nodeId)) LightActor(nodeId);
+        if (_playerId >= 0) LightActor(_playerId.ToString());
+    }
+
+    /// <summary>Lights one character by its floor's light (<see cref="LightActors"/>), and its face with it.</summary>
+    private void LightActor(string nodeId)
+    {
+        if (_portableField == null || !_portableField.HasActor(nodeId)) return;
+        int light = LightAt(_portableField.ActorPosition(nodeId));
+        if (light != StudioLight && !_lights.ContainsKey(light)) light = StudioLight;
+        bool known = _actorLights.TryGetValue(nodeId, out var held);
+        if (known && held.Light == light && held.Left == 0) return;
+        PortableVertexLight? shown;
+        int left;
+        if (!known) { shown = light == StudioLight ? null : VertexLight(light); left = 0; }
+        else
+        {
+            left = held.Light == light ? held.Left : LightBlendFrames;
+            left--;
+            var from = held.Shown ?? VertexLight(StudioLight);
+            var to = VertexLight(light);
+            float t = 1f / (left + 1);
+            var directions = new Vector3[3];
+            var colours = new Vector3[3];
+            for (int index = 0; index < 3; index++)
+            {
+                directions[index] = Vector3.Lerp(from.Directions[index], to.Directions[index], t);
+                colours[index] = Vector3.Lerp(from.Colours[index], to.Colours[index], t);
+            }
+            shown = left == 0 && light == StudioLight ? null
+                : new PortableVertexLight(Vector3.Lerp(from.Ambient, to.Ambient, t), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+        }
+        _actorLights[nodeId] = (light, left, shown);
+        _portableField.SetActorVertexLight(nodeId, shown);
+        foreach (var (body, face) in _faceLinks)
+            if (body == nodeId) _portableField.SetActorVertexLight(face, shown);
     }
 
     private void SetGlobalPointLightColour(int index, Vector4 colour)

@@ -10,18 +10,20 @@ namespace Wol.Games.Saga.Tests;
 /// <summary>
 /// Draws a place of the field the way the game draws it, from the installed content, and writes the picture out: the
 /// map the place shows and the actors it holds, drawn with the engine's field scene. Arguments: <c>--install-root=</c>
-/// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw.
+/// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw, <c>--entrance=N</c> for the entrance it is
+/// entered by (1 when not given).
 /// </summary>
 public partial class PlaceRender : Node
 {
     public override async void _Ready()
     {
-        string output = "", place = "210", camera = "check";
+        string output = "", place = "210", camera = "check", entrance = "1";
         foreach (string argument in OS.GetCmdlineUserArgs())
         {
             if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
             if (argument.StartsWith("--place=", StringComparison.Ordinal)) place = argument["--place=".Length..];
             if (argument.StartsWith("--camera=", StringComparison.Ordinal)) camera = argument["--camera=".Length..];
+            if (argument.StartsWith("--entrance=", StringComparison.Ordinal)) entrance = argument["--entrance=".Length..];
         }
         try
         {
@@ -32,7 +34,7 @@ public partial class PlaceRender : Node
 
             var field = new FieldMap { Presentations = static name => new FieldScene { Name = name }, Name = "Field" };
             AddChild(field);
-            field.Show(content, id);
+            field.Show(content, id, int.Parse(entrance, System.Globalization.CultureInfo.InvariantCulture));
             var held = field.Place ?? throw new InvalidOperationException("The place was not shown.");
 
             // The camera looks at the actors the place holds: they are a metre or two tall in a map that is a hundred

@@ -72,6 +72,30 @@ public sealed class RetailUndu
     public Zone? Zones { get; }
 
     /// <summary>
+    /// The map's light zones: the mesh whose triangles say which light lights the characters that stand on them. Each
+    /// triangle names one of the lights a script sets with <c>Runtime.setIdLightCol</c>, or none (zero), and the
+    /// characters on a triangle that names none are lit by the stage's own light.
+    /// </summary>
+    public sealed class LightZone
+    {
+        /// <summary>The mesh's vertices, in the order its triangles name them.</summary>
+        public Vector3[] Vertices { get; }
+        /// <summary>The mesh's triangles: the corners each joins and the light it names.</summary>
+        public LightTriangle[] Triangles { get; }
+
+        public LightZone(Vector3[] vertices, LightTriangle[] triangles) => (Vertices, Triangles) = (vertices, triangles);
+    }
+
+    /// <summary>One triangle of the light zones: the corners it joins and the light it names (zero for the stage's own).</summary>
+    public readonly record struct LightTriangle(int[] Corners, int Light);
+
+    /// <summary>
+    /// The map's light zones. The retail reads them (UnduDataGetHeader(0x306, 0x8000)) from the fourth table's seventh
+    /// group, and a map whose group holds no mesh is read from its first walk floor instead.
+    /// </summary>
+    public LightZone? Lights { get; }
+
+    /// <summary>
     /// One of a map's camera floors: the ground one of the place's cameras watches. The camera is the one the stage
     /// script names that camera with.
     /// </summary>
@@ -122,6 +146,7 @@ public sealed class RetailUndu
         // The camera zones: the mesh that says which of the place's cameras watches each part of the map. The retail
         // reads it with UnduDataGetHeader(0x302, 0x8000), which walks the file's fourth table to its third group.
         Zones = ReadZones(data);
+        Lights = ReadLights(data, floors > 0 ? direct : -1);
 
         // The camera floors: each is a rectangle of ground that one of the place's cameras watches. The number the
         // table gives it is the one the stage script names that camera with.
@@ -226,6 +251,42 @@ public sealed class RetailUndu
             // watched at all, and the seven bits above them name the camera that watches it.
             int camera = (attribute & 0x38000000) == 0x20000000 ? ((attribute >> 20) & 0x7f) + 1 : 0;
             faces[index] = new(corners, neighbours, camera);
+        }
+        return new(vertices, faces);
+    }
+
+    /// <summary>
+    /// The light zones of the map: the first mesh of the fourth table's seventh group, or the first walk floor
+    /// (<paramref name="floor"/>, the place of its mesh header) when that group holds none. A triangle names a light when
+    /// its attribute's kind bits (0xe000) are 0x6000, the light then in the five bits above the wall bits.
+    /// </summary>
+    private static LightZone? ReadLights(byte[] data, int floor)
+    {
+        int at = -1;
+        int table = data.Length >= 0x14 ? BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(0x10)) : 0;
+        if (table > 0)
+        {
+            // The retail walks six groups into the table, and gives up when it ends first.
+            int node = table;
+            bool reached = true;
+            for (int group = 0; group <= 6; group++, node += 8)
+                if (node + 8 > data.Length || BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(node)) < 0) { reached = false; break; }
+            node -= 8;
+            if (reached && BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(node)) > 0) at = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(node + 4));
+        }
+        if (at <= 0 || at + 20 > data.Length) at = floor;
+        if (at <= 0 || at + 20 > data.Length) return null;
+        var mesh = ReadMesh(data, at);
+        var vertices = ReadVertices(data, mesh);
+        var faces = new LightTriangle[mesh.Triangles];
+        for (int index = 0; index < faces.Length; index++)
+        {
+            int triangle = mesh.TrianglesAt + index * 24;
+            int attribute = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(mesh.AttributesAt + 8 * BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(triangle))));
+            var corners = new int[3];
+            for (int corner = 0; corner < 3; corner++)
+                corners[corner] = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(triangle + 8 + corner * 2)) / 12;
+            faces[index] = new(corners, (attribute & 0xe000) == 0x6000 ? (attribute >> 8) & 0x1f : 0);
         }
         return new(vertices, faces);
     }

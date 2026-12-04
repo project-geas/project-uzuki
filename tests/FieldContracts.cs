@@ -43,9 +43,10 @@ public partial class FieldContracts : Node
             if (Mathf.Abs(enemy.Position.X - 0.98f) > 0.001f || Mathf.Abs(enemy.Position.Y) > 0.001f || Mathf.Abs(enemy.Position.Z + 2.4f) > 0.001f)
                 throw new InvalidOperationException($"Feso should stand at 0.98, 0, -2.4, not {enemy.Position}.");
 
-            // The place's lights: the ambient light and the light that shines on the map.
-            if (field.Lights.Count != 1) throw new InvalidOperationException($"The place 210 should hold {field.Lights.Count} light sets, not 1.");
-            var lights = field.Lights[1];
+            // The place's lights: the stage's light object writes the studio's own light (set 0), the ambient light and the
+            // lights that shine on the map.
+            if (field.Lights.Count != 1 || !field.Lights.ContainsKey(0)) throw new InvalidOperationException($"The place 210 should hold the studio's light set alone, not {string.Join(",", field.Lights.Keys)}.");
+            var lights = field.Lights[0];
             if (!lights.Lit[0] || Mathf.Abs(lights.Colours[0].X - 0.5f) > 0.001f)
                 throw new InvalidOperationException($"The place 210 should be lit by an ambient light of 0.5, not {lights.Colours[0]}.");
             if (!lights.Lit[1] || Mathf.Abs(lights.Colours[1].X - 0.6f) > 0.001f)

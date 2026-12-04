@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 62;
+    public const int Schema = 63;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -902,6 +902,22 @@ public sealed class RetailInstallation
                 string cameraFile = $"map/{map}.cameras";
                 File.WriteAllText(Path.Combine(stage, cameraFile), cameras.ToJsonString());
                 files[$"map/{map}.cameras"] = cameraFile;
+                // The light zones: the light each part of the map lights the characters standing on it with.
+                if (undu.Lights is { } lights)
+                {
+                    var lightVertices = new JsonArray();
+                    foreach (var vertex in lights.Vertices) lightVertices.Add(new JsonArray { vertex.X, vertex.Y, vertex.Z });
+                    var lightTriangles = new JsonArray();
+                    foreach (var triangle in lights.Triangles)
+                        lightTriangles.Add(new JsonObject
+                        {
+                            ["vertices"] = new JsonArray { triangle.Corners[0], triangle.Corners[1], triangle.Corners[2] },
+                            ["light"] = triangle.Light,
+                        });
+                    string lightFile = $"map/{map}.lights";
+                    File.WriteAllText(Path.Combine(stage, lightFile), new JsonObject { ["vertices"] = lightVertices, ["triangles"] = lightTriangles }.ToJsonString());
+                    files[$"map/{map}.lights"] = lightFile;
+                }
             }
         }
     }

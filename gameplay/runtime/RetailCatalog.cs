@@ -483,6 +483,7 @@ public sealed class RetailCatalog : IDisposable
     public string Locators(string name) => File.ReadAllText(Asset($"map/{name}.locators"));
     public string Cameras(string name) => File.ReadAllText(Asset($"map/{name}.cameras"));
     public string Groups(string name) => File.ReadAllText(Asset($"map/{name}.groups"));
+    public string Lights(string name) => File.ReadAllText(Asset($"map/{name}.lights"));
 
     public void Dispose()
     {
