@@ -576,7 +576,11 @@ public sealed class FieldMapState
                 }
             }
             _actorGroups[bodyId] = actorGroups.ToDictionary(entry => entry.Key, entry => entry.Value.ToArray());
-            models.Add(RetailModel.ToPortableModel(held.Surfaces, prefix));
+            // A character sets its own fog (ACT_setDrawEnv); an object of the retail's own kinds is a map unit
+            // (MAP_drawUnitAt), drawn in the field's fog: place 250's far save point (longplay 2029 s) is lifted toward
+            // the fog's white as the map is.
+            bool mapUnit = UwamonoModel(fieldActor) is { Length: > 0 } unitModel && unitModel == fieldActor.Model;
+            models.Add(RetailModel.ToPortableModel(held.Surfaces, prefix, fogged: mapUnit));
             objects.Add(new PortableSceneObject(bodyId, number,
                 fieldActor.Position,
                 new Vector3(0f, DegToRad(fieldActor.Turn.Y), 0f),
