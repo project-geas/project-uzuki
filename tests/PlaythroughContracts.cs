@@ -394,7 +394,7 @@ public partial class PlaythroughContracts : Node
             if (field.PendingBattle is not { } battle2)
                 throw new InvalidOperationException("Expected a second battle encounter to trigger.");
             field.ClearPendingBattle();
-            var combat2 = new BattleSession();
+            var combat2 = new BattleSession(catalog: content.Catalog);
             BattleOutcome? outcome2 = null;
             combat2.Finished += (res, _, _) => outcome2 = res;
             combat2.Start(battle2, field.State, field.Place?.Id ?? 9002);
