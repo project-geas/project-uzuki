@@ -4076,7 +4076,9 @@ public sealed class FieldMapState
             // are the ones the scene plays.
             ["xeno/Sound.effectPlay(III)V"] = (_, call) => PlaySoundEffect(call.Ints[0], call.Ints[1]),
             ["xeno/Sound.effectStop(I)V"] = (_, call) => StopSoundEffect(call.Ints[0]),
-            ["xeno/Sound.streamPlay(IIII)V"] = (_, call) => PlayVoiceStream(call.Ints[0]),
+            ["xeno/Sound.streamPlay(IIII)V"] = (_, call) => PlayVoiceStream(call.Ints[0], call.Ints[1]),
+            // The short form gives the stream and its rate, at full volume and centred: SCE01002 voices its scene so.
+            ["xeno/Sound.streamPlay(II)V"] = (_, call) => PlayVoiceStream(call.Ints[0], call.Ints[1]),
             ["xeno/Movie.init(I)V"] = (_, call) => { FieldMovieId = call.Ints[0]; FieldMovieFrames = 0; },
             ["xeno/Movie.update()V"] = (_, _) => { if (FieldMovieId >= 0) FieldMovieFrames++; },
             ["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/PlayControl")),
@@ -4547,12 +4549,12 @@ public sealed class FieldMapState
         else _cameraPedestalHokan[camera] = on;
     }
 
-    private void PlayVoiceStream(int id)
+    private void PlayVoiceStream(int id, int rate)
     {
         if (_catalog == null) return;
         _audio ??= _audioProvider?.Invoke();
         if (_audio == null) return;
-        _catalog.PlayVoice(_audio, "voice", id);
+        _catalog.PlayVoice(_audio, "voice", id, rate > 0 ? rate : 48000);
     }
 
     public void StopAudio()

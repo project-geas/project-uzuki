@@ -505,6 +505,14 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
             scene.StreamStarts++;
             scene._host?.OnVoiceRequested(stream);
         },
+        // The short form gives the stream and its rate, at full volume (127) and centred (64).
+        "xeno/Sound.streamPlay(II)V" => static (scene, call) =>
+        {
+            var stream = new SceneStream(call.Ints[0], call.Ints[1], 127, 64);
+            scene.Stream = stream;
+            scene.StreamStarts++;
+            scene._host?.OnVoiceRequested(stream);
+        },
         "xeno/util/Input.create(I)Lxeno/util/Input;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/util/Input")),
         "xeno/Camera.create(I)Lxeno/Camera;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/Camera")),
         "xeno/util/Spline.create()Lxeno/util/Spline;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/util/Spline")),
