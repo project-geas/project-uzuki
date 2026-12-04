@@ -248,7 +248,8 @@ public sealed class RetailMenuScreen
                     var (sx, sy, sw, sh) = _font.GlyphRect(placed.Glyph);
                     var uv = new Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
                     float gx = x + placed.X, gy = y + row * step;
-                    if (face) Quad(FontPicture, gx, gy, sw, sh, tint ?? White, uv);
+                    // A letter the message colours (its colour code) takes its colour under the tint.
+                    if (face) Quad(FontPicture, gx, gy, sw, sh, (tint ?? White) * new Vector4(placed.Colour.Red / 255f, placed.Colour.Green / 255f, placed.Colour.Blue / 255f, 1f), uv);
                     else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, gx + dx, gy + dy, sw, sh, TextEdge, uv);
                 }
         return lines.Count == 0 ? new Vector2(x, y) : new Vector2(x + lines[^1].Width, y + (lines.Count - 1) * step);

@@ -309,6 +309,16 @@ public partial class FieldContracts : Node
             if (testWindow.TakeSignal() != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException("FieldWindow did not signal confirm key after Press.");
             GD.Print("FIELD_CONTRACTS_OK: FieldWindow preserves speaker labels and waitkey signals");
+            // The retail's colour codes (MIF2_color) stay with the letters they colour, at the start of a line too, and
+            // the layout gives those letters the colour in the GS's scale (0x80 the letters' own).
+            var colourWindow = new FieldWindow();
+            colourWindow.Print(new[] { "/[color(0x329bbe)]", "Inserted the /[color(0x329bbe)]Mission Key/[color(0x808080)]!/[waitkey(64)]" });
+            if (colourWindow.Text != "Inserted the Mission Key!" || !colourWindow.Lettering.Contains("/[color(0x329bbe)]Mission Key/[color(0x808080)]", StringComparison.Ordinal))
+                throw new InvalidOperationException($"FieldWindow should keep its colour codes apart from its text: '{colourWindow.Text}' / '{colourWindow.Lettering}'.");
+            var colourLine = MessageLayout.Layout(colourWindow.Lettering, content.Catalog.SystemFont)[0];
+            if (colourLine.Glyphs[^2].Colour != new Wol.Engine.Imaging.Rgba32(99, 255, 255) || colourLine.Glyphs[^1].Colour != new Wol.Engine.Imaging.Rgba32(255, 255, 255))
+                throw new InvalidOperationException($"The layout should colour the Mission Key light blue and the rest white, not {colourLine.Glyphs[^2].Colour} and {colourLine.Glyphs[^1].Colour}.");
+            GD.Print("FIELD_CONTRACTS_OK: the window keeps the retail's colour codes and colours the letters they name");
 
             // Place 210 (ST0210) registers Chr.talkto("Talk_npc1") on its NPC; talking to it runs the translated
             // ST0210.Talk_npc1 flow and opens the field window. Show(210) also attaches RetailRig skeletons to characters.

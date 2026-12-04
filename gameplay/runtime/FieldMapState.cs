@@ -2256,7 +2256,10 @@ public sealed class FieldMapState
         }
         int count = Math.Min(contents.Count, 99);
         for (int added = 0; added < Math.Max(count, 1); added++) State.AddItem(contents.Item, 1, contents.Kind);
-        string name = _catalog.ItemName(contents.Kind, contents.Item);
+        // An event item's name stands in the names' light blue (taskItemGet's \x0c 32 9b be … \x0c 80 80 80).
+        string name = contents.Kind == 10
+            ? $"/[color(0x329bbe)]{_catalog.ItemName(contents.Kind, contents.Item)}/[color(0x808080)]"
+            : _catalog.ItemName(contents.Kind, contents.Item);
         SayObtained(count switch
         {
             1 => $"Obtained {name}.",
@@ -2515,7 +2518,8 @@ public sealed class FieldMapState
             _portableField.SetDialogueBox(WindowChannel, new PortableDialogueBox(lettered ? "" : body, pos, size, ShowPortrait: false, Marker: marker, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines,
                 TextPadding: fieldWindow ? WindowTextPadding : null, FontSize: fieldWindow ? WindowFontSize : 0, LineHeight: fieldWindow ? WindowLineHeight : 0f,
                 MarkerAfterText: fieldWindow, MarkerTint: fieldWindow ? WindowMarkerTint : null, MarkerSize: fieldWindow ? WindowMarkerSize : null));
-            if (lettered) WindowLetters(window, window.Speaker.Length > 0 ? $"{window.Speaker}\n{text}" : text, pos.Value, size.Value);
+            string lettering = window.Lettering.TrimEnd('\r', '\n');
+            if (lettered) WindowLetters(window, window.Speaker.Length > 0 ? $"{window.Speaker}\n{lettering}" : lettering, pos.Value, size.Value);
             else _portableField.HideScreenQuads(WindowLettersKey);
             _windowOpen = true;
         }

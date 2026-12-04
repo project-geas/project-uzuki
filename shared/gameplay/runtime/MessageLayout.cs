@@ -244,6 +244,14 @@ public static class MessageLayout
         string trimmed = argument.Trim().Trim('(', ')');
         if (trimmed.Length == 0) return White;
         string[] parts = trimmed.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        // The retail's own code is one word, 0xrrggbb (MIF2_color), in the GS's scale where 0x80 is the letters' own
+        // colour and above it brighter, as far as they go: 0x808080 white, the names' 0x329bbe a light blue.
+        if (parts.Length == 1 && parts[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(parts[0][2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int packed))
+        {
+            static byte Lit(int channel) => (byte)Math.Min(255, channel * 255 / 0x80);
+            return new Rgba32(Lit(packed >> 16 & 0xff), Lit(packed >> 8 & 0xff), Lit(packed & 0xff), 255);
+        }
         if (parts.Length < 3) return fallback;
         if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int r)
             || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int g)

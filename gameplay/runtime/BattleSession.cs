@@ -2131,7 +2131,7 @@ public sealed class BattleSession
         for (float line = MathF.Ceiling(window.Y / 2f) * 2f + 2f; line + 2 <= window.Y + window.Height; line += 4)
             Quad("", window.X, line, window.Width, 2, new System.Numerics.Vector4(54 / 255f, 75 / 255f, 108 / 255f, WindowShare), blend: "display");
         var font = _catalog.SystemFont;
-        var lines = MessageLayout.Layout(window.Text.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
+        var lines = MessageLayout.Layout(window.Lettering.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
         var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);
         // The text is laid out whole, so its lines break where the retail's do, and typed out from the start.
         int typed = _messageTyped / 2;
@@ -2150,7 +2150,7 @@ public sealed class BattleSession
                     var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
                     var uv = new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
                     float x = window.X + 8 + placed.X, y = window.Y + 1 + row * font.CellHeight;
-                    if (face) Quad(FontPicture, x, y, sw, sh, System.Numerics.Vector4.One, uv);
+                    if (face) Quad(FontPicture, x, y, sw, sh, new System.Numerics.Vector4(placed.Colour.Red / 255f, placed.Colour.Green / 255f, placed.Colour.Blue / 255f, 1f), uv);
                     else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, x + dx, y + dy, sw, sh, edge, uv);
                 }
             }

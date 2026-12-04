@@ -13,7 +13,8 @@ namespace Wol.Games.Saga.Runtime;
 /// The retail shows a message a page at a time. A message is a list of lines and the lines carry the retail's own
 /// codes: <c>/[label(name)]</c> names the speaker, <c>/[waitkey(n)]</c> ends the page and makes the window wait for
 /// the key <c>n</c> — sixty-four for the button the player presses, one for any key at all — <c>/[clear()]</c>
-/// empties the window and <c>/[close()]</c> ends the message. The window keeps the text it has been given until it
+/// empties the window, <c>/[close()]</c> ends the message and <c>/[color(0xrrggbb)]</c> colours the letters after it
+/// (MIF2_color). The window keeps the text it has been given until it
 /// is cleared, so a message of several pages shows them one after the other.
 /// </para>
 /// <para>
@@ -56,6 +57,9 @@ public sealed class FieldWindow
     /// <summary>Whether the current input line has already appended text to the last entry of <see cref="_buffer"/>.</summary>
     private bool _lineOpen;
 
+    /// <summary>The colour codes given before the line they colour has any text, which go in front of its text.</summary>
+    private string _colours = "";
+
     /// <summary>The pages the window has shown, for the checks.</summary>
     private readonly List<Page> _pages = new();
 
@@ -74,8 +78,11 @@ public sealed class FieldWindow
     /// <summary>The speaker of the message the window shows, as the retail's label code names it.</summary>
     public string Speaker => _speaker;
 
-    /// <summary>The text the window shows now.</summary>
-    public string Text => string.Join("\n", _buffer);
+    /// <summary>The text the window shows now, without its colours.</summary>
+    public string Text => string.Join("\n", _buffer.ConvertAll(Plain));
+
+    /// <summary>The text the window shows now with the colour codes that colour its letters, as the window draws it.</summary>
+    public string Lettering => string.Join("\n", _buffer);
 
     /// <summary>Whether the window waits for the player, as the retail's wait code asks it to.</summary>
     public bool Waiting => _wait != 0;
@@ -171,10 +178,14 @@ public sealed class FieldWindow
                 case "waitkey":
                     _lineOpen = false;
                     _wait = part.Number;
-                    _pages.Add(new Page(_speaker, _buffer.ToArray(), part.Number));
+                    _pages.Add(new Page(_speaker, _buffer.ConvertAll(Plain), part.Number));
                     return;
-                case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; break;
-                case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _queue.Clear(); return;
+                case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; break;
+                case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; _queue.Clear(); return;
+                case "color":
+                    if (_lineOpen && _buffer.Count > 0) _buffer[^1] += $"/[color({part.Text})]";
+                    else _colours += $"/[color({part.Text})]";
+                    break;
                 case "eol": _lineOpen = false; break;
                 case "newline":
                     if (!_lineOpen) _buffer.Add("");
@@ -183,11 +194,21 @@ public sealed class FieldWindow
                 case "":
                     if (part.Text.Length == 0) break;
                     if (_lineOpen && _buffer.Count > 0) _buffer[^1] += part.Text;
-                    else { _buffer.Add(part.Text); _lineOpen = true; }
+                    else { _buffer.Add(_colours + part.Text); _lineOpen = true; }
+                    _colours = "";
                     break;
                 default: break;
             }
         }
+    }
+
+    /// <summary>A line of the window without its colour codes.</summary>
+    private static string Plain(string line)
+    {
+        int at;
+        while ((at = line.IndexOf("/[color(", StringComparison.Ordinal)) >= 0 && line.IndexOf(']', at) is var end and > 0)
+            line = line.Remove(at, end - at + 1);
+        return line;
     }
 
     /// <summary>
