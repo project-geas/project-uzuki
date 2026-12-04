@@ -68,6 +68,12 @@ public sealed class EffectSimulation
     /// </summary>
     public float AnchorUnit { get; set; } = EffectDefinition.Hundredth;
 
+    /// <summary>
+    /// The effect's own turn (the matrix sefGetSpeed applies to a direction of mode 1): the battle's axes for a battle
+    /// effect; none for an effect drawn in its own frame.
+    /// </summary>
+    public Matrix4x4 Turn { get; set; } = Matrix4x4.Identity;
+
     public bool Shown { get; set; }
     public int Flags { get; set; }
     public int Particles => _lines.Sum(running => running.Count);
@@ -430,8 +436,10 @@ public sealed class EffectSimulation
             // Modes 0 and 2 go along it as it is, and 3 ten times as fast (sefGetSpeed).
             if (mode == 0 || mode == 2) return along;
             if (mode == 3) return along * 10f;
-            // Modes 1 and 4 turn it by the effect's own matrix and by a unit's; until those are read, they go to the target.
-            if (mode is 1 or 4)
+            // Mode 1 turns it by the effect's own matrix.
+            if (mode == 1) return Vector3.TransformNormal(along, _running.Sim.Turn);
+            // Mode 4 turns it by a unit's frame; until that is read, it goes to the target.
+            if (mode == 4)
             {
                 Vector3 to = _target - _position;
                 return to.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(to);
