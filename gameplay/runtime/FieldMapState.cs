@@ -1391,9 +1391,15 @@ public sealed class FieldMapState
         // The effect counts its points in the world (sefGetPoint): from the user (0x100, and its points from 0x101),
         // from the unit it reaches (0x200, and its points from 0x201), or from the user's weapon (0x400). The longplay's
         // Firecracker (c_so02) bursts on the Drone it reaches from 0x200 and smokes from Shion's case at 0x104. A point
-        // a track names on neither is the place of the unit it reaches.
+        // below 4 names no unit (sefGetPoint): it stands in the effect's own space, which a battle sets at _zeroPos, unturned
+        // (scCreateTask, sefCreateScheduler2): the battle's own middle, in its axes (x toward the enemies, y up, z across).
         System.Numerics.Matrix4x4? Anchor(int mode)
         {
+            if (mode is >= 0 and < 4 && _battleFrame is var (centre, toward))
+            {
+                var across = new Vector3(toward.Z, 0f, -toward.X);
+                return new System.Numerics.Matrix4x4(toward.X, toward.Y, toward.Z, 0f, 0f, 1f, 0f, 0f, across.X, across.Y, across.Z, 0f, centre.X, centre.Y, centre.Z, 1f);
+            }
             // 0x211 is the middle of the unit reached, a higher point on a large one.
             if (mode == 0x211) mode = size < 2 ? 0x210 : 0x20f;
             // A point from 0x400 is one on the user's weapon (sefGetWeaponPosition): the weapon's own accessory.
