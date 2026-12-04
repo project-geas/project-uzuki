@@ -433,11 +433,12 @@ public sealed class EffectSimulation
                 return to.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(to);
             }
             if (mode == 0) return _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
-            // Past the modes that aim (sefGetSpeed), a particle goes along its line's direction as keyed, in the frame
-            // of the effect, without being made a unit long, bent toward that frame's z by the line's
-            // value track in 512ths (MMathSpecialVectorSub).
+            // Past the modes that aim (sefGetSpeed), a particle goes along its line's direction in the effect's own axes,
+            // bent toward z by the line's value track in 512ths (MMathSpecialVectorSub). The keys are counted at any
+            // length (0,0,64 as often as 0,1,0) at the same speeds, so the direction is taken a unit long first.
             float bend = _running.Line.Value.Keys.Count > 0 ? MathF.Truncate(_running.Line.Value.Value(_age)) / 512f : 0f;
-            Vector3 along = _direction + (Vector3.UnitZ - _direction) * bend;
+            Vector3 keyed = _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
+            Vector3 along = keyed + (Vector3.UnitZ - keyed) * bend;
             return Vector3.TransformNormal(along, _running.Sim.Turn);
         }
 
