@@ -120,6 +120,7 @@ public sealed class GameSession : IDisposable
         FieldMenu = new FieldMenuSession(fieldMenuOverlay);
         FieldMenu.Entries = _catalog.MenuEntries() ?? Array.Empty<(string, string)>();
         FieldMenu.EtherMenu = _catalog.EtherMenu();
+        FieldMenu.TechMenu = _catalog.TechMenu();
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
         FieldMenu.Closed += () => SetFieldOverlay(false);

@@ -327,6 +327,32 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>The battle's technique names, numbered from one, or null when the installation holds none.</summary>
     public string[]? TechniqueNames() => InstalledPath("battle/techniques") is { } path ? File.ReadAllLines(path) : null;
 
+    /// <summary>A technique's name and the lines of its description (its targets, then its effect).</summary>
+    public readonly record struct TechniqueText(string Name, string[] Description);
+
+    /// <summary>Each technique's name and description, by technique number less one, or null when none are installed (schema 52).</summary>
+    public TechniqueText[]? TechniqueTexts() => InstalledPath("battle/technique_texts") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(fields => new TechniqueText(fields[0], fields.Skip(1).Where(field => field.Length > 0).ToArray())).ToArray()
+        : null;
+
+    /// <summary>The Tech Attacks' tables, or null when they are not installed (schema 52).</summary>
+    public RetailTechTable? TechTable() => InstalledPath("battle/tecdata") is { } data && InstalledPath("battle/tecinit") is { } init
+        ? new RetailTechTable(File.ReadAllBytes(data), File.ReadAllBytes(init))
+        : null;
+
+    /// <summary>
+    /// The Tech Attacks screen's words: its title and its Use T.Pts step's suffix, its entries, each entry's help (its
+    /// lines), its labels (T.Pts, List, Far, Near, Wait, Speed, Tech, the empty cost and UpOK), the improvement's lines
+    /// (the level that can be raised, then what each of level, speed and wait does), the lack of T.Pts, the limit's end
+    /// and the question a choice asks.
+    /// </summary>
+    public sealed record TechMenuText(string Title, string Step, string[] Entries, string[][] Help, string[] Labels, string[] Improvements, string Short, string Limit, string Question);
+
+    public TechMenuText? TechMenu() => InstalledPath("menu_tech") is { } path && File.ReadAllLines(path) is { Length: >= 11 } lines
+        ? new TechMenuText(lines[0], lines[1], lines[2].Split('\t'), new[] { lines[3].Split('\t'), lines[4].Split('\t'), lines[5].Split('\t') },
+            lines[6].Split('\t'), lines[7].Split('\t'), lines[8], lines[9], lines[10])
+        : null;
+
     /// <summary>An ether's name and the lines of its description (its targets, then its effect).</summary>
     public readonly record struct EtherText(string Name, string[] Description);
 

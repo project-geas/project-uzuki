@@ -98,6 +98,23 @@ public sealed class GameState
     public sealed record ReturnPoint(int Place, float X, float Y, float Z, float Yaw);
     public ReturnPoint? EvsReturn { get; set; }
 
+    /// <summary>Where one of a character's Tech Attacks stands: its level, its speed (1 HI, 2 LW), its wait and its highest level.</summary>
+    public sealed class TechAttack
+    {
+        public int Level { get; set; } = 1;
+        public int Speed { get; set; } = 2;
+        public int Wait { get; set; } = 2;
+        public int Limit { get; set; } = 1;
+
+        /// <summary>The Tech Attack as tecinit starts it, or level 1, LW, wait 2 without the table.</summary>
+        public static TechAttack Starting(RetailTechTable? table, int technique)
+        {
+            if (table == null) return new TechAttack();
+            var (level, speed, wait, limit) = table.Initial(technique);
+            return new TechAttack { Level = level, Speed = speed, Wait = wait, Limit = limit };
+        }
+    }
+
     /// <summary>Live HP/EP/level/points/equipment for a playable character, persisted across battles, field recovery, and saves.</summary>
     public sealed class CharacterVitals
     {
@@ -128,6 +145,16 @@ public sealed class GameState
 
         /// <summary>The ethers the character has learnt, by the ether table's numbers, in the order learnt.</summary>
         public List<int> Ethers { get; } = new();
+
+        /// <summary>
+        /// The Tech Attacks set in the character's six slots, by technique number (zero for an empty slot), in the order
+        /// of their commands: square-circle and triangle-circle (the HI slots), then square-square, square-triangle,
+        /// triangle-triangle and triangle-square (the LW slots).
+        /// </summary>
+        public int[] Specials { get; } = new int[6];
+
+        /// <summary>The Tech Attacks the character has, by technique number, each with where it stands.</summary>
+        public SortedDictionary<int, TechAttack> TechAttacks { get; } = new();
         public string Weapon { get; set; } = "Standard";
         public int WeaponBonus { get; set; }
         public string Armor { get; set; } = "Uniform";
@@ -255,6 +282,12 @@ public sealed class GameState
     /// <summary>The ethers' names and descriptions, numbered from one, or null when the installation holds none.</summary>
     public RetailCatalog.EtherText[]? EtherTexts { get; set; }
 
+    /// <summary>The Tech Attacks' tables, once the installation is read.</summary>
+    public RetailTechTable? Techs { get; set; }
+
+    /// <summary>The techniques' names and descriptions, numbered from one, or null when the installation holds none.</summary>
+    public RetailCatalog.TechniqueText[]? TechniqueTexts { get; set; }
+
     /// <summary>
     /// The name of the character the battle numbers <paramref name="characterId"/>, as the battle overlay names its
     /// characters' files (<c>pcPack</c>): the party's members are numbered so.
@@ -292,6 +325,14 @@ public sealed class GameState
             for (int stat = 0; stat < 8; stat++) created.Growth[stat] = growth[stat];
         // dataPlUnitInit: and it has learnt the ethers the table starts it with.
         if (Units != null) created.Ethers.AddRange(Units.Ethers(characterId));
+        // dataSpecInitGet: the Tech Attacks it starts with in its slots, each at the level tecinit starts it at.
+        if (Units != null)
+        {
+            var specials = Units.Specials(characterId);
+            for (int slot = 0; slot < created.Specials.Length; slot++) created.Specials[slot] = specials[slot];
+            foreach (int technique in specials)
+                if (technique > 0 && !created.TechAttacks.ContainsKey(technique)) created.TechAttacks[technique] = TechAttack.Starting(Techs, technique);
+        }
         _vitals[characterId] = created;
         return created;
     }
@@ -454,6 +495,8 @@ public sealed class GameState
                 ["eva"] = v.Evasion,
                 ["growth"] = new JsonArray(v.Growth.Select(g => (JsonNode)g).ToArray()),
                 ["ethers"] = new JsonArray(v.Ethers.Select(e => (JsonNode)e).ToArray()),
+                ["specials"] = new JsonArray(v.Specials.Select(t => (JsonNode)t).ToArray()),
+                ["tech_attacks"] = new JsonArray(v.TechAttacks.Select(t => (JsonNode)new JsonArray(t.Key, t.Value.Level, t.Value.Speed, t.Value.Wait, t.Value.Limit)).ToArray()),
                 ["weapon"] = v.Weapon,
                 ["weapon_bonus"] = v.WeaponBonus,
                 ["armor"] = v.Armor,
@@ -549,6 +592,15 @@ public sealed class GameState
                 {
                     v.Ethers.Clear();
                     foreach (var ether in learnt) v.Ethers.Add((int)ether!);
+                }
+                if (entry["specials"] is JsonArray savedSpecials)
+                    for (int slot = 0; slot < Math.Min(v.Specials.Length, savedSpecials.Count); slot++) v.Specials[slot] = (int)savedSpecials[slot]!;
+                if (entry["tech_attacks"] is JsonArray savedTechs)
+                {
+                    v.TechAttacks.Clear();
+                    foreach (var saved in savedTechs)
+                        if (saved is JsonArray { Count: 5 } fields)
+                            v.TechAttacks[(int)fields[0]!] = new TechAttack { Level = (int)fields[1]!, Speed = (int)fields[2]!, Wait = (int)fields[3]!, Limit = (int)fields[4]! };
                 }
                 if (entry["weapon"] != null) v.Weapon = (string)entry["weapon"]!;
                 if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;

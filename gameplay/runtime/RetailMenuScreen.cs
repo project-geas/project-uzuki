@@ -29,6 +29,7 @@ public sealed class RetailMenuScreen
         yield return "menu_tab_l1";
         yield return "menu_tab_r1";
         yield return "menu_help_grid";
+        for (int button = 0; button < 4; button++) yield return $"menu_button_{button}";
         yield return "menu_formation_floor";
         yield return "menu_formation_marker";
         yield return FontPicture;
@@ -113,24 +114,35 @@ public sealed class RetailMenuScreen
         Quad("", x, y, 1, height, light); Quad("", x + width - 1, y, 1, height, light);
     }
 
-    /// <summary>A label in the menus' capitals and small capitals; returns where it ends.</summary>
-    public float Letters(string text, float x, float y)
+    /// <summary>How wide a label in the menus' capitals and small capitals is.</summary>
+    public static float LettersWidth(string text)
+    {
+        float width = 0;
+        foreach (char character in text)
+            width += character is >= 'A' and <= 'Z' ? Capitals[character - 'A'].Width : character is >= 'a' and <= 'z' ? SmallCapitals[character - 'a'].Width : character == '.' ? 4 : character == '/' ? 8 : 7;
+        return width;
+    }
+
+    /// <summary>A label in the menus' capitals and small capitals, in white or <paramref name="tint"/>; returns where it ends.</summary>
+    public float Letters(string text, float x, float y, Vector4? tint = null)
     {
         foreach (char character in text)
         {
             if (character is >= 'A' and <= 'Z')
             {
                 var (gx, gw) = Capitals[character - 'A'];
-                Quad("result_letters", x, y, gw, 16, White, new Vector4(gx / 259f, 0f, gw / 259f, 16 / 27f));
+                Quad("result_letters", x, y, gw, 16, tint ?? White, new Vector4(gx / 259f, 0f, gw / 259f, 16 / 27f));
                 x += gw;
             }
             else if (character is >= 'a' and <= 'z')
             {
                 var (gx, gw) = SmallCapitals[character - 'a'];
-                Quad("result_letters", x, y + 5, gw, 11, White, new Vector4(gx / 259f, 16 / 27f, gw / 259f, 11 / 27f));
+                Quad("result_letters", x, y + 5, gw, 11, tint ?? White, new Vector4(gx / 259f, 16 / 27f, gw / 259f, 11 / 27f));
                 x += gw;
             }
             else if (character == '.') { Quad("", x + 1, y + 13, 2, 2, new Vector4(0.85f, 0.85f, 0.85f, 1f)); x += 4; }
+            // The letters hold no slash; the font's own stands in, as tall as a capital.
+            else if (character == '/') { Text("/", x - 1, y - 3, tint); x += 8; }
             else x += 7;
         }
         return x;

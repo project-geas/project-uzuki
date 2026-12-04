@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 51;
+    public const int Schema = 52;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -164,6 +164,26 @@ public sealed class RetailInstallation
                     Pointed(0x4c7dd8),
                 });
                 files["menu_ether"] = "menu_ether.txt";
+                // The Tech Attacks screen's words: its title and the step's suffix, its entries, their help (pointers from
+                // 0x4c8a70, a help's lines split at its line breaks), its labels (from 0x4db440, after their control
+                // bytes), the improvements' lines (pointers from 0x4c8b98) and the question a choice asks.
+                string Lines(string text) => text.TrimStart('\n').Replace('\n', '\t');
+                File.WriteAllLines(Path.Combine(stage, "menu_tech.txt"), new[]
+                {
+                    executable.String(0x4c88b0),
+                    executable.String(0x4c88a0),
+                    Lines(executable.String(0x4c8ec0)),
+                    Lines(Pointed(0x4c8a70)),
+                    Lines(Pointed(0x4c8a74)),
+                    Lines(Pointed(0x4c8a78)),
+                    string.Join('\t', new uint[] { 0x4db440, 0x4db458, 0x4db460, 0x4db468, 0x4db470, 0x4db478, 0x4db480, 0x4db488, 0x4db490 }
+                        .Select(at => executable.String(at).TrimStart('\x01'))),
+                    string.Join('\t', Pointed(0x4c8b98), Lines(Pointed(0x4c8b9c)), Lines(Pointed(0x4c8ba0)), Lines(Pointed(0x4c8ba4))),
+                    Pointed(0x4c8ba8),
+                    Pointed(0x4c8bac),
+                    executable.String(0x4c8ed8),
+                });
+                files["menu_tech"] = "menu_tech.txt";
                 // The battle's status panels, as the battle overlay draws them from its sheet.
                 byte[] battleOverlay = disc.ReadFile(BattleOverlay);
                 foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))
@@ -179,6 +199,15 @@ public sealed class RetailInstallation
                 Directory.CreateDirectory(Path.Combine(stage, "battle"));
                 File.WriteAllLines(Path.Combine(stage, "battle", "techniques.txt"), TechniqueNames(battleOverlay));
                 files["battle/techniques"] = "battle/techniques.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "technique_texts.txt"), TechniqueTexts(battleOverlay));
+                files["battle/technique_texts"] = "battle/technique_texts.txt";
+                // The Tech Attacks' tables, kept as the disc holds them: each character's costs (tecdata) and the levels
+                // it starts with (tecinit).
+                foreach (string table in new[] { "tecdata", "tecinit" })
+                {
+                    File.WriteAllBytes(Path.Combine(stage, "battle", table + ".bin"), data.Read($"endou/tec/{table}.bin"));
+                    files[$"battle/{table}"] = $"battle/{table}.bin";
+                }
                 File.WriteAllLines(Path.Combine(stage, "battle", "ethers.txt"), EtherNames(battleOverlay));
                 files["battle/ethers"] = "battle/ethers.txt";
                 File.WriteAllLines(Path.Combine(stage, "battle", "enemies.txt"), EnemyNames(battleOverlay));
@@ -1053,6 +1082,8 @@ public sealed class RetailInstallation
         // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 28 by 20.
         yield return ("menu_tab_l1", Cut(light, 161, 60, 28, 20));
         yield return ("menu_tab_r1", Cut(light, 160, 20, 28, 20));
+        // The controller's buttons, 22 by 24 from 0, 208: circle, square, triangle and cross.
+        for (int button = 0; button < 4; button++) yield return ($"menu_button_{button}", Cut(light, 22 * button, 208, 22, 24));
         // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.
         for (int frame = 0; frame < 4; frame++) yield return ($"menu_marker_{frame}", Cut(light, 16 * frame, 176, 16, 16));
     }
@@ -1296,6 +1327,28 @@ public sealed class RetailInstallation
             int entry = OverlayOffset(overlay, 0xa3f7e8 + 12 * ether);
             yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
         }
+    }
+
+    /// <summary>
+    /// Each technique's name and the two lines that describe it (the Tech Attacks' own, from 45), a line a technique:
+    /// the name and the lines tab-separated, from the same table as <see cref="TechniqueNames"/>, whose second word
+    /// points at the description.
+    /// </summary>
+    public static IEnumerable<string> TechniqueTexts(byte[] overlay)
+    {
+        string Text(int pointer)
+        {
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
+        }
+        foreach (var (table, first, last) in new[] { (0xa41848, 1, 44), (0xa41a58, 45, 98) })
+            for (int technique = first; technique <= last; technique++)
+            {
+                int entry = OverlayOffset(overlay, table + 12 * (technique - first));
+                yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+            }
     }
 
     public static IEnumerable<string> TechniqueNames(byte[] overlay)

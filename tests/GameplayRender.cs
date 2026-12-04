@@ -83,6 +83,13 @@ public partial class GameplayRender : Node
             Press("ps_circle"); await Frames(3);
             await Capture(Path.Combine(outDir, "saga-live-2d-ether-use.png"), "EtherUse");
             for (int back = 0; back < 3; back++) { Press("ps_cross"); await Frames(3); }
+            // The Tech Attacks screen (longplay 1574 s) and its Use T.Pts step (1563 s).
+            Press("ps_down"); await Frames(3);
+            Press("ps_circle"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2e-tech.png"), "Tech");
+            Press("ps_circle"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2f-tech-use.png"), "TechUse");
+            for (int back = 0; back < 2; back++) { Press("ps_cross"); await Frames(3); }
             Press("ps_cross");
             await Frames(3);
             if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close Field Menu.");

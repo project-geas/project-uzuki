@@ -589,7 +589,8 @@ public sealed class BattleSession
         if (!circle)
             return units.Techniques(member.CharacterId)[keys.Count == 1 ? first : first == 0 ? (keys[1] == 1 ? 2 : 3) : (keys[1] == 2 ? 4 : 5)];
         int slot = keys.Count == 2 ? first : 2 + (first == 0 ? (keys[1] == 1 ? 0 : 1) : (keys[1] == 2 ? 2 : 3));
-        return units.Specials(member.CharacterId)[slot];
+        // The member's own slots, as the Tech Attacks screen sets them.
+        return _state.Vitals(member.CharacterId).Specials[slot];
     }
 
     /// <summary>Whether a key may yet carry <paramref name="member"/>'s combo on after the keys it has pressed.</summary>

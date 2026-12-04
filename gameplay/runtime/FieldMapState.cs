@@ -2364,6 +2364,8 @@ public sealed class FieldMapState
         var found = catalog.Place(place) ?? throw new InvalidOperationException($"The place {place} is not installed.");
         Place = found;
         _catalog = catalog;
+        State.Techs ??= catalog.TechTable();
+        State.TechniqueTexts ??= catalog.TechniqueTexts();
         State.Units ??= catalog.Units();
         State.TechniqueNames ??= catalog.TechniqueNames();
         State.EtherTexts ??= catalog.EtherTexts();
