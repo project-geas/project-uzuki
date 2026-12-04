@@ -257,6 +257,8 @@ public sealed class SceneStageState
     private bool _playRunning;
     private float _playFrame, _playEnd, _playSpeed = 1f;
     private Vector3 _fadeColour = Vector3.Zero;
+    /// <summary>The 30 Hz steps a scene takes to come in from black.</summary>
+    private const int SceneFadeIn = 30;
     private float _fadeFrom, _fadeTo, _fadeAlpha;
     private int _fadeElapsed, _fadeDuration;
 
@@ -298,7 +300,11 @@ public sealed class SceneStageState
         _resourceNames.Clear();
         _playCamera = null; _playRunning = false; _playFrame = 0f; _playEnd = 0f; _playSpeed = 1f;
         ResetGlobalPointLights();
-        _fadeAlpha = 0f; _fadeFrom = 0f; _fadeTo = 0f; _fadeElapsed = 0; _fadeDuration = 0;
+        // A scene comes in from black: the retail's scene runner fades the screen in as the scene starts
+        // (sceneObserver: nmlModelSetFadeIn with the fade's time, which it keeps at 30 frames, and its colour black), as
+        // the longplay brings SCE01002 in over a second at 988.9 s. A script's own setFade takes over from it.
+        _fadeColour = Vector3.Zero;
+        _fadeAlpha = 1f; _fadeFrom = 1f; _fadeTo = 0f; _fadeElapsed = 0; _fadeDuration = SceneFadeIn;
         _motions = null;
         _lightColours.Clear(); _lightDirections.Clear();
         _loaded = null; _actors = 0;
