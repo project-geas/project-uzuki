@@ -174,6 +174,13 @@ public partial class GameplayRender : Node
             await Frames(8);
             await Capture(Path.Combine(outDir, "saga-live-7-place250.png"), "Place250");
 
+            // Place 251 holds the simulator's save point (ST0251's 0x7006), its symbol turning in its glow (longplay
+            // 1866 s); its fourth entrance faces it.
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 251, 4);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 251.");
+            await Frames(60);
+            await Capture(Path.Combine(outDir, "saga-live-7b-place251.png"), "Place251");
+
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 260, 1);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 260.");
             await Frames(8);

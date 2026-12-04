@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 58;
+    public const int Schema = 60;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -544,6 +544,20 @@ public sealed class RetailInstallation
                         new RetailSheet(battleMap[sheet..sheetEnd], _host.Graphics), $"BM{number:000}", stage, files);
                 }
 
+                // The models of the objects Unit_CreateUwamono's kinds draw (the table at 0x4c9f20 that its loader reads
+                // data\obj\muobj\<name>.lex and .xtx from): the item boxes, the save and shop symbols and the rest, a
+                // line each in the table's order, empty where the disc holds none.
+                var uwamono = new List<string>();
+                for (uint entry = 0; entry < 14; entry++)
+                {
+                    string name = executable.String(BitConverter.ToUInt32(executable.Data(0x4c9f20 + 4 * entry, 4)));
+                    string file = name.Replace('\\', '/')["data/".Length..] + RetailNames.ModelExtension;
+                    if (data.Contains(file)) { models.Add(file); uwamono.Add(Asset(file)); }
+                    else uwamono.Add("");
+                }
+                File.WriteAllLines(Path.Combine(stage, "uwamono_models.txt"), uwamono);
+                files["uwamono_models"] = "uwamono_models.txt";
+
                 progress("Converting the game's models…");
                 foreach (string model in models)
                     ConvertActor(_host, data, normals, model, Asset(model), stage, files, faceSheets.GetValueOrDefault(model));
@@ -1005,7 +1019,13 @@ public sealed class RetailInstallation
             string member = $"simajiri/esd/{source}.esd";
             if (!data.Contains(member)) continue;
             var banks = new Dictionary<int, byte[]> { [1] = defaults };
-            if (owners.TryGetValue(source + ".esd", out var owner)) banks[2] = data.Read(owner);
+            // The reloader's nine lists (2 to 10, three for each of its three users: sresDataMapping) hold the packs the
+            // running effects came in; the field's effects wear their pack through its third user's lists (8 to 10).
+            if (owners.TryGetValue(source + ".esd", out var owner))
+            {
+                byte[] pack = data.Read(owner);
+                for (int list = 2; list <= 10; list++) banks[list] = pack;
+            }
             var effect = RetailEffect.Read(data.Read(member), name, banks, variant);
             Directory.CreateDirectory(Path.Combine(stage, "effect", name));
             foreach (var picture in effect.Pictures)

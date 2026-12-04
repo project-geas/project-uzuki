@@ -220,6 +220,9 @@ public sealed class FieldMapState
         public Vector3 Rotate { get; set; }
         public Vector3 Scale { get; set; } = Vector3.One;
         public object? Caster { get; set; }
+
+        /// <summary>The symbol that owns the effect as its own (its caster), which carries it and shows it while shown.</summary>
+        public FieldActor? Owner { get; set; }
         public object? Target { get; set; }
         public bool Clip { get; set; }
         public bool ForceLoop { get; set; }
@@ -1634,6 +1637,7 @@ public sealed class FieldMapState
         AdvanceScriptedCamera();
         AdvanceRigs(delta);
         StepEffects();
+        SpinSymbols(delta);
         ApplyActors();
         AdvanceFade();
         // The screen's effects are carried on with the script that asks for them.
@@ -1953,6 +1957,40 @@ public sealed class FieldMapState
 
     /// <summary>The kind of object a save point is (InitUwamono's kind 6, InitSaveSymbol; ST0251 sets it on its 0x7006).</summary>
     private const int SaveParts = 6;
+
+    /// <summary>The kinds of the item box (InitItemBox) and the shop symbol (InitShopSymbol).</summary>
+    private const int ItemBoxParts = 4, ShopParts = 7;
+
+    /// <summary>How far the save symbol turns each of the retail's frames (MAP_updateUnitSaveSymbol), in radians.</summary>
+    private const float SaveSpin = 0.05f;
+
+    /// <summary>The retail's field frames a second, which the save symbol's spin counts in.</summary>
+    private const float FieldRate = 30f;
+
+    /// <summary>
+    /// The model the retail's own kind of object draws, by the kind the script gave it: the item box its box (the
+    /// second box for 0x7008), the save and shop symbols theirs (InitItemBox, InitSaveSymbol, InitShopSymbol).
+    /// </summary>
+    private string UwamonoModel(FieldActor actor)
+    {
+        var models = _catalog?.UwamonoModels() ?? Array.Empty<string>();
+        int entry = actor.GetArgument(PartsSlot, 2) switch
+        {
+            ItemBoxParts => actor.ModelId == 0x7008 ? 7 : 4,
+            SaveParts => 5,
+            ShopParts => 6,
+            _ => -1,
+        };
+        return entry >= 0 && entry < models.Length ? models[entry] : "";
+    }
+
+    /// <summary>Turns the save symbols, as the retail turns each a step every frame.</summary>
+    private void SpinSymbols(double delta)
+    {
+        foreach (var (_, actor) in _loaded)
+            if (!actor.Gone && actor.GetArgument(PartsSlot, 2) == SaveParts)
+                actor.Turn = actor.Turn with { Y = actor.Turn.Y + RadToDeg(SaveSpin) * (float)(delta * FieldRate) };
+    }
 
     /// <summary>
     /// Whether the player has pressed the circle beside a save point since the session last looked: the session opens
@@ -2707,6 +2745,27 @@ public sealed class FieldMapState
 
     private int _effectFrame;
 
+    /// <summary>
+    /// Gives an effect its caster (Effect.setCaster with a unit): the unit keeps the effect as its own. A save or shop
+    /// symbol's effect is never shown by the script: it shows from the start, carried where the symbol stands, and
+    /// goes and comes with the symbol (MAP_updateUnitHide sets the effect's shown flag from the unit's).
+    /// </summary>
+    private void OwnEffect(Effect effect, object? caster)
+    {
+        effect.Caster = caster;
+        if (ActorOf(caster) is not { } unit || unit.GetArgument(PartsSlot, 2) is not (SaveParts or ShopParts)) return;
+        effect.Owner = unit;
+        // The effect's tracks count from the unit that owns it (its points from 0x800), in tenths, as the battle's do
+        // from their units.
+        effect.Sim.Anchor = _ => _actorNodes.TryGetValue(unit, out var node) && _portableField?.HasActor(node) == true
+            ? _portableField.ActorWorldMatrix(node)
+            : System.Numerics.Matrix4x4.CreateTranslation(WorldPosition(unit));
+        effect.Sim.AnchorUnit = 0.1f;
+        effect.Shown = true;
+        effect.Sim.Rewind();
+        effect.Sim.Shown = true;
+    }
+
     private void StepEffects()
     {
         if (_portableField == null || _catalog == null) return;
@@ -2721,9 +2780,15 @@ public sealed class FieldMapState
                 _portableField.ClearEffectBillboards(effect.GroupId);
                 continue;
             }
-            var world = System.Numerics.Matrix4x4.CreateFromYawPitchRoll(
-                            DegToRad(effect.Rotate.Y), DegToRad(effect.Rotate.X), DegToRad(effect.Rotate.Z))
-                      * System.Numerics.Matrix4x4.CreateTranslation(effect.Translate.X, effect.Translate.Y, effect.Translate.Z);
+            if (effect.Owner is { } owner)
+            {
+                effect.Sim.Shown = owner.Visible && !owner.Gone;
+                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); continue; }
+            }
+            // An owned effect's anchor already carries it to its unit.
+            var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
+                : System.Numerics.Matrix4x4.CreateFromYawPitchRoll(DegToRad(effect.Rotate.Y), DegToRad(effect.Rotate.X), DegToRad(effect.Rotate.Z))
+                  * System.Numerics.Matrix4x4.CreateTranslation(effect.Translate.X, effect.Translate.Y, effect.Translate.Z);
             effect.Sim.FillPortableBillboards(world, _billboardScratch);
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
         }
@@ -3106,7 +3171,7 @@ public sealed class FieldMapState
             ["xeno/Effect.setScale(FFF)V"] = (_, call) => { if (EffectOf(call) is { } effect) { effect.Scale = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); effect.Sim.Size = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); } },
             ["xeno/Effect.setTransOffset(FFF)V"] = (_, call) => { if (EffectOf(call) is { } effect) { effect.Translate += new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); } },
             ["xeno/Effect.setCaster(Lxeno/Chr;)V"] = (_, call) => { if (EffectOf(call) is { } effect) effect.Caster = call.References[0]; },
-            ["xeno/Effect.setCaster(Lxeno/Unit;)V"] = (_, call) => { if (EffectOf(call) is { } effect) effect.Caster = call.References[0]; },
+            ["xeno/Effect.setCaster(Lxeno/Unit;)V"] = (_, call) => { if (EffectOf(call) is { } effect) OwnEffect(effect, call.References[0]); },
             ["xeno/Effect.setTarget(Lxeno/Chr;)V"] = (_, call) => { if (EffectOf(call) is { } effect) effect.Target = call.References[0]; },
             ["xeno/Effect.setClip(Z)Z"] = (_, call) => { if (EffectOf(call) is { } effect) effect.Clip = call.Ints[0] != 0; call.Int = call.Ints[0] != 0 ? 1 : 0; },
             ["xeno/Effect.setForceLoop(Z)V"] = (_, call) => { if (EffectOf(call) is { } effect) effect.ForceLoop = call.Ints[0] != 0; },
@@ -3451,6 +3516,7 @@ public sealed class FieldMapState
             var turn = new Vector3(SceneScript.Number(peer, "rx"), SceneScript.Number(peer, "ry"), SceneScript.Number(peer, "rz"));
             actor.Position = position;
             actor.Turn = turn;
+            if (actor.Model.Length == 0 && UwamonoModel(actor) is { Length: > 0 } drawn) actor.Model = drawn;
             // An object the disc holds no model of is there, but there is nothing of it to draw.
             if (actor.Model.Length == 0) continue;
             _actors.Add(new Actor(actor.Model, position, DegToRad(turn.Y)));

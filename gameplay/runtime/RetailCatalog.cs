@@ -283,6 +283,15 @@ public sealed class RetailCatalog : IDisposable
             l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
     }
 
+    /// <summary>
+    /// The models of the objects Unit_CreateUwamono draws, in the retail's table's order (0 to 3 MU_001 to MU_004, 4
+    /// the item box, 5 the save symbol, 6 the shop symbol, 7 the second item box, 8 to 13 MU_009 to MU_014), "" where
+    /// none; empty before schema 59.
+    /// </summary>
+    public string[] UwamonoModels() => _uwamonoModels ??= InstalledPath("uwamono_models") is { } path ? File.ReadAllLines(path) : Array.Empty<string>();
+
+    private string[]? _uwamonoModels;
+
     /// <summary>The two lines a save shows for the place it was made in, by the place's map ("MC_VOK25"), or null.</summary>
     public (string First, string Second)? SavePlace(string map)
     {
