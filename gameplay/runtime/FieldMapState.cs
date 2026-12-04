@@ -1394,12 +1394,20 @@ public sealed class FieldMapState
         {
             // 0x211 is the middle of the unit reached, a higher point on a large one.
             if (mode == 0x211) mode = size < 2 ? 0x210 : 0x20f;
-            string? actor = mode is >= 0x100 and < 0x200 ? caster : mode is >= 0x200 and < 0x300 ? aimed : mode >= 0x400 && mode < 0x800 ? caster : null;
+            // A point from 0x400 is one on the user's weapon (sefGetWeaponPosition): the weapon's own accessory.
+            if (mode is >= 0x400 and < 0x800 && caster != null)
+            {
+                string? weapon = _battleWeapons.Where(held => held.Unit == caster).Select(held => held.Actor).FirstOrDefault();
+                var weaponFrame = _portableField!.ActorWorldMatrix(weapon ?? caster);
+                if (weapon != null) weaponFrame.Translation = NullPoint(weapon, mode - 0x400);
+                return weaponFrame;
+            }
+            string? actor = mode is >= 0x100 and < 0x200 ? caster : mode is >= 0x200 and < 0x300 ? aimed : null;
             if (actor == null) return _portableField!.ActorWorldMatrix(aimed);
             var frame = _portableField!.ActorWorldMatrix(actor);
             int point = mode & 0xff;
-            if (point == 0 || mode >= 0x400) return frame;
-            frame.Translation = NullPoint(actor, point - 1);
+            if (point == 0) return frame;
+            frame.Translation = NullPoint(actor, point - 1 + 8);
             return frame;
         }
         var effect = new Effect
@@ -1420,13 +1428,14 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// A point on a unit (sefGetNullPosition): one of its accessories from the eighth, or twenty hundredths above its
-    /// feet when it has none.
+    /// A point on an actor (sefGetNullPosition, sefGetWeaponPosition): the place of one of its accessories, or twenty
+    /// hundredths above its feet when it has none. A unit's points are its accessories from the eighth; a weapon's are its
+    /// accessories from the first.
     /// </summary>
-    private Vector3 NullPoint(string actor, int index)
+    private Vector3 NullPoint(string actor, int accessory)
     {
         var frame = _portableField!.ActorWorldMatrix(actor);
-        return _rigs.TryGetValue(actor, out var rig) && rig.AccessoryJoint(index + 8) is >= 0 and var joint
+        return _rigs.TryGetValue(actor, out var rig) && rig.AccessoryJoint(accessory) is >= 0 and var joint
             ? (new RetailJoint.JointTransform(
                 new RetailJoint.JointBasis(new Vector3(frame.M11, frame.M12, frame.M13), new Vector3(frame.M21, frame.M22, frame.M23), new Vector3(frame.M31, frame.M32, frame.M33)),
                 new Vector3(frame.M41, frame.M42, frame.M43)) * rig.JointPose(joint)).Origin
@@ -1449,7 +1458,7 @@ public sealed class FieldMapState
         foreach (var unit in _battleUnits)
         {
             if (unit is not { } held || !_portableField.HasActor(held.Actor) || lit.ContainsKey(held.Actor)) continue;
-            Vector3 point = NullPoint(held.Actor, 0);
+            Vector3 point = NullPoint(held.Actor, 8);
             foreach (var effect in _effects.Values)
             {
                 if (!effect.Battle || !effect.Sim.Shown) continue;
