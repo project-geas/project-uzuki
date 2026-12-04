@@ -60,7 +60,7 @@ Not settled yet: the GS's own register behind the table of the blends, and wheth
 
 The script calls `Stage.setEffectRender(0)` before the realtime scene begins, and the retail still draws the scene's seven effects: the longplay shows the fire of effect 1402 burning behind Shion and under the fallen barrel, so the port draws them.
 
-A particle whose line names no direction of its own (the direction track's mode `0x800`, which the opening's fire `eve003` uses on all three of its lines) rises: the longplay's flames and smoke climb from where effect 1402 stands, above the rubble in front of the burning doorway, and a particle sent along the place's depth would lie flat behind it.
+A particle whose line's direction names a mode from 5 up (the opening's fire `eve003` uses `0x800` on all three of its lines) is aimed at its target (`sefGetSpeed`): the line's direction, bent toward z by the line's value track in 512ths (`MMathSpecialVectorSub`), is turned so that z points from the particle to its target (`sefGetVecMatrix`, `sefGetDirMatrix`, `sefGetDirVector`). `eve003` aims at a point 5 m straight above the fire, so its flames climb from where effect 1402 stands, spread by their keyed direction (1,1,1), as the longplay shows above the rubble in front of the burning doorway.
 
 ## The map of the scene
 

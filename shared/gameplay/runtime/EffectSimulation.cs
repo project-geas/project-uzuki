@@ -50,8 +50,6 @@ public readonly record struct EffectLight(Vector3 LocalPosition, Vector3 Colour,
 /// </summary>
 public sealed class EffectSimulation
 {
-    /// <summary>The way a particle moves when its line names no direction of its own: up, as the opening's fires rise.</summary>
-    private static readonly Vector3 Forward = new(0f, 1f, 0f);
 
     public EffectDefinition? Definition { get; set; }
     public Vector3 Size { get; set; } = Vector3.One;
@@ -262,9 +260,6 @@ public sealed class EffectSimulation
                 }
             }
             Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
-            // A direction that names a unit or a point on one sends each particle away from it, from where it is born.
-            Vector3? away = Line.Direction.Prefix.Count > 0 && Line.Direction.Prefix[0] >= 0x100 && Sim.Anchor?.Invoke(Line.Direction.Prefix[0]) is { } toward
-                ? toward.Translation : null;
             float speed = Line.Speed.Value(_tick) * 0.01f;
             int made = (int)Line.Particles.Value(_tick);
             int interval = (int)Line.Interval.Value(_tick);
@@ -275,7 +270,7 @@ public sealed class EffectSimulation
                     // Each particle is born, and aimed, somewhere in its line's volumes.
                     Vector3 born = Placed(Line.Position, (at + Spread(Line.Volume)) * EffectDefinition.Hundredth);
                     Vector3 aimed = Placed(Line.Target, (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth);
-                    Make(born, aimed, away is { } from ? born - from : direction, speed);
+                    Make(born, aimed, direction, speed);
                 }
             _counter++;
             if (_counter > 0x3ff) _counter = 1;
@@ -431,8 +426,21 @@ public sealed class EffectSimulation
                 Vector3 to = _target - _position;
                 return to.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(to);
             }
-            if (mode == 0 || mode >= 0x100 && _running.Sim.Anchor != null) return _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
-            return Forward;
+            if (mode < 5) return _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
+            // From mode 5 a particle is aimed (sefGetSpeed): its line's direction, bent toward z by the line's value
+            // track in 512ths (MMathSpecialVectorSub), is turned so that z points from the particle to its target
+            // (sefGetVecMatrix, sefGetDirMatrix: yaw and pitch of the way back, sefGetDirVector: z negated). A direction
+            // straight along z goes to the target; the others spread about it, as the opening's fires climb.
+            // The lines key their directions at any length (0,0,64 as often as 0,1,0) at the same speeds, so the
+            // direction is taken a unit long first.
+            float bend = _running.Line.Value.Keys.Count > 0 ? MathF.Truncate(_running.Line.Value.Value(_age)) / 512f : 0f;
+            Vector3 keyed = _direction.LengthSquared() < 0.000001f ? Vector3.Zero : Vector3.Normalize(_direction);
+            Vector3 along = keyed + (Vector3.UnitZ - keyed) * bend;
+            Vector3 back = _position - _target;
+            float yaw = MathF.Atan2(back.X, back.Z);
+            float pitch = MathF.Atan2(back.Y, MathF.Sqrt(back.X * back.X + back.Z * back.Z));
+            Matrix4x4 aim = Matrix4x4.CreateRotationX(-pitch) * Matrix4x4.CreateRotationY(yaw);
+            return Vector3.TransformNormal(new Vector3(along.X, along.Y, -along.Z), aim);
         }
 
         /// <summary>The reference of the picture or model the particle wears now, or -1 for none.</summary>
