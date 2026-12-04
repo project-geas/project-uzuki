@@ -66,6 +66,13 @@ public partial class GazeContracts : Node
             natives["xeno/Chr.setMotNoUpdate(I)V"]!(script, still);
             for (int tick = 0; tick < 2; tick++) { script.Advance(); stage.Advance(script.Tick); }
             var before = Yaw(characterRig.WorldPose(characterRig.Head));
+            // The retail's 2 is not a pause (0x3011b0 sets the off-screen flag instead), and 1 holds still again.
+            var onScreen = new NativeCall { This = character };
+            onScreen.Ints[0] = 2;
+            natives["xeno/Chr.setMotNoUpdate(I)V"]!(script, onScreen);
+            if (stage.State.MotionPaused(actor)) throw new InvalidOperationException("setMotNoUpdate(2) should leave the character's motion running.");
+            natives["xeno/Chr.setMotNoUpdate(I)V"]!(script, still);
+            if (!stage.State.MotionPaused(actor)) throw new InvalidOperationException("setMotNoUpdate(1) should hold the character's motion still.");
 
             // The character looks at a point to its own left, and turns its head at the retail's own speed.
             var point = new Vector3(4f, 1.6f, 0f);

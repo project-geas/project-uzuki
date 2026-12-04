@@ -3871,7 +3871,8 @@ public sealed class FieldMapState
                 if (ActorOf(call.This) is not { } actor) return;
                 actor.MotionFlags = call.Ints[1] != 0 ? actor.MotionFlags | call.Ints[0] : actor.MotionFlags & ~call.Ints[0];
             },
-            ["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.MotionPaused = call.Ints[0] != 0; },
+            // 1 holds the motion still; 2 only keeps it computed off the screen (0x3011b0), and 0 lets it run.
+            ["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor && call.Ints[0] is 0 or 1 or 2) actor.MotionPaused = call.Ints[0] == 1; },
             ["xeno/Chr.setRotCNSParam(IFFFFF)V"] = static (_, _) => { },
             ["xeno/Chr.rotCNS(IFFF)V"] = (_, call) => FacePoint(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2])),
             ["xeno/Chr.rotY(FFZ)V"] = (_, call) => RotateAxis(call.This, 1, call.Floats[1], call.Ints[0] != 0),

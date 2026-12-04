@@ -202,6 +202,11 @@ public sealed class SceneStageState
     /// <summary>The bone of its parent's rig each held character rides.</summary>
     private readonly Dictionary<object, int> _held = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, byte[]> _args = new();
+    /// <summary>
+    /// The characters whose motions stand still (<c>Chr.setMotNoUpdate(1)</c>, 0x3011b0, sets character flag 0x400).
+    /// The retail's 2 is not a pause: it sets 0x100 at +0x9a0 instead, which keeps the character's joints computed
+    /// while it is off the screen (ACT_updateMotionSub leaves JNT flag 0x200 off), and 0 clears both.
+    /// </summary>
     private readonly Dictionary<object, bool> _motNoUpdate = new();
     private readonly Dictionary<int, Vector4> _windParams = new();
     private readonly List<ActorSpline> _splines = new();
@@ -394,7 +399,11 @@ public sealed class SceneStageState
         natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; };
         natives["xeno/Chr.shadow_clip_scale(F)V"] = static (_, _) => { };
         natives["xeno/Chr.setMotionFlags(IZ)V"] = (_, call) => SetMotionFlags(call.This, call.Ints[0], call.Ints[1] != 0);
-        natives["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) => { if (call.This != null) _motNoUpdate[call.This] = call.Ints[0] != 0; };
+        natives["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) =>
+        {
+            if (call.This == null || call.Ints[0] is not (0 or 1 or 2)) return;
+            _motNoUpdate[call.This] = call.Ints[0] == 1;
+        };
         natives["xeno/Chr.setCollision(Z)V"] = static (_, _) => { };
         natives["xeno/Chr.setFilter(I)I"] = static (_, call) => call.Int = 0;
         natives["xeno/Chr.setFilterParam([F)V"] = static (_, _) => { };
@@ -1454,10 +1463,10 @@ public sealed class SceneStageState
         AttachEffects();
         // The characters' motions run on the script's own clock: one tick is one frame of the retail's motion time.
         foreach (var (actor, rig) in _rigs)
-            if (!IsMotionPaused(actor)) { rig.Advance(); SyncRig(actor, rig); }
+            if (!MotionPaused(actor)) { rig.Advance(); SyncRig(actor, rig); }
         // A face's motion runs with its character's.
         foreach (var (actor, face) in _faces)
-            if (!IsMotionPaused(actor)) face.Rig.Advance();
+            if (!MotionPaused(actor)) face.Rig.Advance();
         // The characters look at what their scripts tell them to look at.
         Look();
         // The screen's effects are carried on with the script that asks for them.
@@ -1603,7 +1612,8 @@ public sealed class SceneStageState
         Replace(actor, pos, Angles(actor), SizeOf(actor), _portableField.ActorVisible(actor));
     }
 
-    private bool IsMotionPaused(string actor)
+    /// <summary>Whether a character of the scene holds its motion still (<c>Chr.setMotNoUpdate(1)</c>).</summary>
+    public bool MotionPaused(string actor)
     {
         foreach (var (script, paused) in _motNoUpdate)
             if (paused && ActorOf(script) == actor) return true;
