@@ -1166,7 +1166,6 @@ public sealed class FieldMapState
         frame.Translation = feet * shrink;
         _cameraFrames[_menuModel] = frame;
         _portableField.SetActorBasisTransform(_menuModel, frame.Translation, frame with { M41 = 0f, M42 = 0f, M43 = 0f });
-        _portableField.SetActorVisible(_menuModel, true);
         // The menu lights its model with its own lights (MenuModelUnitActorSet, the table at 0x4c3880), set in the menu's
         // view; the model is held in the field camera's frame, so the lights are turned into the world by that camera.
         var ahead = Vector3.Normalize(_portableField.CameraTarget - _portableField.CameraEye);
@@ -1174,8 +1173,26 @@ public sealed class FieldMapState
         var up = Vector3.Cross(right, ahead);
         var turned = MenuLightDirections.Select(d => Vector3.Normalize(right * d.X + up * d.Y - ahead * d.Z)).ToArray();
         _portableField.SetVertexLight(new PortableVertexLight(MenuLightAmbient, turned, MenuLightColours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f), MenuLightSet);
+        // It fades in once loaded (MenuModelUnitOpen with type 2, ModelDrawTypeOpen01: a tenth more opaque each step at 30
+        // Hz), and its weapons after it once their own loading task is done (tskMenuModelWeaponTaskMain). The waits are the
+        // retail's loading times, as the longplay shows them (1602.67 s screen, 1604.45 s body, 1604.88 s case).
+        float Shown(int wait) => Math.Clamp(MathF.Floor((frames - wait) / 2f) / MenuFadeSteps, 0f, 1f);
+        float body = Shown(MenuModelWait), armed = Shown(MenuWeaponWait);
+        _portableField.SetActorColour(_menuModel, new System.Numerics.Vector4(1f, 1f, 1f, body));
+        _portableField.SetActorVisible(_menuModel, body > 0f);
+        foreach (var (member, face) in _faceLinks)
+            if (member == _menuModel) _portableField.SetActorColour(face, new System.Numerics.Vector4(1f, 1f, 1f, body));
         FollowWeapons();
+        foreach (var (weapon, holder, _) in _battleWeapons)
+            if (holder == _menuModel)
+            {
+                _portableField.SetActorColour(weapon, new System.Numerics.Vector4(1f, 1f, 1f, armed));
+                if (armed <= 0f) _portableField.SetActorVisible(weapon, false);
+            }
     }
+
+    /// <summary>The steps of the menu model's fade, and the frames the model and its weapons wait before they fade in.</summary>
+    private const int MenuFadeSteps = 10, MenuModelWait = 107, MenuWeaponWait = 133;
 
     /// <summary>Takes the Characters screen's model and its weapons away.</summary>
     public void HideMenuModel()

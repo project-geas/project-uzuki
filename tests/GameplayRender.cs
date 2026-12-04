@@ -124,7 +124,8 @@ public partial class GameplayRender : Node
             // It first asks which member (longplay 1602 s).
             Press("ps_circle"); await Frames(10);
             await Capture(Path.Combine(outDir, "saga-live-2k-chars-pick.png"), "CharactersPick");
-            Press("ps_circle"); await Frames(60);
+            // The member fades in once its model has loaded, and its weapons after (longplay 1604.45-1605.2 s).
+            Press("ps_circle"); await Frames(160);
             await Capture(Path.Combine(outDir, "saga-live-2k-chars.png"), "Characters");
             Press("ps_cross"); await Frames(3);
             Press("ps_cross"); await Frames(3);
