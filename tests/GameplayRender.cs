@@ -327,7 +327,9 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-3c-victory.png"), "Victory");
             for (int wait = 0; wait < 900 && title.Session.Battle.ResultPage == 0; wait++) await Frames(1);
             if (title.Session.Battle.ResultPage != 1) throw new InvalidOperationException("The won battle should show its result screen.");
-            await Frames(120);
+            // The windows come out of black and count up their gains (longplay 973.75–974.5 s); the longplay's frame at
+            // 975 s shows them counted.
+            await Frames(190);
             await Capture(Path.Combine(outDir, "saga-live-3c-results.png"), "Results");
             title.Session.Battle.Confirm();
             await Frames(10);

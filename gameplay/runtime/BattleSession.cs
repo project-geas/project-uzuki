@@ -1595,6 +1595,8 @@ public sealed class BattleSession
         Map = _catalog?.MonsterSets(state.Location)?.Map(encounter.Group, state.Location) ?? state.Location;
         LoadPrograms(state.Location, Map, encounter.Group);
         CameraEvent(4);
+        // The status panels come up on a slot of the four at random (menuStatDispCreate's menuTimeSet(rnd(3))).
+        SetEventSlot(Dice.Next(4));
         _entryFrames = EntryFrames;
         // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
         _entering.Clear();
@@ -1830,12 +1832,28 @@ public sealed class BattleSession
         FinishTurn(actor, extraTurn);
     }
 
+    /// <summary>
+    /// Sets the event slot (menuTimeSet) and rolls what its points slot multiplies by: rnd(100), from zero to a
+    /// hundred, gives twice under 61, four times under 96 and ten times above.
+    /// </summary>
+    private void SetEventSlot(int slot)
+    {
+        _eventSlot = slot;
+        int roll = Dice.Next(101);
+        _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
+    }
+
+    /// <summary>
+    /// The slot moves on after every unit's action, an enemy's too (battleExec's menuTimeNext after battleExecDead):
+    /// the longplay's goes from the points slot at Shion's first turn to none for KOS-MOS's, the two others for the
+    /// Drones' and the points slot again for Shion's combo.
+    /// </summary>
+    private void NextEventSlot() => SetEventSlot(_eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0);
+
     /// <summary>Ends a member's turn: the event slot moves on and the next unit's turn comes.</summary>
     private void FinishTurn(BattleCombatant actor, bool extraTurn)
     {
-        _eventSlot = _eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0;
-        int roll = Dice.Next(100);
-        _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
+        NextEventSlot();
         if (!extraTurn)
         {
             TurnEnd(actor);
@@ -1996,6 +2014,7 @@ public sealed class BattleSession
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
+            NextEventSlot();
             _stockAt++;
         }
     }
