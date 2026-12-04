@@ -238,12 +238,12 @@ public static class RetailModel
             if (groups[index].Alpha <= 0.001f) continue;
             foreach (var part in groups[index].Parts)
             {
-                string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}";
+                string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Group = apart ? index : NoGroup, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Group = apart ? index : NoGroup, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -302,7 +302,7 @@ public static class RetailModel
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
             foreach (var group in surfaces.GroupBy(surface => surface.Group))
-                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0)))
+                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse)))
                 {
                     var set = material.ToList();
                     if (set.Count == 1) { packed.Add(set[0]); continue; }
@@ -322,7 +322,7 @@ public static class RetailModel
                 {
                     var first = packed[index]; var second = packed[index + 1];
                     if (first.TextureName.Length == 0 || second.TextureName.Length == 0) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0)) continue;
+                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -361,6 +361,7 @@ public static class RetailModel
             TextureName = name,
             Texture = surfaces[0].Texture,
             Unshaded = surfaces[0].Unshaded,
+            Diffuse = surfaces[0].Diffuse,
             Group = surfaces[0].Group,
         };
         float width = picture.Width, height = picture.Height;
@@ -543,11 +544,11 @@ public static class RetailModel
         public float Alpha { get; init; } = 1f;
 
         /// <summary>
-        /// How much of the directional lights the group takes: the retail's VU renderer scales the lit share by the
-        /// material's first vector times its fourth (+0xd0 × +0x100; Shion's is 1.1, a map block's 1). The ambient
-        /// light is not scaled.
+        /// How much of the directional lights the group takes on each channel: the retail's VU renderer scales the lit
+        /// share by the material's first vector times its fourth (+0xd0 × +0x100; Shion's is 1.1, a map block's 1,
+        /// KOS-MOS's armour (0.7, 0.7, 1), which the longplay shows lavender). The ambient light is not scaled.
         /// </summary>
-        public float Diffuse { get; init; } = 1f;
+        public Vector3 Diffuse { get; init; } = Vector3.One;
 
         /// <summary>
         /// The runs of strips the group is drawn in: each with the material in force while it is drawn, because a
@@ -583,7 +584,7 @@ public static class RetailModel
         public Texture Texture { get; init; } = new();
 
         /// <summary>The group's diffuse share (<see cref="Group.Diffuse"/>).</summary>
-        public float Diffuse { get; init; } = 1f;
+        public Vector3 Diffuse { get; init; } = Vector3.One;
 
         /// <summary>Whether the retail draws the part without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
@@ -667,6 +668,9 @@ public static class RetailModel
 
         /// <summary>Whether the retail draws the surface without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
+
+        /// <summary>How much of the directional lights the surface takes on each channel (<see cref="Group.Diffuse"/>).</summary>
+        public Vector3 Diffuse { get; init; } = Vector3.One;
 
         /// <summary>
         /// The group of the retail's model the surface belongs to, counted from the model's own first group. The retail
@@ -1175,13 +1179,15 @@ public static class RetailModel
     private static bool IsMask(int value) => value > 0 && (value & (value + 1)) == 0;
 
     /// <summary>A group's diffuse share (<see cref="Group.Diffuse"/>), the grey of its two material vectors' product.</summary>
-    private static float Diffuse(byte[] model, int offset)
+    private static Vector3 Diffuse(byte[] model, int offset)
     {
-        float share = 0f;
-        for (int channel = 0; channel < 3; channel++)
-            share += Float(model, offset + MaterialDiffuse + channel * 4) * Float(model, offset + MaterialDiffuseScale + channel * 4);
-        share /= 3f;
-        return float.IsFinite(share) && share > 0f && share < 4f ? share : 1f;
+        var share = new Vector3(
+            Float(model, offset + MaterialDiffuse) * Float(model, offset + MaterialDiffuseScale),
+            Float(model, offset + MaterialDiffuse + 4) * Float(model, offset + MaterialDiffuseScale + 4),
+            Float(model, offset + MaterialDiffuse + 8) * Float(model, offset + MaterialDiffuseScale + 8));
+        bool usable = float.IsFinite(share.X) && float.IsFinite(share.Y) && float.IsFinite(share.Z)
+                      && share.X >= 0f && share.Y >= 0f && share.Z >= 0f && share.X + share.Y + share.Z > 0f && Math.Max(share.X, Math.Max(share.Y, share.Z)) < 4f;
+        return usable ? share : Vector3.One;
     }
 
     /// <summary>One corner of a triangle: its position, its normal, its texture coordinate and its colour.</summary>
@@ -1191,11 +1197,10 @@ public static class RetailModel
         var position = positions[corner];
         var texture = textures[corner];
         part.Vertices.Add(new Vector3(position.X, position.Y, position.Z));
-        // The normal's length carries the material's diffuse share: the vertex light scales the lights by it.
         if (haveNormals)
         {
             var normal = new Vector3(texture.X, texture.Y, texture.Z);
-            part.Normals.Add(normal.LengthSquared() > 0f ? Vector3.Normalize(normal) * part.Diffuse : normal);
+            part.Normals.Add(normal.LengthSquared() > 0f ? Vector3.Normalize(normal) : normal);
         }
         part.Uv.Add(uv);
         part.Colors.Add(vertexColors[corner]);
@@ -1315,6 +1320,7 @@ public static class RetailModel
                 Positions = positions,
                 Normals = normals,
                 LightNormals = vertexLit ? normals : null,
+                LightDiffuse = vertexLit && src.Diffuse != Vector3.One ? src.Diffuse : null,
                 Uvs = uvs,
                 WrapU = src.WrapU,
                 WrapV = src.WrapV,

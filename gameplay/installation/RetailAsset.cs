@@ -26,7 +26,7 @@ public sealed class RetailAsset
     public const string Magic = "XSGM";
 
     /// <summary>The version of the file the installation writes.</summary>
-    public const byte Version = 4;
+    public const byte Version = 5;
 
     /// <summary>The group number that means the surface draws no group of the retail's own.</summary>
     private const ushort NoGroup = ushort.MaxValue;
@@ -76,9 +76,11 @@ public sealed class RetailAsset
             bool unshaded = (flags & 1) != 0;
             int named = reader.ReadUInt16();
             int group = named == NoGroup ? RetailModel.NoGroup : named;
+            // The share of the directional lights the surface takes on each channel.
+            var diffuse = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
             int vertices = reader.ReadInt32();
             if (vertices < 0) throw new InvalidDataException("The installed model holds a negative number of vertices.");
-            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0 };
+            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Diffuse = diffuse, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0 };
             for (int i = 0; i < vertices; i++)
                 surface.Vertices.Add(new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
             for (int i = 0; i < vertices; i++)
@@ -125,6 +127,7 @@ public sealed class RetailAsset
                     throw new InvalidDataException($"The model holds a group the installation cannot name: {surface.Group}.");
                 writer.Write((ushort)surface.Group);
             }
+            writer.Write(surface.Diffuse.X); writer.Write(surface.Diffuse.Y); writer.Write(surface.Diffuse.Z);
             writer.Write(surface.Vertices.Count);
             foreach (var vertex in surface.Vertices) { writer.Write(vertex.X); writer.Write(vertex.Y); writer.Write(vertex.Z); }
             foreach (var uv in surface.Uv) { writer.Write(uv.X); writer.Write(uv.Y); }
