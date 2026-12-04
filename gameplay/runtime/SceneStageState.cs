@@ -1399,8 +1399,10 @@ public sealed class SceneStageState
         if (entry < 0 || entry >= _motions.Count) return;
         var curve = _motions.Motions[entry];
         if (curve == null) return;
-        // A motion moves one skeleton: match exact name or numeric/_H variant (e.g. SHION -> SHION_3 / SHION_H).
-        if (!RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        // A motion moves one skeleton: match exact name or numeric/_H variant (e.g. SHION -> SHION_3 / SHION_H), or any
+        // skeleton with as many joints, as the battle plays it: SCE01002's faceless workers (VEC_M1, VEC_M2, VEC_W1)
+        // all play VEC_M's motion 272, and the longplay shows them seated at their consoles (997 s).
+        if (!RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count != rig.Body) return;
         rig.Play(curve, motion.Start, motion.End, motion.Speed, motion.Loop);
         SyncRig(actor, rig);
     }
