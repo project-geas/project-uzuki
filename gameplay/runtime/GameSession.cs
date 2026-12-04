@@ -445,6 +445,7 @@ public sealed class GameSession : IDisposable
                     if (action == GameAction.Circle) { FieldMenu.Choose(); return true; }
                     if (action == GameAction.Cross) { FieldMenu.Back(); return true; }
                     if (action is GameAction.L1 or GameAction.R1) { FieldMenu.TurnMember(action == GameAction.L1 ? -1 : 1); return true; }
+                    if (action == GameAction.Square) { FieldMenu.Square(); return true; }
                 }
                 return false;
 

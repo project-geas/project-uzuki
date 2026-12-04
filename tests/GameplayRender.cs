@@ -111,8 +111,12 @@ public partial class GameplayRender : Node
             // The Characters screen with the member's model at its left (longplay 1606 s).
             Press("ps_down"); await Frames(3);
             Press("ps_down"); await Frames(3);
+            // It first asks which member (longplay 1602 s).
+            Press("ps_circle"); await Frames(10);
+            await Capture(Path.Combine(outDir, "saga-live-2k-chars-pick.png"), "CharactersPick");
             Press("ps_circle"); await Frames(60);
             await Capture(Path.Combine(outDir, "saga-live-2k-chars.png"), "Characters");
+            Press("ps_cross"); await Frames(3);
             Press("ps_cross"); await Frames(3);
             Press("ps_cross");
             await Frames(3);

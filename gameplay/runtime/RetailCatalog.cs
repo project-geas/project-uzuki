@@ -257,10 +257,11 @@ public sealed class RetailCatalog : IDisposable
     /// The Characters screen's words: its title, its entries and each one's help, the points' labels (T.Pts, E.Pts and
     /// S.Pts) and the stats' (Str, Vit, Eatk, Edef, Dex, Eva and Agl).
     /// </summary>
-    public sealed record CharsMenuText(string Title, string[] Entries, string[] Help, string[] Points, string[] Stats);
+    /// <summary>The Characters screen's words; Pick is the help of the step that picks the member, Lead its square's hint.</summary>
+    public sealed record CharsMenuText(string Title, string[] Entries, string[] Help, string[] Points, string[] Stats, string Pick, string Lead);
 
-    public CharsMenuText? CharsMenu() => InstalledPath("menu_chars") is { } path && File.ReadAllLines(path) is { Length: >= 5 } lines
-        ? new CharsMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3].Split('\t'), lines[4].Split('\t'))
+    public CharsMenuText? CharsMenu() => InstalledPath("menu_chars") is { } path && File.ReadAllLines(path) is { Length: >= 7 } lines
+        ? new CharsMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3].Split('\t'), lines[4].Split('\t'), lines[5], lines[6])
         : null;
 
     public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd);

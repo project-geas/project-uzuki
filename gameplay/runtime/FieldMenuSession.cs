@@ -88,7 +88,7 @@ public sealed class FieldMenuSession
     private string _techChange = "";
 
     /// <summary>Whether the Characters screen is open, and its menu's cursor (Equip, Unequip, Use T.Pts).</summary>
-    private bool _chars;
+    private bool _chars, _charsPicking;
     private int _charsCursor, _charsSince;
 
     /// <summary>The Characters screen's words, as the installation holds them (schema 55).</summary>
@@ -98,7 +98,7 @@ public sealed class FieldMenuSession
     /// The member whose model the Characters screen stands at its left (MenuCharModelMain), and the frames since it came;
     /// zero while no screen shows one.
     /// </summary>
-    public int ModelCharacter => MenuOpen && _chars && _state != null && Members() is { Count: > 0 } members ? EtherUser(members) : 0;
+    public int ModelCharacter => MenuOpen && _chars && !_charsPicking && _state != null && Members() is { Count: > 0 } members ? EtherUser(members) : 0;
     public int ModelFrames => _frame - _charsSince;
 
     /// <summary>The Tech Attacks screen's words, as the installation holds them (schema 52).</summary>
@@ -219,6 +219,20 @@ public sealed class FieldMenuSession
         ConfirmSoundRequested?.Invoke();
         RefreshMenu();
         return true;
+    }
+
+    /// <summary>
+    /// The square button: on the Characters screen's first step it makes the member the cursor stands on the party's
+    /// leader. Elsewhere it does nothing.
+    /// </summary>
+    public void Square()
+    {
+        if (!MenuOpen || !_chars || !_charsPicking || _state == null || Members() is not { Count: > 0 } members) return;
+        int member = EtherUser(members);
+        if (member == _state.LeaderMember) return;
+        _state.Leader = GameState.LeaderNumber(member);
+        ConfirmSoundRequested?.Invoke();
+        RefreshMenu();
     }
 
     public bool SwitchLeader()
@@ -357,7 +371,9 @@ public sealed class FieldMenuSession
             case "chars":
                 if (CharsMenu == null || Members().Count == 0) break;
                 ConfirmSoundRequested?.Invoke();
+                // The screen first asks which member (longplay 1602 s), the leader's window marked.
                 _chars = true;
+                _charsPicking = true;
                 _charsCursor = 0;
                 _charsSince = _frame;
                 _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
@@ -451,6 +467,11 @@ public sealed class FieldMenuSession
     /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
     public void MoveCursor(int step)
     {
+        if (_chars && _charsPicking)
+        {
+            TurnMember(step);
+            return;
+        }
         if (_chars)
         {
             int entries = CharsMenu?.Entries.Length ?? 0;
@@ -486,6 +507,14 @@ public sealed class FieldMenuSession
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
+        if (MenuOpen && _chars && _charsPicking)
+        {
+            ConfirmSoundRequested?.Invoke();
+            _charsPicking = false;
+            _charsCursor = 0;
+            _charsSince = _frame;
+            return;
+        }
         if (MenuOpen && _tech != TechStep.None && _state != null)
         {
             var techs = _state.Vitals(EtherUser(Members())).TechAttacks;
@@ -587,7 +616,8 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
-        if (_chars) _chars = false;
+        if (_chars && _charsPicking) _chars = false;
+        else if (_chars) _charsPicking = true;
         else if (_tech == TechStep.Pick) _tech = TechStep.Slots;
         else if (_tech == TechStep.Slots) _tech = TechStep.Menu;
         else if (_tech == TechStep.Confirm) { _tech = TechStep.Rows; _selectOut = _frame; }
@@ -845,6 +875,9 @@ public sealed class FieldMenuSession
     /// the top right, its T.Pts, E.Pts and S.Pts in violet bands under it, the menu between the L1 and R1 tabs, its stats
     /// along the foot over the help; the member's model stands at the left (<see cref="ModelCharacter"/>).
     /// </summary>
+    /// <summary>Where the members' windows stand while the Characters screen picks one (the third's place is not seen in the longplay).</summary>
+    private static readonly (float X, float Y)[] PickPlaces = { (16, 66), (258, 66), (16, 172) };
+
     private void CharsWindows(RetailMenuScreen screen, RetailCatalog.CharsMenuText text)
     {
         if (_state == null) return;
@@ -854,6 +887,20 @@ public sealed class FieldMenuSession
         int user = EtherUser(members);
         var v = _state.Vitals(user);
         TitleBand(screen, text.Title);
+        if (_charsPicking)
+        {
+            // The members' windows across the top, the arrow at the one the cursor stands on, and the square's hint.
+            screen.Quad("menu_button_1", 271, 12, 22, 24, white);
+            screen.Text(": " + text.Lead, 296, 11, edged: true);
+            for (int index = 0; index < members.Count; index++)
+            {
+                (float x, float y) = PickPlaces[Math.Min(index, PickPlaces.Length - 1)];
+                MemberWindow(screen, x, y, members[index], "Combatant", exp: false);
+                if (members[index] == user) screen.Quad($"menu_arrow_{_frame / 4 % 8}", x + 2, y + 30, 16, 16, white);
+            }
+            HelpPanel(screen, text.Pick);
+            return;
+        }
         // The member's window stands higher here than on the other screens, its foot clear of the T.Pts band (longplay 1606 s).
         MemberWindow(screen, 265, 26, user, "Combatant", exp: true);
         int[] points = { v.TechPoints, v.EtherPoints, v.SkillPoints };
