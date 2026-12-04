@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 52;
+    public const int Schema = 54;
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -166,7 +166,10 @@ public sealed class RetailInstallation
                 files["menu_ether"] = "menu_ether.txt";
                 // The Tech Attacks screen's words: its title and the step's suffix, its entries, their help (pointers from
                 // 0x4c8a70, a help's lines split at its line breaks), its labels (from 0x4db440, after their control
-                // bytes), the improvements' lines (pointers from 0x4c8b98) and the question a choice asks.
+                // bytes), the improvements' lines (pointers from 0x4c8b98), the question a choice asks, the window that
+                // asks it (its title and answers, from 0x4db438 and 0x4db428) and the line that names the change (0x4c8bb0);
+                // then the Set step's help for the HI and LW slots and its three refusals: a LW speed in a HI slot, that
+                // and the wrong range, and the wrong range alone (from 0x4c8c20).
                 string Lines(string text) => text.TrimStart('\n').Replace('\n', '\t');
                 File.WriteAllLines(Path.Combine(stage, "menu_tech.txt"), new[]
                 {
@@ -182,6 +185,12 @@ public sealed class RetailInstallation
                     Pointed(0x4c8ba8),
                     Pointed(0x4c8bac),
                     executable.String(0x4c8ed8),
+                    executable.String(0x4db438) + "\t" + Lines(executable.String(0x4db428)),
+                    executable.String(0x4c8bb0),
+                    executable.String(0x4c8c20) + "\t" + executable.String(0x4c8c50),
+                    Lines(executable.String(0x4c8c88)),
+                    Lines(executable.String(0x4c8cd0)),
+                    Lines(executable.String(0x4c8d40)),
                 });
                 files["menu_tech"] = "menu_tech.txt";
                 // The battle's status panels, as the battle overlay draws them from its sheet.

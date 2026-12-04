@@ -25,6 +25,7 @@ public sealed class RetailMenuScreen
         foreach (string name in new[] { "result_fill_light", "result_fill_dark", "result_letters", "result_digits", "result_circle" }) yield return name;
         for (int face = 0; face < 6; face++) yield return $"result_face_{face}";
         for (int frame = 0; frame < 8; frame++) yield return $"menu_arrow_{frame}";
+        for (int frame = 0; frame < 4; frame++) yield return $"menu_marker_{frame}";
         yield return "menu_leader";
         yield return "menu_tab_l1";
         yield return "menu_tab_r1";
@@ -103,6 +104,38 @@ public sealed class RetailMenuScreen
         {
             float rows = Math.Min(128, y + height - top);
             Quad(dark ? "result_fill_dark" : "result_fill_light", x, top, width, rows, tint.Value, new Vector4(0f, 0f, width / 128f > 1f ? 1f : width / 128f, rows / 128f));
+        }
+    }
+
+    /// <summary>
+    /// The menus' window shade, measured on the longplay's lists, panels and menus (Ether 2231 s, Tech Attacks 1563 and
+    /// 1574 s): warm grey at the left, lightening toward the foot, and blue-grey all down the right. As tints of the light
+    /// fill, which shows about 105 of 255 at a tint of one.
+    /// </summary>
+    public static readonly Vector4 ShadeTopLeft = new(0.68f, 0.63f, 0.64f, 1f), ShadeBottomLeft = new(0.88f, 0.87f, 0.86f, 1f), ShadeRight = new(0.49f, 0.56f, 0.65f, 1f);
+
+    /// <summary>
+    /// A window's light striped fill, shaded between its corners' tints (the menus' window shade when none are given),
+    /// in 16-texel cells that keep the stripes' pitch.
+    /// </summary>
+    public void Window(float x, float y, float width, float height, Vector4? topLeft = null, Vector4? topRight = null, Vector4? bottomLeft = null, Vector4? bottomRight = null)
+    {
+        var tl = topLeft ?? ShadeTopLeft;
+        var tr = topRight ?? ShadeRight;
+        var bl = bottomLeft ?? (topLeft ?? ShadeBottomLeft);
+        var br = bottomRight ?? (topRight ?? ShadeRight);
+        const float Cell = 16f;
+        for (float down = 0; down < height; down += Cell)
+        {
+            float rows = Math.Min(Cell, height - down);
+            for (float across = 0; across < width; across += Cell)
+            {
+                float columns = Math.Min(Cell, width - across);
+                float u = (across + columns / 2f) / width, v = (down + rows / 2f) / height;
+                var tint = Vector4.Lerp(Vector4.Lerp(tl, tr, u), Vector4.Lerp(bl, br, u), v);
+                Quad("result_fill_light", x + across, y + down, columns, rows, tint,
+                    new Vector4(across % 128f / 128f, down % 128f / 128f, columns / 128f, rows / 128f));
+            }
         }
     }
 
@@ -187,6 +220,9 @@ public sealed class RetailMenuScreen
     /// first inked a texel right, down and both in the font's dark edge, as the message windows ink theirs. Returns where
     /// the last line ends: its right end and its top.
     /// </summary>
+    /// <summary>How wide one line of <paramref name="text"/> in the font is, as <see cref="Text"/> lays it out.</summary>
+    public float TextWidth(string text) => _font == null ? 0f : MessageLayout.Layout(text, _font, 480, 8) is { Count: > 0 } lines ? lines[0].Width : 0f;
+
     public Vector2 Text(string text, float x, float y, Vector4? tint = null, bool edged = false, int width = 480, int pitch = 0)
     {
         if (_font == null || !_pictures.TryGetValue(FontPicture, out var atlas)) return new Vector2(x, y);

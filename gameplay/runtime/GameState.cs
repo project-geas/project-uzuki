@@ -106,6 +106,10 @@ public sealed class GameState
         public int Wait { get; set; } = 2;
         public int Limit { get; set; } = 1;
 
+        /// <summary>How many times it has been used in battle, and how many enemies it has felled.</summary>
+        public int Used { get; set; }
+        public int Defeated { get; set; }
+
         /// <summary>The Tech Attack as tecinit starts it, or level 1, LW, wait 2 without the table.</summary>
         public static TechAttack Starting(RetailTechTable? table, int technique)
         {
@@ -496,7 +500,7 @@ public sealed class GameState
                 ["growth"] = new JsonArray(v.Growth.Select(g => (JsonNode)g).ToArray()),
                 ["ethers"] = new JsonArray(v.Ethers.Select(e => (JsonNode)e).ToArray()),
                 ["specials"] = new JsonArray(v.Specials.Select(t => (JsonNode)t).ToArray()),
-                ["tech_attacks"] = new JsonArray(v.TechAttacks.Select(t => (JsonNode)new JsonArray(t.Key, t.Value.Level, t.Value.Speed, t.Value.Wait, t.Value.Limit)).ToArray()),
+                ["tech_attacks"] = new JsonArray(v.TechAttacks.Select(t => (JsonNode)new JsonArray(t.Key, t.Value.Level, t.Value.Speed, t.Value.Wait, t.Value.Limit, t.Value.Used, t.Value.Defeated)).ToArray()),
                 ["weapon"] = v.Weapon,
                 ["weapon_bonus"] = v.WeaponBonus,
                 ["armor"] = v.Armor,
@@ -599,8 +603,12 @@ public sealed class GameState
                 {
                     v.TechAttacks.Clear();
                     foreach (var saved in savedTechs)
-                        if (saved is JsonArray { Count: 5 } fields)
-                            v.TechAttacks[(int)fields[0]!] = new TechAttack { Level = (int)fields[1]!, Speed = (int)fields[2]!, Wait = (int)fields[3]!, Limit = (int)fields[4]! };
+                        if (saved is JsonArray { Count: >= 5 } fields)
+                            v.TechAttacks[(int)fields[0]!] = new TechAttack
+                            {
+                                Level = (int)fields[1]!, Speed = (int)fields[2]!, Wait = (int)fields[3]!, Limit = (int)fields[4]!,
+                                Used = fields.Count > 5 ? (int)fields[5]! : 0, Defeated = fields.Count > 6 ? (int)fields[6]! : 0,
+                            };
                 }
                 if (entry["weapon"] != null) v.Weapon = (string)entry["weapon"]!;
                 if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;

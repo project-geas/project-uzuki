@@ -84,12 +84,30 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-2d-ether-use.png"), "EtherUse");
             for (int back = 0; back < 3; back++) { Press("ps_cross"); await Frames(3); }
             // The Tech Attacks screen (longplay 1574 s) and its Use T.Pts step (1563 s).
+            // The T.Pts the longplay's Shion has after the first battle (1562 s), once the place has made her from the unit table.
+            title.Field.State.Vitals(title.Field.State.LeaderMember).TechPoints = 23;
             Press("ps_down"); await Frames(3);
             Press("ps_circle"); await Frames(3);
             await Capture(Path.Combine(outDir, "saga-live-2e-tech.png"), "Tech");
             Press("ps_circle"); await Frames(3);
             await Capture(Path.Combine(outDir, "saga-live-2f-tech-use.png"), "TechUse");
+            // The wait row's step asks in the Select window (1565 s), and once taken names the change (1572 s).
+            Press("ps_circle"); await Frames(3);
+            Press("ps_down"); await Frames(3);
+            Press("ps_down"); await Frames(3);
+            Press("ps_circle"); await Frames(30);
+            await Capture(Path.Combine(outDir, "saga-live-2g-tech-confirm.png"), "TechConfirm");
+            Press("ps_circle"); await Frames(30);
+            await Capture(Path.Combine(outDir, "saga-live-2h-tech-done.png"), "TechDone");
+            // The Set step's slots, the cursor on the HI Far slot (26251 s), and its list for that slot (26268 s).
             for (int back = 0; back < 2; back++) { Press("ps_cross"); await Frames(3); }
+            Press("ps_up"); await Frames(3);
+            Press("ps_circle"); await Frames(3);
+            Press("ps_down"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2i-tech-set.png"), "TechSet");
+            Press("ps_circle"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2j-tech-pick.png"), "TechPick");
+            for (int back = 0; back < 3; back++) { Press("ps_cross"); await Frames(3); }
             Press("ps_cross");
             await Frames(3);
             if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close Field Menu.");

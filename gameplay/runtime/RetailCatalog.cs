@@ -343,14 +343,16 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>
     /// The Tech Attacks screen's words: its title and its Use T.Pts step's suffix, its entries, each entry's help (its
     /// lines), its labels (T.Pts, List, Far, Near, Wait, Speed, Tech, the empty cost and UpOK), the improvement's lines
-    /// (the level that can be raised, then what each of level, speed and wait does), the lack of T.Pts, the limit's end
-    /// and the question a choice asks.
+    /// (the level that can be raised, then what each of level, speed and wait does), the lack of T.Pts, the limit's end,
+    /// the question a choice asks, the window that asks it (its title, then its answers) and the words that join a row's
+    /// name to what it changes to; then the Set step's help for the HI and LW slots, and its refusals (each one's lines):
+    /// a LW speed in a HI slot, that and the wrong range, and the wrong range alone.
     /// </summary>
-    public sealed record TechMenuText(string Title, string Step, string[] Entries, string[][] Help, string[] Labels, string[] Improvements, string Short, string Limit, string Question);
+    public sealed record TechMenuText(string Title, string Step, string[] Entries, string[][] Help, string[] Labels, string[] Improvements, string Short, string Limit, string Question, string[] Select, string Changed, string[] SlotHelp, string[][] Refusals);
 
-    public TechMenuText? TechMenu() => InstalledPath("menu_tech") is { } path && File.ReadAllLines(path) is { Length: >= 11 } lines
+    public TechMenuText? TechMenu() => InstalledPath("menu_tech") is { } path && File.ReadAllLines(path) is { Length: >= 17 } lines
         ? new TechMenuText(lines[0], lines[1], lines[2].Split('\t'), new[] { lines[3].Split('\t'), lines[4].Split('\t'), lines[5].Split('\t') },
-            lines[6].Split('\t'), lines[7].Split('\t'), lines[8], lines[9], lines[10])
+            lines[6].Split('\t'), lines[7].Split('\t'), lines[8], lines[9], lines[10], lines[11].Split('\t'), lines[12], lines[13].Split('\t'), new[] { lines[14].Split('\t'), lines[15].Split('\t'), lines[16].Split('\t') })
         : null;
 
     /// <summary>An ether's name and the lines of its description (its targets, then its effect).</summary>

@@ -612,7 +612,14 @@ public sealed class BattleSession
         var slot = CurrentEventSlot;
         int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
+        bool standing = target.Hp > 0;
         target.Hp = Math.Max(0, target.Hp - damage);
+        // A Tech Attack counts its uses and the enemies it fells, as the Tech Attacks screen's Set step shows them.
+        if (_state != null && actor.CharacterId > 0 && _state.Vitals(actor.CharacterId).TechAttacks.TryGetValue(technique, out var attack))
+        {
+            attack.Used++;
+            if (standing && target.Hp == 0) attack.Defeated++;
+        }
         GainBoost(actor, technique, slot);
         _log = $"{actor.Name} follows on {target.Name} for {damage} damage!";
         Settle(actor, slot, extraTurn: false);

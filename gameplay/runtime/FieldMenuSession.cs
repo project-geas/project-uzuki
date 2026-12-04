@@ -69,11 +69,23 @@ public sealed class FieldMenuSession
 
     /// <summary>
     /// Where the Tech Attacks screen stands: its menu (Set, Use T.Pts, Cancel), the Use T.Pts step's list of the
-    /// member's Tech Attacks, or the rows of the chosen one's level, speed and wait.
+    /// member's Tech Attacks, the rows of the chosen one's level, speed and wait, the Select window that asks whether
+    /// to take a row's step, or the line that says the step was taken, waiting for a key; or the Set step's slots, and
+    /// its list of the Tech Attacks to put in the chosen slot.
     /// </summary>
-    private enum TechStep { None, Menu, List, Rows }
+    private enum TechStep { None, Menu, List, Rows, Confirm, Done, Slots, Pick }
     private TechStep _tech;
-    private int _techCursor, _techChoice, _techRow;
+    private int _techCursor, _techChoice, _techRow, _techSlot, _techPick;
+
+    /// <summary>Why the Tech Attack under the Set step's cursor cannot go in the slot, once the player has tried it.</summary>
+    private string _techRefusal = "";
+
+    /// <summary>Whether the Select window's cursor is on its first answer (Yes), and the frames it came in and went out at.</summary>
+    private bool _techYes;
+    private int _selectIn, _selectOut = -1;
+
+    /// <summary>The line that names the change the chosen row makes, as it was asked.</summary>
+    private string _techChange = "";
 
     /// <summary>The Tech Attacks screen's words, as the installation holds them (schema 52).</summary>
     public RetailCatalog.TechMenuText? TechMenu { get; set; }
@@ -420,7 +432,10 @@ public sealed class FieldMenuSession
             int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
             if (_tech == TechStep.Menu) _techCursor = Wrap(_techCursor, TechMenu?.Entries.Length ?? 0);
             else if (_tech == TechStep.List) _techChoice = Wrap(_techChoice, _state.Vitals(EtherUser(Members())).TechAttacks.Count);
-            else _techRow = Wrap(_techRow, 3);
+            else if (_tech == TechStep.Rows) _techRow = Wrap(_techRow, 3);
+            else if (_tech == TechStep.Confirm) _techYes = !_techYes;
+            else if (_tech == TechStep.Slots) _techSlot = Wrap(_techSlot, Slots.Length);
+            else if (_tech == TechStep.Pick) { _techPick = Wrap(_techPick, _state.Vitals(EtherUser(Members())).TechAttacks.Count); _techRefusal = ""; }
             return;
         }
         if (_ether != EtherStep.None && _state != null)
@@ -446,7 +461,30 @@ public sealed class FieldMenuSession
             var techs = _state.Vitals(EtherUser(Members())).TechAttacks;
             switch (_tech)
             {
-                // Use T.Pts opens the member's Tech Attacks; Cancel goes back to the main menu. Set is not built yet.
+                // Set opens the slots; Use T.Pts opens the member's Tech Attacks; Cancel goes back to the main menu.
+                case TechStep.Menu when _techCursor == 0 && techs.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _tech = TechStep.Slots;
+                    _techSlot = 0;
+                    break;
+                case TechStep.Slots:
+                    ConfirmSoundRequested?.Invoke();
+                    _tech = TechStep.Pick;
+                    _techPick = 0;
+                    _techRefusal = "";
+                    break;
+                // A Tech Attack that fits the slot goes in it; one that does not says why.
+                case TechStep.Pick when _techPick < techs.Count:
+                {
+                    var v = _state.Vitals(EtherUser(Members()));
+                    int technique = techs.Keys.ElementAt(_techPick);
+                    _techRefusal = TechRefusal(technique, techs[technique], _techSlot);
+                    if (_techRefusal.Length > 0) break;
+                    ConfirmSoundRequested?.Invoke();
+                    v.Specials[_techSlot] = technique;
+                    _tech = TechStep.Slots;
+                    break;
+                }
                 case TechStep.Menu when _techCursor == 1 && techs.Count > 0:
                     ConfirmSoundRequested?.Invoke();
                     _tech = TechStep.List;
@@ -460,8 +498,26 @@ public sealed class FieldMenuSession
                     _tech = TechStep.Rows;
                     _techRow = 0;
                     break;
+                // A row whose step can be taken, and paid for, asks first; the others take no key.
                 case TechStep.Rows when _techChoice < techs.Count:
-                    ImproveTech(EtherUser(Members()), techs.Keys.ElementAt(_techChoice), _techRow);
+                {
+                    int technique = techs.Keys.ElementAt(_techChoice);
+                    var (cost, open) = TechRows(technique, techs[technique])[_techRow];
+                    if (!open || cost > _state.Vitals(EtherUser(Members())).TechPoints) break;
+                    ConfirmSoundRequested?.Invoke();
+                    _techChange = TechChange(technique, techs[technique], _techRow);
+                    _tech = TechStep.Confirm;
+                    _techYes = true;
+                    _selectIn = _frame;
+                    break;
+                }
+                case TechStep.Confirm:
+                    _selectOut = _frame;
+                    if (_techYes && _techChoice < techs.Count && ImproveTech(EtherUser(Members()), techs.Keys.ElementAt(_techChoice), _techRow)) _tech = TechStep.Done;
+                    else _tech = TechStep.Rows;
+                    break;
+                case TechStep.Done:
+                    _tech = TechStep.List;
                     break;
             }
             return;
@@ -501,7 +557,11 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
-        if (_tech == TechStep.Rows) _tech = TechStep.List;
+        if (_tech == TechStep.Pick) _tech = TechStep.Slots;
+        else if (_tech == TechStep.Slots) _tech = TechStep.Menu;
+        else if (_tech == TechStep.Confirm) { _tech = TechStep.Rows; _selectOut = _frame; }
+        else if (_tech == TechStep.Done) _tech = TechStep.List;
+        else if (_tech == TechStep.Rows) _tech = TechStep.List;
         else if (_tech == TechStep.List) _tech = TechStep.Menu;
         else if (_tech == TechStep.Menu) _tech = TechStep.None;
         else if (_ether == EtherStep.Target) _ether = EtherStep.List;
@@ -590,10 +650,10 @@ public sealed class FieldMenuSession
     private static readonly Vector4 MemberFill = new(0.86f, 0.86f, 0.86f, 1f), ListFill = new(0.57f, 0.62f, 0.68f, 1f), ListColumn = new(0.8f, 0.77f, 0.75f, 1f);
 
     /// <summary>The Ether screen's fills, measured from the longplay (2231 and 2233 s): its menu's, its column's and its list's grey.</summary>
-    /// <summary>The Tech Attacks screen's fills, measured from the longplay (1574 s): the slots' windows, their boxes and the boxes' edges, and UpOK's violet.</summary>
-    private static readonly Vector4 SetListFill = new(0.45f, 0.45f, 0.48f, 1f), SetListBox = new(0.5f, 0.52f, 0.58f, 1f), SetListBoxEdge = new(0.42f, 0.43f, 0.46f, 1f), UpOkColour = new(0.62f, 0.6f, 0.95f, 1f);
+    /// <summary>The Tech Attacks screen's shades, measured from the longplay (1574 s): the slots' boxes, left and right, and their edges, and UpOK's violet.</summary>
+    private static readonly Vector4 SetListBoxLeft = new(0.67f, 0.66f, 0.69f, 1f), SetListBoxRight = new(0.58f, 0.63f, 0.69f, 1f), SetListBoxEdge = new(0.42f, 0.43f, 0.46f, 1f), UpOkColour = new(0.62f, 0.6f, 0.95f, 1f);
 
-    private static readonly Vector4 EtherMenuFill = new(0.53f, 0.57f, 0.65f, 1f), EtherColumn = new(0.86f, 0.82f, 0.85f, 1f), EtherListFill = new(0.6f, 0.58f, 0.62f, 1f), EtherListColumn = new(0.77f, 0.72f, 0.72f, 1f);
+    private static readonly Vector4 EtherColumn = new(0.86f, 0.82f, 0.85f, 1f), EtherListColumn = new(0.77f, 0.72f, 0.72f, 1f);
 
     /// <summary>The main menu's windows in the 512-by-448 frame, placed as the longplay's (2228 s).</summary>
     private void MenuWindows(RetailMenuScreen screen, int steps)
@@ -696,7 +756,7 @@ public sealed class FieldMenuSession
     /// a light line, then a body warm grey at its left and blue-grey at its right, lighter toward its foot, with a red
     /// bar near its left edge and the menus' grid over its right, its squares fading in from the left.
     /// </summary>
-    private static void HelpPanel(RetailMenuScreen screen, string text)
+    private static Vector2 HelpPanel(RetailMenuScreen screen, string text)
     {
         static Vector4 Mix(Vector3 from, Vector3 to, float share) { var c = Vector3.Lerp(from, to, share) / 255f; return new Vector4(c, 1f); }
         for (int column = 0; column < 512; column += 16)
@@ -714,7 +774,7 @@ public sealed class FieldMenuSession
         screen.Quad("", 16, 386, 1, 50, new Vector4(70 / 255f, 40 / 255f, 40 / 255f, 1f));
         // The grid is added faintly over the body, so its dark squares on the left vanish and its light ones on the right show.
         screen.Quad("menu_help_grid", 128, 388, 384, 48, new Vector4(0.12f, 0.13f, 0.15f, 1f), blend: "add");
-        screen.Text(text, 19, 386, edged: true, width: 480, pitch: 25);
+        return screen.Text(text, 19, 386, edged: true, width: 480, pitch: 25);
     }
 
     /// <summary>
@@ -764,15 +824,73 @@ public sealed class FieldMenuSession
         var members = Members();
         if (members.Count == 0) return;
         var white = Vector4.One;
+        var greyed = new Vector4(0.39f, 0.39f, 0.39f, 1f);
         int user = EtherUser(members);
         var v = _state.Vitals(user);
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
         string Label(int index) => index < text.Labels.Length ? text.Labels[index] : "";
         string Name(int technique) => _state.TechniqueTexts is { } texts && technique >= 1 && technique <= texts.Length ? texts[technique - 1].Name.Replace("\u00a1\u00a6", " \u2022 ") : "";
+        string[] Described(int technique) => _state.TechniqueTexts is { } all && technique >= 1 && technique <= all.Length ? all[technique - 1].Description : Array.Empty<string>();
+        bool setting = _tech is TechStep.Slots or TechStep.Pick;
+        var techs = v.TechAttacks.Keys.ToList();
 
-        TitleBand(screen, _tech == TechStep.Menu ? text.Title : text.Title + text.Step);
+        TitleBand(screen, _tech == TechStep.Menu ? text.Title : setting ? text.Title + "/" + (text.Entries.Length > 0 ? text.Entries[0] : "") : text.Title + text.Step);
         PointsBand(screen, Label(0), v.TechPoints);
         MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+
+        // The six slots: the HI two, then the LW four, each with its buttons, its range and the Tech Attack set in it;
+        // on the menu under the tabs, on the Set step 48 higher with the cursor beside the slot.
+        void SetList(string title, float top, int first, int count)
+        {
+            screen.Quad("", 88, top - 15, 190, 15, RetailMenuScreen.TitleColour);
+            screen.Letters(title, 2, top - 15);
+            screen.Window(0, top, 278, 4 + 24 * count);
+            for (int slot = first; slot < first + count; slot++)
+            {
+                float row = top + 2 + 24 * (slot - first);
+                var (far, buttons) = Slots[slot];
+                for (int button = 0; button < buttons.Length; button++) screen.Quad($"menu_button_{buttons[button]}", 14 + 24 * button, row - 2, 22, 24, white);
+                screen.Text(far ? Label(2) : Label(3), 62, row, edged: true);
+                screen.Window(110, row + 1, 165, 21, SetListBoxLeft, SetListBoxRight);
+                screen.Edge(110, row + 1, 165, 21, SetListBoxEdge);
+                if (v.Specials[slot] > 0) screen.Text(Name(v.Specials[slot]), 118, row, edged: true);
+                if (setting && slot == _techSlot) screen.Quad(arrow, 0, row + 2, 16, 16, white);
+            }
+        }
+        float lift = setting ? -48 : 0;
+        if (_tech is TechStep.Menu or TechStep.Slots or TechStep.Pick)
+        {
+            SetList("SetList/HI", 194 + lift, 0, 2);
+            SetList("SetList/LW", 262 + lift, 2, 4);
+        }
+
+        // A Tech Attack's level, speed and wait, each with the T.Pts its next step takes and UpOK where they are enough:
+        // on the Use T.Pts step beside the list, on the Set step under it.
+        void Rows(int technique, float dx, float dy, float width, bool cursor)
+        {
+            var attack = v.TechAttacks[technique];
+            screen.Quad("", 300 + dx, 131 + dy, width - 35, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Set", 272 + dx, 131 + dy);
+            screen.Letters("Lv", 340 + dx, 131 + dy);
+            screen.Letters(Label(0), 371 + dx, 131 + dy);
+            screen.Window(265 + dx, 145 + dy, width, 60);
+            screen.Edge(265 + dx, 145 + dy, width, 60);
+            var rows = TechRows(technique, attack);
+            for (int row = 0; row < 3; row++)
+            {
+                float top = 149 + dy + 18 * row;
+                string name = Label(6 - row);
+                screen.Letters(name, 330 + dx - RetailMenuScreen.LettersWidth(name), top);
+                if (row == 0) screen.Figures(RetailMenuScreen.Pad(attack.Level, 2), 340 + dx, top, large: true, slant: FigureSlant);
+                else if (row == 1) screen.Letters(attack.Speed == RetailTechTable.High ? "HI" : "LW", 340 + dx, top);
+                else { float after = screen.Letters("A", 340 + dx, top); screen.Figures(attack.Wait.ToString(System.Globalization.CultureInfo.InvariantCulture), after, top, large: true, slant: FigureSlant); }
+                var (cost, open) = rows[row];
+                if (open) screen.Figures(RetailMenuScreen.Pad(cost, 4), 371 + dx, top, large: true, slant: FigureSlant);
+                else screen.Text(Label(7), 371 + dx, top - 2, edged: true);
+                if (open && cost <= v.TechPoints) screen.Letters(Label(8), 422 + dx, top, UpOkColour);
+                if (cursor && row == _techRow) screen.Quad(arrow, 266 + dx, top, 16, 16, white);
+            }
+        }
 
         if (_tech == TechStep.Menu)
         {
@@ -781,30 +899,10 @@ public sealed class FieldMenuSession
                 screen.Quad("menu_tab_l1", 8, 140, 28, 20, white);
                 screen.Quad("menu_tab_r1", 476, 140, 28, 20, white);
             }
-            // The six slots: the HI two, then the LW four, each with its buttons, its range and the Tech Attack set in it.
-            void SetList(string title, float top, int first, int count)
-            {
-                screen.Quad("", 88, top - 15, 190, 15, RetailMenuScreen.TitleColour);
-                screen.Letters(title, 2, top - 15);
-                screen.Fill(false, 0, top, 278, 4 + 24 * count, SetListFill);
-                for (int slot = first; slot < first + count; slot++)
-                {
-                    float row = top + 2 + 24 * (slot - first);
-                    var (far, buttons) = Slots[slot];
-                    for (int button = 0; button < buttons.Length; button++) screen.Quad($"menu_button_{buttons[button]}", 14 + 24 * button, row - 2, 22, 24, white);
-                    screen.Text(far ? Label(2) : Label(3), 62, row, edged: true);
-                    screen.Fill(false, 110, row + 1, 165, 21, SetListBox);
-                    screen.Edge(110, row + 1, 165, 21, SetListBoxEdge);
-                    if (v.Specials[slot] > 0) screen.Text(Name(v.Specials[slot]), 118, row, edged: true);
-                }
-            }
-            SetList("SetList/HI", 194, 0, 2);
-            SetList("SetList/LW", 262, 2, 4);
-
             screen.Quad("", 330, 179, 152, 15, RetailMenuScreen.TitleColour);
             screen.Letters("Menu", 300, 179);
             float height = 4 + 24 * text.Entries.Length - 1;
-            screen.Fill(false, 292, 194, 190, height, EtherMenuFill);
+            screen.Window(292, 194, 190, height);
             screen.Fill(false, 293, 196, 15, height - 4, EtherColumn);
             screen.Edge(292, 194, 190, height);
             for (int index = 0; index < text.Entries.Length; index++)
@@ -818,55 +916,135 @@ public sealed class FieldMenuSession
             return;
         }
 
+        if (setting)
+        {
+            // The Set step, as the longplay's (26251 to 26252 s): under the slots, the uses and fells of the Tech Attack
+            // in the slot, or of the one under the list's cursor; at the right the member's Tech Attacks with how many
+            // slots hold each, those that cannot go in the chosen slot greyed, and under it the one under the cursor.
+            int? shown = _tech == TechStep.Pick && _techPick < techs.Count ? techs[_techPick] : v.Specials[_techSlot] > 0 ? v.Specials[_techSlot] : null;
+            screen.Window(0, 315, 283, 50);
+            screen.Edge(0, 315, 283, 50);
+            string used = "Times Used", felled = "Number Defeated";
+            screen.Text(used, 163 - screen.TextWidth(used), 318, edged: true);
+            screen.Text(felled, 166 - screen.TextWidth(felled), 342, edged: true);
+            if (shown is { } counted && v.TechAttacks.TryGetValue(counted, out var tally))
+            {
+                screen.Figures(RetailMenuScreen.Pad(tally.Used, 5), 215, 320, large: true, slant: FigureSlant);
+                screen.Figures(RetailMenuScreen.Pad(tally.Defeated, 5), 215, 344, large: true, slant: FigureSlant);
+            }
+            else
+            {
+                screen.Text("-----", 215, 318, edged: true);
+                screen.Text("-----", 215, 342, edged: true);
+            }
+
+            screen.Quad("", 330, 130, 173, 15, RetailMenuScreen.TitleColour);
+            screen.Letters(Label(1), 296, 130);
+            screen.Letters("Eqp", 468, 130);
+            screen.Window(289, 145, 214, 123);
+            screen.Edge(289, 145, 214, 123);
+            for (int index = 0; index < techs.Count && index < 5; index++)
+            {
+                float top = 150 + 24 * index;
+                Vector4? tint = _tech == TechStep.Pick && TechRefusal(techs[index], v.TechAttacks[techs[index]], _techSlot).Length > 0 ? greyed : null;
+                screen.Text(Name(techs[index]), 308, top, tint, edged: true);
+                string held = v.Specials.Count(slot => slot == techs[index]).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                screen.Text(held, 485 - screen.TextWidth(held), top, tint, edged: true);
+                if (_tech == TechStep.Pick && index == _techPick) screen.Quad(arrow, 291, top + 2, 16, 16, white);
+            }
+            if (_tech == TechStep.Pick && _techPick < techs.Count)
+            {
+                Rows(techs[_techPick], 24, 146, 214, cursor: false);
+                HelpPanel(screen, _techRefusal.Length > 0 ? _techRefusal : string.Join("\n", Described(techs[_techPick])));
+            }
+            else HelpPanel(screen, text.SlotHelp.Length > 1 ? text.SlotHelp[_techSlot < 2 ? 0 : 1] : "");
+            return;
+        }
+
         // The member's Tech Attacks.
         screen.Quad("", 68, 131, 161, 15, RetailMenuScreen.TitleColour);
         screen.Letters(Label(1), 40, 131);
-        screen.Fill(false, 32, 145, 197, 194, EtherListFill);
+        screen.Window(32, 145, 197, 194);
         screen.Fill(false, 33, 147, 15, 190, EtherListColumn);
         screen.Edge(32, 145, 197, 194);
-        var techs = v.TechAttacks.Keys.ToList();
+        // While the line that names a taken step waits, the list stands greyed.
+        Vector4? listTint = _tech == TechStep.Done ? greyed : null;
         for (int index = 0; index < techs.Count && index < 8; index++)
         {
             float top = 148 + 24 * index;
-            screen.Text(Name(techs[index]), 50, top, edged: true);
-            if (index == _techChoice && _tech == TechStep.List) screen.Quad(arrow, 34, top + 2, 16, 16, white);
+            screen.Text(Name(techs[index]), 50, top, listTint, edged: true);
+            if (index == _techChoice) screen.Quad(arrow, 34, top + 2, 16, 16, white);
         }
         if (_techChoice >= techs.Count) return;
         int chosen = techs[_techChoice];
-        var attack = v.TechAttacks[chosen];
-
-        // The chosen one's level, speed and wait, each with the T.Pts its next step takes and UpOK where they are enough.
-        screen.Quad("", 300, 131, 202, 15, RetailMenuScreen.TitleColour);
-        screen.Letters("Set", 272, 131);
-        screen.Letters("Lv", 340, 131);
-        screen.Letters(Label(0), 371, 131);
-        screen.Fill(false, 265, 145, 237, 60, EtherListFill);
-        screen.Edge(265, 145, 237, 60);
-        var rows = TechRows(chosen, attack);
-        for (int row = 0; row < 3; row++)
-        {
-            float top = 149 + 18 * row;
-            string name = Label(6 - row);
-            screen.Letters(name, 330 - RetailMenuScreen.LettersWidth(name), top);
-            string level = row switch { 0 => RetailMenuScreen.Pad(attack.Level, 2), 1 => attack.Speed == RetailTechTable.High ? "HI" : "LW", _ => "A" + attack.Wait };
-            if (row == 0) screen.Figures(level, 340, top, large: true, slant: FigureSlant);
-            else if (row == 1) screen.Letters(level, 340, top);
-            else { float after = screen.Letters("A", 340, top); screen.Figures(attack.Wait.ToString(System.Globalization.CultureInfo.InvariantCulture), after, top, large: true, slant: FigureSlant); }
-            var (cost, open) = rows[row];
-            if (open) screen.Figures(RetailMenuScreen.Pad(cost, 4), 371, top, large: true, slant: FigureSlant);
-            else screen.Text(Label(7), 371, top - 2, edged: true);
-            if (open && cost <= v.TechPoints) screen.Letters(Label(8), 418, top, UpOkColour);
-            if (_tech == TechStep.Rows && row == _techRow) screen.Quad(arrow, 266, top, 16, 16, white);
-        }
+        Rows(chosen, 0, 0, 237, _tech is TechStep.Rows or TechStep.Confirm);
 
         // The help: the chosen one's description, or what the row under the cursor would do.
-        var described = _state.TechniqueTexts is { } all && chosen <= all.Length ? all[chosen - 1].Description : Array.Empty<string>();
-        if (_tech == TechStep.List) { HelpPanel(screen, string.Join("\n", described)); return; }
-        var (rowCost, rowOpen) = rows[_techRow];
+        SelectWindow(screen, text);
+        if (_tech == TechStep.List) { HelpPanel(screen, string.Join("\n", Described(chosen))); return; }
+        if (_tech is TechStep.Confirm or TechStep.Done)
+        {
+            var end = HelpPanel(screen, _techChange);
+            if (_tech == TechStep.Done) screen.Quad($"menu_marker_{_frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, white);
+            return;
+        }
+        var (rowCost, rowOpen) = TechRows(chosen, v.TechAttacks[chosen])[_techRow];
         string helpLine = !rowOpen ? Name(chosen) + text.Limit
             : rowCost > v.TechPoints ? text.Short
             : (text.Improvements.Length > 0 ? text.Improvements[0] : "") + "\n" + (text.Improvements.Length > _techRow + 1 ? text.Improvements[_techRow + 1] : "");
         HelpPanel(screen, helpLine);
+    }
+
+    /// <summary>
+    /// Why a Tech Attack cannot go in slot <paramref name="slot"/>, or "" when it can: a HI slot takes only a HI speed
+    /// (MenuTecTypeCheck), and every slot only its own range (MenuTecTrgCheck).
+    /// </summary>
+    private string TechRefusal(int technique, GameState.TechAttack attack, int slot)
+    {
+        if (TechMenu is not { Refusals.Length: >= 3 } text || _state?.Units is not { } units) return "";
+        bool slow = slot < 2 && attack.Speed != RetailTechTable.High;
+        bool reach = units.Far(technique) != Slots[slot].Far;
+        return slow && reach ? string.Join("\n", text.Refusals[1]) : slow ? string.Join("\n", text.Refusals[0]) : reach ? string.Join("\n", text.Refusals[2]) : "";
+    }
+
+    /// <summary>
+    /// The line that names what a row's step changes, as the longplay's (1565 s): the row's name in capitals, the words
+    /// that join it, and what it becomes (the next level, HI, or the next wait).
+    /// </summary>
+    private string TechChange(int technique, GameState.TechAttack attack, int row)
+    {
+        if (TechMenu is not { } text) return "";
+        string name = 6 - row < text.Labels.Length ? text.Labels[6 - row].ToUpperInvariant() : "";
+        string becomes = row switch { 0 => (attack.Level + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), 1 => "HI", _ => "A" + (attack.Wait - 1) };
+        return name + text.Changed + becomes + ".";
+    }
+
+    /// <summary>
+    /// The Select window that asks whether to take a row's step, placed as the longplay's (1564.8 to 1566 s): 166 wide at
+    /// 290, 240 under its title band, with the question over a line and the answers under it. It comes in from the right,
+    /// closing a third of the way to its place each 30 Hz step, and leaves the same way.
+    /// </summary>
+    private void SelectWindow(RetailMenuScreen screen, RetailCatalog.TechMenuText text)
+    {
+        const float Place = 290f, Away = 540f;
+        float x;
+        if (_tech == TechStep.Confirm) x = Place + (Away - Place) * MathF.Pow(2f / 3f, (_frame - _selectIn) / 2);
+        else if (_selectOut >= 0 && _frame - _selectOut < 24) x = Away - (Away - Place) * MathF.Pow(2f / 3f, (_frame - _selectOut) / 2);
+        else return;
+        if (x >= 512f) return;
+        var white = Vector4.One;
+        screen.Quad("", x + 40, 225, 126, 15, RetailMenuScreen.TitleColour);
+        screen.Letters(text.Select.Length > 0 ? text.Select[0] : "", x + 6, 225);
+        screen.Window(x, 240, 166, 100);
+        screen.Edge(x, 240, 166, 100);
+        screen.Quad("", x + 2, 277, 162, 1, new Vector4(0.62f, 0.62f, 0.64f, 1f));
+        screen.Text(text.Question.Trim(), x + 36, 245, edged: true);
+        for (int answer = 1; answer < text.Select.Length && answer <= 2; answer++)
+        {
+            float top = 292 + 24 * (answer - 1);
+            screen.Text(text.Select[answer], x + 68, top, edged: true);
+            if (_tech == TechStep.Confirm && _techYes == (answer == 1)) screen.Quad($"menu_arrow_{_frame / 4 % 8}", x + 52, top + 2, 16, 16, white);
+        }
     }
 
     /// <summary>
@@ -923,7 +1101,7 @@ public sealed class FieldMenuSession
             screen.Quad("", 240, 176, 95, 15, RetailMenuScreen.TitleColour);
             screen.Letters("Menu", 200, 176);
             float height = 4 + 24 * text.Entries.Length - 1;
-            screen.Fill(false, 192, 191, 143, height, EtherMenuFill);
+            screen.Window(192, 191, 143, height);
             screen.Fill(false, 193, 193, 15, height - 4, EtherColumn);
             screen.Edge(192, 191, 143, height);
             for (int index = 0; index < text.Entries.Length; index++)
@@ -953,7 +1131,7 @@ public sealed class FieldMenuSession
         screen.Quad("", 313, 130, 189, 15, RetailMenuScreen.TitleColour);
         screen.Letters("List", 281, 130);
         screen.Letters("Ep", 466, 130);
-        screen.Fill(false, 273, 145, 229, 219, EtherListFill);
+        screen.Window(273, 145, 229, 219);
         screen.Fill(false, 274, 147, 15, 215, EtherListColumn);
         screen.Edge(273, 145, 229, 219);
         var ethers = v.Ethers;
