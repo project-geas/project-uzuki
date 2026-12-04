@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 60;
+    public const int Schema = 61;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -1003,6 +1003,8 @@ public sealed class RetailInstallation
             }
         }
         byte[] defaults = data.Read("simajiri/esp/default.esp");
+        // The field's own bank (sresLoadCfMemory: esp/cf_def.esp, list 15), which the save point's glow wears.
+        byte[] fieldBank = data.Read("simajiri/esp/cf_def.esp");
         foreach (int number in numbers)
         {
             if (number < 0 || (number + 1) * 16 > table.Length) continue;
@@ -1018,14 +1020,8 @@ public sealed class RetailInstallation
             string source = variant == 0 ? name : System.Text.Encoding.Latin1.GetString(table, (number - variant) * 16, 16).TrimEnd('\0');
             string member = $"simajiri/esd/{source}.esd";
             if (!data.Contains(member)) continue;
-            var banks = new Dictionary<int, byte[]> { [1] = defaults };
-            // The reloader's nine lists (2 to 10, three for each of its three users: sresDataMapping) hold the packs the
-            // running effects came in; the field's effects wear their pack through its third user's lists (8 to 10).
-            if (owners.TryGetValue(source + ".esd", out var owner))
-            {
-                byte[] pack = data.Read(owner);
-                for (int list = 2; list <= 10; list++) banks[list] = pack;
-            }
+            var banks = new Dictionary<int, byte[]> { [RetailEffect.CommonList] = defaults, [RetailEffect.FieldList] = fieldBank };
+            if (owners.TryGetValue(source + ".esd", out var owner)) banks[RetailEffect.OwnList] = data.Read(owner);
             var effect = RetailEffect.Read(data.Read(member), name, banks, variant);
             Directory.CreateDirectory(Path.Combine(stage, "effect", name));
             foreach (var picture in effect.Pictures)

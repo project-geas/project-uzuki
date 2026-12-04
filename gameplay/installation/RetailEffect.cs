@@ -247,14 +247,29 @@ public sealed class RetailEffect
     /// <param name="data">The bytes of the file of the effect.</param>
     /// <param name="name">The effect's name, as the retail names it ("ef10001").</param>
     /// <param name="banks">
-    /// The banks of pictures the battle loads, by the number of the list a reference's high byte chooses
-    /// (sresDataMapping): a picture the effect's own file does not hold is looked up in the bank of its list, and
+    /// The banks of pictures the game loads, by the number of their list (sresDataMapping, <see cref="ListOf"/>): a
+    /// picture the effect's own file does not hold is looked up in the bank of the list its reference chooses, and
     /// kept under its whole reference.
     /// </param>
     /// <param name="variant">
     /// Which of the effects a shared file holds: a script that opens on a list of scheduler records runs the record
     /// at this place in the list (the retail's effects 2600 to 2611 all run def001.esd, the first its record 0).
     /// </param>
+    /// <summary>The list of the common bank (default.esp), of the effect's own pack, of the other bank and of the field's (cf_def.esp).</summary>
+    public const int CommonList = 0, OwnList = 2, OtherList = 14, FieldList = 15;
+
+    /// <summary>
+    /// The list a picture's reference looks in, by the flags of its high byte (svGetImageListItem): 0x100 the common
+    /// bank, 0x200, 0x400 and 0x1000 the effect's own pack, 0x800 the field's bank, and none of them the other bank.
+    /// The low byte is the picture's number in it.
+    /// </summary>
+    public static int ListOf(int reference) =>
+        (reference & 0x100) != 0 ? CommonList
+        : (reference & 0x600) != 0 ? OwnList
+        : (reference & 0x800) != 0 ? FieldList
+        : (reference & 0x1000) != 0 ? OwnList
+        : OtherList;
+
     public static RetailEffect Read(byte[] data, string name, IReadOnlyDictionary<int, byte[]>? banks = null, int variant = 0)
     {
         ushort[] words = Array.Empty<ushort>();
@@ -287,15 +302,15 @@ public sealed class RetailEffect
                 foreach (Worn worn in line.Worn)
                 {
                     if (!(worn.Image != None && worn.Table != None && pictures.ContainsKey(worn.Image) && colours.ContainsKey(worn.Table))
-                        && worn.Picture >> 8 == worn.Colours >> 8 && banks != null && banks.TryGetValue(worn.Picture >> 8, out var bank))
+                        && ListOf(worn.Picture) == ListOf(worn.Colours) && banks != null && banks.TryGetValue(ListOf(worn.Picture), out var bank))
                     {
-                        if (!banked.TryGetValue(worn.Picture >> 8, out var held))
+                        if (!banked.TryGetValue(ListOf(worn.Picture), out var held))
                         {
                             held = (new(), new());
                             foreach (Chunk chunk in Chunks(bank))
                                 if (chunk.Kind is PictureKind or PackedPictureKind) held.Pictures[chunk.Id] = (chunk.Width, chunk.Height, chunk.Bits, chunk.Data);
                                 else if (chunk.Kind == ColourKind) held.Colours[chunk.Id] = chunk.Data;
-                            banked[worn.Picture >> 8] = held;
+                            banked[ListOf(worn.Picture)] = held;
                         }
                         if (held.Pictures.TryGetValue(worn.Picture & 0xff, out var shown) && held.Colours.TryGetValue(worn.Colours & 0xff, out var tinted))
                         {
