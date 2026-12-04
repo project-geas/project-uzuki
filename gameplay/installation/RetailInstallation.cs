@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 69;
+    public const int Schema = 70;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -718,6 +718,10 @@ public sealed class RetailInstallation
                     }
                     File.WriteAllLines(Path.Combine(stage, "battle", "decorations.txt"), decorations);
                     files["battle/decorations"] = "battle/decorations.txt";
+                    // The effects that dim the battle while they play, a number a line.
+                    File.WriteAllLines(Path.Combine(stage, "battle", "dimming.txt"),
+                        RetailEffect.Dimming(executable).Select(effect => effect.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                    files["battle/dimming"] = "battle/dimming.txt";
                     for (int boss = 151; boss <= 186; boss++) effects.Add(Wol.Games.Saga.Runtime.BattleSession.BossDeathEffect(boss));
                     // The field's aim cursor (DrawActiveCursol): 0x2e2 round what can be shot, 0x2e3 round the aimed one.
                     effects.Add(0x2e2);

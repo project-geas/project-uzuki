@@ -252,6 +252,8 @@ public sealed class FieldMapState
         public bool Shown { get; set; }
         /// <summary>Whether the effect moves on every other frame, as the battle's own motions do.</summary>
         public bool Battle { get; init; }
+        /// <summary>Whether the effect dims the battle until it ends (<see cref="StepDimming"/>).</summary>
+        public bool Dims { get; set; }
         /// <summary>Portable billboard group id in <see cref="IPortableFieldPresentation"/>.</summary>
         public string GroupId { get; init; } = "";
         /// <summary>Godot-free particle simulation driving this effect.</summary>
@@ -1399,9 +1401,47 @@ public sealed class FieldMapState
         };
         effect.Sim.Rewind();
         effect.Sim.Shown = true;
+        if (_catalog.Dims(number)) { effect.Dims = true; _dimming = 1; }
         var key = new object();
         _effects[key] = effect;
         _battleEffects.Add(key);
+    }
+
+    /// <summary>The way the battle's light goes (1 darker, 2 back, 0 as it is) and its steps toward the dark, of 20.</summary>
+    private int _dimming, _dimSteps;
+
+    /// <summary>
+    /// One battle step of the light an effect dims (sdvExecAmbient): an effect that dims takes the map's colour and the
+    /// studio's ambient light to half over twenty steps, and they come back over twenty as it ends (scWaitParseEftScript).
+    /// </summary>
+    private void StepDimming()
+    {
+        foreach (var key in _battleEffects)
+            if (_effects.TryGetValue(key, out var effect) && effect.Dims && effect.Sim.Ended) { effect.Dims = false; _dimming = 2; }
+        if (_dimming == 1)
+        {
+            if (_dimSteps >= 20) { _dimming = 0; return; }
+            _dimSteps++;
+        }
+        else if (_dimming == 2)
+        {
+            if (_dimSteps <= 0) { _dimming = 0; return; }
+            _dimSteps--;
+        }
+        else return;
+        ShowDimming();
+    }
+
+    /// <summary>The map's colour and the actors' ambient light as the dimming leaves them.</summary>
+    private void ShowDimming()
+    {
+        if (_portableField == null) return;
+        float share = 1f - 0.5f * _dimSteps / 20f;
+        // The map's colour multiplies the values the screen shows (nmlModelSetMulColor), so it is passed as one.
+        byte shown = (byte)MathF.Round(share * 255f);
+        _portableField.SetFieldLight(new Rgba32(shown, shown, shown, 255));
+        var light = VertexLight(StudioLight);
+        _portableField.SetVertexLight(light with { Ambient = light.Ambient * share });
     }
 
     /// <summary>The effects the battle has started, which leave with it.</summary>
@@ -1518,6 +1558,8 @@ public sealed class FieldMapState
         foreach (var key in _battleEffects)
             if (_effects.Remove(key, out var ended)) { _portableField.ClearEffectBillboards(ended.GroupId); ended.Sim.RemoveModels(_portableField); }
         _battleEffects.Clear();
+        if (_dimSteps > 0) { _dimSteps = 0; ShowDimming(); }
+        _dimming = 0;
         // The player stands in the field's own idle again.
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
             && _rigs.TryGetValue(_playerId.ToString(), out var playerRig) && RetailJoint.SkeletonMatches(idle.Name, playerRig.Skeleton))
@@ -3351,6 +3393,8 @@ public sealed class FieldMapState
     {
         if (_portableField == null || _catalog == null) return;
         _effectFrame++;
+        // The battle's light steps with its effects (sefExecScheduler runs sdvExecAmbient first).
+        if (_effectFrame % 2 != 0 && (_dimming != 0 || _dimSteps > 0)) StepDimming();
         foreach (var effect in _effects.Values)
         {
             // The battle steps its effects thirty times a second, as it steps its units' motions.

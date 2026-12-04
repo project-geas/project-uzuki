@@ -350,6 +350,55 @@ public sealed class RetailEffect
     public const int CommonList = 0, OwnList = 2, OtherList = 14, FieldList = 15;
 
     /// <summary>
+    /// The effects that dim the battle while they play (scSetAmbient as a script's EFFECT starts one, and
+    /// sdvSetAmbStateSub): those srsAnalyzeEftNo counts as kind 14, and 2853, but none of 2300 to 2481. srsAnalyzeEftNo
+    /// counts by ranges: 2600 to 2661 kind 0, 2800 to 2999 kind 2, 600 to 999 kind 15, 1000 to 1999 kind 16, 2000 to 2218
+    /// kind 14; then the twelve characters' rows of the table at 0x411208 (the character and four ranges: its techniques
+    /// kind 2, its specials and its combos kind 14, its decorations kind 2); then the 161 rows of the table at 0x4112e0
+    /// (a number and a range: kind 11 below number 0x97 or from effect 2680, else 14). Anything else is kind 14.
+    /// </summary>
+    public static IEnumerable<int> Dimming(RetailExecutable executable)
+    {
+        var characters = new short[12][];
+        for (int row = 0; row < 12; row++)
+        {
+            characters[row] = new short[9];
+            byte[] words = executable.Data(0x411208 + (uint)row * 18, 18);
+            for (int i = 0; i < 9; i++) characters[row][i] = BitConverter.ToInt16(words, i * 2);
+        }
+        var others = new short[161][];
+        for (int row = 0; row < 161; row++)
+        {
+            others[row] = new short[3];
+            byte[] words = executable.Data(0x4112e0 + (uint)row * 6, 6);
+            for (int i = 0; i < 3; i++) others[row][i] = BitConverter.ToInt16(words, i * 2);
+        }
+        int Kind(int effect)
+        {
+            if (effect - 1 >= 0xbff || effect >= 0xbe2) return 14;
+            if (effect is >= 2600 and <= 2661) return 0;
+            if (effect is >= 2800 and <= 2999) return 2;
+            if (effect is >= 600 and <= 999) return 15;
+            if (effect is >= 2200 and <= 2217) return 14;
+            if (effect is >= 1000 and <= 1999) return 16;
+            if (effect is >= 2000 and <= 2218) return 14;
+            foreach (short[] row in characters)
+            {
+                if (effect >= row[1] && effect <= row[2]) return 2;
+                if (effect >= row[3] && effect <= row[4]) return 14;
+                if (effect >= row[5] && effect <= row[6]) return 14;
+                if (effect >= row[7] && effect <= row[8]) return 2;
+            }
+            foreach (short[] row in others)
+                if (effect >= row[1] && effect <= row[2])
+                    return row[0] < 0x97 || effect >= 0xa78 ? 11 : 14;
+            return 14;
+        }
+        for (int effect = 1; effect < 0xc00; effect++)
+            if ((Kind(effect) == 14 || effect == 2853) && effect is not (>= 2300 and <= 2481)) yield return effect;
+    }
+
+    /// <summary>
     /// The list a picture's reference looks in, by the flags of its high byte (svGetImageListItem): 0x100 the common
     /// bank, 0x200, 0x400 and 0x1000 the effect's own pack, 0x800 the field's bank, and none of them the other bank.
     /// The low byte is the picture's number in it.

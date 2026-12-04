@@ -68,6 +68,8 @@ public sealed class EffectSimulation
     public int Flags { get; set; }
     public int Particles => _lines.Sum(running => running.Count);
     public int Frames => _frame;
+    /// <summary>Whether the effect has played out (sefIsDeadSchduler): it began, every line started and none is left.</summary>
+    public bool Ended => _running && _lines.Count == 0 && Definition != null && _started.Count == Definition.Slots.Sum(slot => slot.Lines.Count);
     public IReadOnlyList<EffectSprite> Sprites => _sprites;
     /// <summary>The particles drawn as models this frame.</summary>
     public IReadOnlyList<EffectModelParticle> ModelParticles => _models;

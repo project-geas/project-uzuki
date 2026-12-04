@@ -241,6 +241,13 @@ public sealed class RetailCatalog : IDisposable
     /// (scenarioBatExecPhase20, with motion 40) is kind 1, Shion's 2504 (deso04), which holds no camera, so the longplay
     /// keeps the command view while she charges (944.3–945.27 s).
     /// </summary>
+    /// <summary>
+    /// Whether effect <paramref name="effect"/> dims the battle while it plays (scSetAmbient): the installation lists the
+    /// effects srsAnalyzeEftNo counts so, Shion's specials and combos (7 to 14) among them but not her techniques.
+    /// </summary>
+    public bool Dims(int effect) => InstalledPath("battle/dimming") is { } path
+        && File.ReadLines(path).Contains(effect.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
     public int Decoration(int character, int kind) => kind is 0 or 1 && InstalledPath("battle/decorations") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split(' ')).Where(row => row.Length == 3 && row[0] == character.ToString(System.Globalization.CultureInfo.InvariantCulture))
             .Select(row => int.Parse(row[kind + 1], System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault()
