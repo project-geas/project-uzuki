@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 77;
+    public const int Schema = 80;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1104,6 +1104,27 @@ public sealed class RetailInstallation
         // still be shown or hidden on its own.
         var packed = new Dictionary<string, Wol.Engine.Imaging.RasterImage>(StringComparer.Ordinal);
         var surfaces = converted.Surfaces.Count > RetailModel.MaxMeshSurfaces ? RetailModel.Packed(converted.Surfaces, pictures, packed) : converted.Surfaces;
+        // A surface with a reflection is drawn from a picture holding its own window and, beside it, the window it
+        // reflects, as the retail's sheet holds both: its coordinates move into its own window's place, and the
+        // reflection's place goes with it.
+        foreach (var surface in surfaces)
+        {
+            if (surface.Reflection == null || surface.TextureName.Length == 0) continue;
+            string name = surface.TextureName + "+reflection";
+            Wol.Engine.Imaging.RasterImage both;
+            RetailSheet.WindowPlace[] places;
+            try { both = pictures.Packed(new[] { surface.Texture, surface.Reflection }, out places); }
+            catch (Exception error) when (error is InvalidDataException or NotSupportedException) { continue; }
+            float width = both.Width, height = both.Height;
+            for (int vertex = 0; vertex < surface.Uv.Count; vertex++)
+            {
+                var coordinate = surface.Uv[vertex];
+                surface.Uv[vertex] = new System.Numerics.Vector2((places[0].X + coordinate.X * places[0].Width) / width, (places[0].Y + coordinate.Y * places[0].Height) / height);
+            }
+            surface.ReflectionWindow = new System.Numerics.Vector4(places[1].X / width, places[1].Width / width, places[1].Y / height, places[1].Height / height);
+            surface.TextureName = name;
+            packed[name] = both;
+        }
         var drawn = new HashSet<string>(StringComparer.Ordinal);
         var plain = new HashSet<string>(StringComparer.Ordinal);
         int index = 0;

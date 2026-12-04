@@ -84,6 +84,13 @@ public static class RetailModel
     /// <summary>The material flag that gives a group a specular colour, and where the colour is.</summary>
     private const int SpecularFlag = 0x8, MaterialSpecular = 0xf0;
 
+    /// <summary>
+    /// The material flag that draws a group a second time with a reflection (nmlPacketAddReflectParam): the texture
+    /// registers and clamp of the picture it reflects, and the strength it is added with (times 128, the vertex colour
+    /// of that pass).
+    /// </summary>
+    private const int ReflectionFlag = 0x1000, ReflectionTexture = 0x138, ReflectionClamp = 0x148, ReflectionStrength = 0xfc;
+
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
 
@@ -245,18 +252,19 @@ public static class RetailModel
         var drawn = new List<string>();
         for (int index = 0; index < groups.Count; index++)
         {
-            // Specular-only overlay groups (e.g. eye cornea lenses with 0% diffuse opacity) carry no diffuse surface.
+            // A group of no opacity draws nothing: the retail blends it by its opacity, so even its specular light is
+            // lost (an eye's cornea, lenz_L/R, specular 4.0; the longplay's irises show no white, 1006.9 s).
             if (groups[index].Alpha <= 0.001f) continue;
             foreach (var part in groups[index].Parts)
             {
                 int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
-                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}|{part.Specular}";
+                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}|{part.Specular}|{(groups[index].Reflection != null ? "reflect" + index : "")}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none, unless its part is one
                     // the scripts hide by number, which it names instead.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Specular = part.Specular, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Specular = part.Specular, Reflection = groups[index].Reflection, ReflectionStrength = groups[index].ReflectionStrength, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -336,7 +344,7 @@ public static class RetailModel
                 {
                     var first = packed[index]; var second = packed[index + 1];
                     if (first.TextureName.Length == 0 || second.TextureName.Length == 0 || first.Group != second.Group) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge || first.Specular != second.Specular) continue;
+                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge || first.Specular != second.Specular || first.Reflection != null || second.Reflection != null) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -583,6 +591,16 @@ public static class RetailModel
         public Vector3 Specular { get; init; }
 
         /// <summary>
+        /// The picture the group reflects, null for none: the retail draws its strips again with it, the coordinates the
+        /// eye's direction reflected about the normal, x and y taken from -1..1 to the picture's 0..1 (its lit program's
+        /// 0x1d40), and adds it times <see cref="ReflectionStrength"/>. Shion's eyes reflect a 64 by 64 window.
+        /// </summary>
+        public Texture? Reflection { get; init; }
+
+        /// <summary>The share of the reflected picture the group adds (material +0xfc; Shion's eyes 0.2).</summary>
+        public float ReflectionStrength { get; init; }
+
+        /// <summary>
         /// The runs of strips the group is drawn in: each with the material in force while it is drawn, because a
         /// material batch in the model's own stream switches the texture in the middle of a block.
         /// </summary>
@@ -697,6 +715,15 @@ public static class RetailModel
 
         /// <summary>The surface's specular colour (<see cref="Group.Specular"/>), zero for none.</summary>
         public Vector3 Specular { get; init; }
+
+        /// <summary>The picture the surface reflects (<see cref="Group.Reflection"/>), null for none; the installation packs it beside the surface's own.</summary>
+        public Texture? Reflection { get; init; }
+
+        /// <summary>The share of the reflection the surface adds (<see cref="Group.ReflectionStrength"/>).</summary>
+        public float ReflectionStrength { get; init; }
+
+        /// <summary>Where the reflection lies in the surface's picture, as fractions of it: x, width, y, height. Zero for none.</summary>
+        public Vector4 ReflectionWindow { get; set; }
 
         /// <summary>The texture registers the surface is drawn with.</summary>
         public Texture Texture { get; init; } = new();
@@ -893,6 +920,10 @@ public static class RetailModel
             Matrices = matrices,
             Bones = Bones(matrices),
             SoftEdge = (flags & SoftEdgeFlag) == 0 ? 0 : (flags & SolidSoftEdgeFlag) != 0 ? 0x7f : 0x75,
+            Reflection = (flags & ReflectionFlag) == 0 ? null : BuildTexture(
+                (ulong)(uint)Word(model, offset + ReflectionTexture + 4) << 32 | (uint)Word(model, offset + ReflectionTexture),
+                (ulong)(uint)Word(model, offset + ReflectionClamp + 4) << 32 | (uint)Word(model, offset + ReflectionClamp), 0),
+            ReflectionStrength = (flags & ReflectionFlag) == 0 ? 0f : Float(model, offset + ReflectionStrength),
         };
         var part = new Part
         {
@@ -1372,6 +1403,8 @@ public static class RetailModel
                 LightNormals = vertexLit ? normals : null,
                 LightDiffuse = vertexLit && src.Diffuse != Vector3.One ? src.Diffuse : null,
                 LightSpecular = vertexLit && src.Specular != Vector3.Zero ? src.Specular : null,
+                ReflectionWindow = vertexLit && src.ReflectionWindow != Vector4.Zero ? src.ReflectionWindow : null,
+                ReflectionStrength = src.ReflectionStrength,
                 Uvs = uvs,
                 WrapU = src.WrapU,
                 WrapV = src.WrapV,
