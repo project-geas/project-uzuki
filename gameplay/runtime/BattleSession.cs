@@ -1043,14 +1043,11 @@ public sealed class BattleSession
         bool deferred = kills && _party.Contains(actor);
         if (deferred && !_felled.Contains(target)) _felled.Add(target);
         else if (kills && !deferred) ShowFall(target);
-        // A kill in the points slot names its multiplier on the banner (battleExecDead).
-        int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
         if (returns) ShowReturn(actor, technique);
         _shows.Enqueue((0, null, 0, null, 0, () =>
         {
             if (!kills) Play(target, 1, loop: true);
             else if (!deferred) Leave(target);
-            if (!target.Alive && pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
         }));
     }
 
@@ -1063,12 +1060,16 @@ public sealed class BattleSession
     /// </summary>
     private void ShowFall(BattleCombatant target)
     {
+        // A kill in the points slot names its multiplier on the banner as the unit falls (battleExecDead): the
+        // longplay's POINT ×02 comes up as Drone M falls after Shion's combo (951 s), the HI-CRITICAL banner before it.
+        int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
         string[]? models = _catalog?.BattleModels();
         var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
         _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
         {
             Play(target, 6);
             if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
+            if (pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
         }));
     }
 

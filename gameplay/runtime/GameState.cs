@@ -464,7 +464,8 @@ public sealed class GameState
         _vitals.Clear();
         _location = 0;
         _mask = 0;
-        Gold = 0;
+        // A new game's purse starts at 1000 (PartyDataInit), as the longplay's tutorial result shows it.
+        Gold = 1000;
         PlaySeconds = 0;
         MenuLocked = false;
         ShootEnabled = true;

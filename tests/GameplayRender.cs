@@ -41,7 +41,8 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-1-title.png"), "Title");
 
             // 2. Enter Place 210 via a temporary save slot so TitleSequence enters Stage.Field cleanly
-            title.Field.State.AddGold(500);
+            // The game starts as a new game does (PartyDataInit), its purse at 1000 as the longplay's tutorial result shows.
+            title.Field.State.Reset();
             title.Field.State.AddItem(1, 3);
             title.Field.State.PartyMembers[0].Character = 1;
             title.Field.State.PartyMembers[1].Character = 2;
@@ -156,15 +157,6 @@ public partial class GameplayRender : Node
             Press("ps_circle"); await Frames(3);
             Press("ps_cross"); await Frames(3);
             if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close the Save screen.");
-
-            // 3. Open Casino Poker UI cleanly from Field and deal a hand
-            var poker = title.Session.Poker;
-            poker.Open(title.Field.State);
-            poker.Deal();
-            await Frames(4);
-            await Capture(Path.Combine(outDir, "saga-live-4-poker.png"), "Poker");
-            poker.Close();
-            await Frames(2);
 
             // 4. Enter Woglinde Place 240, verify camera-zone switching while walking across zones
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 240, 1);
@@ -339,6 +331,15 @@ public partial class GameplayRender : Node
             for (int wait = 0; wait < 120 && title.Session.Battle.Busy; wait++) await Frames(1);
             if (title.Session.Battle.Busy) throw new InvalidOperationException("The result screen should close from its last page.");
 
+            // 8. Open Casino Poker UI cleanly and deal a hand. It comes after the battle, whose result shows the purse
+            // a new game starts with, as the longplay's does; the deal's bet comes out of it.
+            var poker = title.Session.Poker;
+            poker.Open(title.Field.State);
+            poker.Deal();
+            await Frames(4);
+            await Capture(Path.Combine(outDir, "saga-live-4-poker.png"), "Poker");
+            poker.Close();
+            await Frames(2);
 
             // Clean up temp save
             if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));
