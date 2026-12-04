@@ -2020,6 +2020,24 @@ public sealed class FieldMapState
     /// <summary>The kinds of the item box (InitItemBox) and the shop symbol (InitShopSymbol).</summary>
     private const int ItemBoxParts = 4, ShopParts = 7;
 
+    /// <summary>
+    /// The kinds of the item lying in the open (InitItemSymbol), which the player takes by walking into it, and of the
+    /// special symbol (InitSpecialSymbol), which an item box raises out of itself as it opens.
+    /// </summary>
+    private const int ItemSymbolParts = 5, SpecialParts = 10;
+
+    /// <summary>
+    /// How the symbols move each of the retail's frames (MAP_updateUnitItemSymbol, MAP_updateUnitSpecialSymbol): they
+    /// turn 0.05 radians; a special symbol rising out of its box climbs 0.03 m and grows by 0.06 until it is whole.
+    /// </summary>
+    private const float SymbolRise = 0.03f, SymbolGrowth = 0.06f;
+
+    /// <summary>How near the player comes to an item in the open to take it (MAP_updateUnitItemSymbol's CheckDist3D below 0.8 m).</summary>
+    private const float SymbolReach = 0.8f;
+
+    /// <summary>The sound the player takes an item in the open with (MAP_updateUnitItemSymbol).</summary>
+    private const int SymbolSound = 6;
+
     /// <summary>How far the save symbol turns each of the retail's frames (MAP_updateUnitSaveSymbol), in radians.</summary>
     private const float SaveSpin = 0.05f;
 
@@ -2038,10 +2056,36 @@ public sealed class FieldMapState
             ItemBoxParts => actor.ModelId == 0x7008 ? 7 : 4,
             SaveParts => 5,
             ShopParts => 6,
+            ItemSymbolParts or SpecialParts => SymbolModel(actor),
             _ => -1,
         };
         return entry >= 0 && entry < models.Length ? models[entry].Name : "";
     }
+
+    /// <summary>
+    /// The entry of the table a symbol draws (SetItemSymbolRsrc): 0x7009 to 0x700e the table's 8 to 13; 0x7000 by what
+    /// its serial's box holds: gold 8, an item 9 below number 15 and 10 above, kind 1 11 below 70 and 12 above, kind 2
+    /// 12, kind 3 11 below 128 and 12 above, an event item 13. Others draw their own model.
+    /// </summary>
+    private int SymbolModel(FieldActor actor)
+    {
+        if (actor.ModelId is >= 0x7009 and <= 0x700e) return actor.ModelId - 0x7001;
+        if (actor.ModelId != 0x7000 || _catalog?.ItemBox(actor.GetArgument(SerialSlot, 2)) is not { } contents) return -1;
+        if (contents.Gold != 0) return 8;
+        return contents.Kind switch
+        {
+            0 => contents.Item < 0xf ? 9 : 10,
+            1 => contents.Item < 0x46 ? 11 : 12,
+            2 => 12,
+            3 => contents.Item < 0x80 ? 11 : 12,
+            10 => 13,
+            _ => -1,
+        };
+    }
+
+    /// <summary>Whether an object is a special symbol: kind 10, or an item symbol numbered 0x7033 to 0x7037 (InitItemSymbol).</summary>
+    private static bool IsSpecialSymbol(FieldActor actor) =>
+        actor.GetArgument(PartsSlot, 2) == SpecialParts || actor.GetArgument(PartsSlot, 2) == ItemSymbolParts && actor.ModelId is >= 0x7033 and <= 0x7037;
 
     /// <summary>Where the item box's lid turns about in its model (InitItemBox: its part 1's place), or null for any other object.</summary>
     private Vector3? LidHinge(FieldActor actor) =>
@@ -2057,8 +2101,11 @@ public sealed class FieldMapState
     /// <summary>The frames the item box's lid turns for (MAP_updateUnitItemBox opens it when its count passes 16), and the count an opened box starts at (InitItemBox).</summary>
     private const int LidFrames = 16;
 
-    /// <summary>The argument the player's circle sets to open the box (checkTalkPoint: byte 4), and the box it opens with it (byte 5, -1 for none).</summary>
+    /// <summary>The argument the player's circle sets to open the box (checkTalkPoint: byte 4), which the box sets on its special symbol to raise it.</summary>
     private const int OpenSlot = 4;
+
+    /// <summary>The serial of the special symbol an item box raises as it opens (byte 5, -1 for none).</summary>
+    private const int SymbolSlot = 5;
 
     /// <summary>The item box's serial (InitItemBox: the halfword at 2, below 0x25a), which numbers its opened flag and its contents.</summary>
     private const int SerialSlot = 2;
@@ -2075,12 +2122,26 @@ public sealed class FieldMapState
     private double _boxTicks;
 
     /// <summary>
-    /// Starts the item boxes as InitItemBox does: the sound each opens with, and a box already opened standing open.
+    /// Starts the item boxes as InitItemBox does: the sound each opens with, its special symbol hidden in it, and a box
+    /// already opened standing open; the special symbols hidden until raised (InitSpecialSymbol), and the items in the
+    /// open already taken gone (InitItemSymbol).
     /// </summary>
     private void StartItemBoxes()
     {
         foreach (var (_, actor) in _loaded)
         {
+            if (IsSpecialSymbol(actor))
+            {
+                actor.Visible = false;
+                actor.Step = 0;
+                continue;
+            }
+            if (actor.GetArgument(PartsSlot, 2) == ItemSymbolParts)
+            {
+                actor.Step = 0;
+                if (State.ItemBoxOpened(actor.GetArgument(SerialSlot, 2))) actor.Gone = true;
+                continue;
+            }
             if (actor.GetArgument(PartsSlot, 2) != ItemBoxParts) continue;
             if (actor.ModelId is 0x7005 or 0x7008) actor.SetArgument(OpenSoundSlot, actor.ModelId == 0x7005 ? 6 : 0x39, 4);
             if (State.ItemBoxOpened(actor.GetArgument(SerialSlot, 2))) { actor.Step = 3; actor.Count = LidFrames; }
@@ -2090,8 +2151,9 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Opens the item boxes the player has asked to open, a step each of the retail's frames (MAP_updateUnitItemBox):
-    /// asked, the box plays its sound; next frame it gives what it holds (taskItemGet) and its lid starts to turn; the
-    /// lid turns a frame at a time until its count passes 16, and the box stands open.
+    /// asked, the box plays its sound; next frame it gives what it holds (taskItemGet), raises its special symbol and
+    /// its lid starts to turn; the lid turns a frame at a time until its count passes 16, and the box stands open. The
+    /// symbols move in the same frames.
     /// </summary>
     private void OpenItemBoxes(double delta)
     {
@@ -2099,6 +2161,16 @@ public sealed class FieldMapState
         for (; _boxTicks >= 1; _boxTicks--)
             foreach (var (_, actor) in _loaded)
             {
+                if (IsSpecialSymbol(actor))
+                {
+                    RaiseSymbol(actor);
+                    continue;
+                }
+                if (actor.GetArgument(PartsSlot, 2) == ItemSymbolParts)
+                {
+                    TakeSymbol(actor);
+                    continue;
+                }
                 if (actor.GetArgument(PartsSlot, 2) != ItemBoxParts) continue;
                 switch (actor.Step)
                 {
@@ -2110,12 +2182,62 @@ public sealed class FieldMapState
                         actor.Count++;
                         GiveItemBox(actor.GetArgument(SerialSlot, 2));
                         actor.Step = 2;
+                        if ((sbyte)actor.GetArgument(SymbolSlot, 1) is var raised and >= 0)
+                            foreach (var (_, symbol) in _loaded)
+                                if (symbol.Serial == raised) symbol.SetArgument(OpenSlot, 1, 1);
                         break;
                     case 2:
                         if (++actor.Count > LidFrames) actor.Step = 3;
                         break;
                 }
             }
+    }
+
+    /// <summary>
+    /// Moves a special symbol a frame (MAP_updateUnitSpecialSymbol): hidden until its box raises it, it then shows from
+    /// nothing, climbing and growing each frame until it is whole, and turns from then on.
+    /// </summary>
+    private static void RaiseSymbol(FieldActor symbol)
+    {
+        switch (symbol.Step)
+        {
+            case 0 when symbol.GetArgument(OpenSlot, 1) == 1:
+                symbol.Step = 1;
+                symbol.Visible = true;
+                symbol.Count = 0;
+                symbol.Scale = Vector3.Zero;
+                break;
+            case 1:
+                symbol.Turn = symbol.Turn with { Y = symbol.Turn.Y + RadToDeg(SaveSpin) };
+                symbol.Position = symbol.Position with { Y = symbol.Position.Y + SymbolRise };
+                float size = ++symbol.Count * SymbolGrowth;
+                if (size > 1f)
+                {
+                    size = 1f;
+                    symbol.Step = 2;
+                }
+                symbol.Scale = new Vector3(size);
+                break;
+            case 2:
+                symbol.Turn = symbol.Turn with { Y = symbol.Turn.Y + RadToDeg(SaveSpin) };
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Moves an item in the open a frame (MAP_updateUnitItemSymbol): it turns, and when the player comes within reach
+    /// while no window is up it is taken (taskItemGet), with its sound, and is gone.
+    /// </summary>
+    private void TakeSymbol(FieldActor symbol)
+    {
+        if (symbol.Gone || symbol.Step != 0) return;
+        symbol.Turn = symbol.Turn with { Y = symbol.Turn.Y + RadToDeg(SaveSpin) };
+        if (_portableField == null || _playerId < 0 || !_portableField.HasActor(_playerId.ToString()) || Window is { Open: true }) return;
+        if (Vector3.Distance(CurrentPlayerPosition(), WorldPosition(symbol)) >= SymbolReach) return;
+        symbol.Step = 1;
+        symbol.Gone = true;
+        GiveItemBox(symbol.GetArgument(SerialSlot, 2));
+        PlaySoundEffect(SymbolSound, 127);
     }
 
     /// <summary>

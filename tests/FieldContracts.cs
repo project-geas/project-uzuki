@@ -356,6 +356,44 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"Item box {serial} ({contents}) should give its {itemName} and say so, but says '{field.Message}'.");
             GD.Print($"FIELD_CONTRACTS_OK: place 231's item box {serial} opens: '{field.Message}'");
 
+            // Place 231's item in the open (InitItemSymbol, serial 3) draws the model its contents name (SetItemSymbolRsrc)
+            // and turns; the player walking into it takes it (MAP_updateUnitItemSymbol: within 0.8 m, no window up).
+            for (int frame = 0; frame < 600 && field.Window is { Open: true }; frame++)
+            {
+                if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            var symbol = field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) == 5 && !other.Gone)
+                ?? throw new InvalidOperationException("Place 231 should hold an item in the open.");
+            int symbolSerial = symbol.GetArgument(2, 2);
+            var symbolContents = content.Catalog.ItemBox(symbolSerial) ?? throw new InvalidOperationException($"The installation should say what item {symbolSerial} is.");
+            if (!symbol.Model.StartsWith("obj/muobj/MU_", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Item {symbolSerial} should draw one of the symbols' models, not '{symbol.Model}'.");
+            float turned = symbol.Turn.Y;
+            for (int frame = 0; frame < 10; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (symbol.Turn.Y == turned) throw new InvalidOperationException($"Item {symbolSerial} should turn.");
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(symbol.Position.X, symbol.Position.Y, symbol.Position.Z);
+            for (int frame = 0; frame < 30 && !symbol.Gone; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!symbol.Gone || !field.State.ItemBoxOpened(symbolSerial) || !field.Message.StartsWith("Obtained ", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Walking into item {symbolSerial} ({symbolContents}) should take it, but it is {(symbol.Gone ? "gone" : "there")} and the window says '{field.Message}'.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 231's item {symbolSerial} ({symbol.Model}) is taken: '{field.Message}'");
+
+            // Place 180's item box 33 raises its special symbol (unit 2, MU_055) as it opens: hidden until then, it climbs
+            // and grows each frame until whole (MAP_updateUnitSpecialSymbol).
+            field.State.Reset();
+            field.Show(content, 180);
+            var raising = field.ItemBoxes.FirstOrDefault(other => (sbyte)other.GetArgument(5, 1) >= 0)
+                ?? throw new InvalidOperationException("Place 180 should hold an item box with a special symbol.");
+            var special = field.BreakableActors.First(other => other.Serial == (sbyte)raising.GetArgument(5, 1));
+            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (special.Visible) throw new InvalidOperationException("A special symbol should stay hidden in its shut box.");
+            float low = special.Position.Y;
+            raising.SetArgument(4, 1, 1);
+            for (int frame = 0; frame < 600 && special.Step != 2; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!special.Visible || special.Step != 2 || special.Scale != System.Numerics.Vector3.One || Math.Abs(special.Position.Y - low - 17 * 0.03f) > 0.001f)
+                throw new InvalidOperationException($"Item box {raising.GetArgument(2, 2)} should raise its symbol whole 0.51 m, not step {special.Step} scale {special.Scale} rise {special.Position.Y - low}.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 180's item box {raising.GetArgument(2, 2)} raises its {special.Model}");
+
             GetTree().Quit(0);
         }
         catch (Exception error)
