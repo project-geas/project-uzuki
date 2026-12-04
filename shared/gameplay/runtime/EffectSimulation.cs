@@ -39,6 +39,12 @@ public readonly record struct EffectModelParticle(
     Vector4 Colour);
 
 /// <summary>
+/// The light a line of an effect casts for a frame (sefAddLightActor): where it stands in the effect, its colour as its
+/// track keys it (128 a full light) and how far it reaches, in units of the scene.
+/// </summary>
+public readonly record struct EffectLight(Vector3 LocalPosition, Vector3 Colour, float Reach);
+
+/// <summary>
 /// Pure retail particle scheduler and simulator (<c>EffectDefinition</c> slots, lines, retail LCG <c>+0x3039</c>,
 /// emission intervals, lifetimes, gravity, tracks, and worn picture selection), with zero rendering-backend references.
 /// </summary>
@@ -73,11 +79,14 @@ public sealed class EffectSimulation
     public IReadOnlyList<EffectSprite> Sprites => _sprites;
     /// <summary>The particles drawn as models this frame.</summary>
     public IReadOnlyList<EffectModelParticle> ModelParticles => _models;
+    /// <summary>The lights the lines cast this frame, in the order the lines run.</summary>
+    public IReadOnlyList<EffectLight> Lights => _lights;
 
     private readonly List<Running> _lines = new();
     private readonly List<EffectDefinition.Line> _started = new();
     private readonly List<EffectSprite> _sprites = new();
     private readonly List<EffectModelParticle> _models = new();
+    private readonly List<EffectLight> _lights = new();
     private int _frame;
     private uint _random = 12345;
     private bool _running;
@@ -87,6 +96,7 @@ public sealed class EffectSimulation
     {
         _sprites.Clear();
         _models.Clear();
+        _lights.Clear();
         if (!Shown || Definition == null) return;
         if (!_running)
         {
@@ -108,6 +118,8 @@ public sealed class EffectSimulation
         }
         for (int i = _lines.Count - 1; i >= 0; i--)
             if (!_lines[i].Tick(_sprites)) _lines.RemoveAt(i);
+        // The lines run in the order they started, so the first light to reach a unit is the earliest line's.
+        _lights.Reverse();
     }
 
     /// <summary>Transforms the current frame's sprites into portable world-space billboards for <see cref="IPortableFieldPresentation.SetEffectBillboards"/>.</summary>
@@ -229,6 +241,18 @@ public sealed class EffectSimulation
             Vector3 aim = new(Line.Target.Value(_tick, 0), Line.Target.Value(_tick, 1), Line.Target.Value(_tick, 2));
             Vector3 position = Placed(Line.Position, at * EffectDefinition.Hundredth);
             Vector3 target = Placed(Line.Target, aim * EffectDefinition.Hundredth);
+            // The line lights the units near it while any of its colour is keyed (sefExecLineLocalData): the reach is
+            // counted in the units of its places, a hundredth of one of them for each of its own.
+            if (Line.PointLight.Keys.Count > 0)
+            {
+                var colour = new Vector3(MathF.Truncate(Line.PointLight.Value(_tick, 0)), MathF.Truncate(Line.PointLight.Value(_tick, 1)), MathF.Truncate(Line.PointLight.Value(_tick, 2)));
+                if (colour != Vector3.Zero)
+                {
+                    bool anchored = Line.Position.Prefix.Count > 0 && Sim.Anchor?.Invoke(Line.Position.Prefix[0]) != null;
+                    float reach = MathF.Truncate(Line.PointLight.Value(_tick, 3)) * (anchored ? Sim.AnchorUnit : EffectDefinition.Hundredth);
+                    Sim._lights.Add(new EffectLight(position, colour, reach));
+                }
+            }
             Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
             // A direction that names a unit or a point on one sends each particle away from it, from where it is born.
             Vector3? away = Line.Direction.Prefix.Count > 0 && Line.Direction.Prefix[0] >= 0x100 && Sim.Anchor?.Invoke(Line.Direction.Prefix[0]) is { } toward

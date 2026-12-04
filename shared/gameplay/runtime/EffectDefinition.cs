@@ -123,7 +123,10 @@ public sealed class EffectDefinition
         public Track Size { get; init; } = new();
         /// <summary>The track of the value the particles of the line carry.</summary>
         public Track Value { get; init; } = new();
-        /// <summary>The track of the light a particle of the line casts.</summary>
+        /// <summary>
+        /// The track of the light the line casts on the units near it (sefAddLightActor): its red, green and blue, and
+        /// its reach, in the units of the line's places.
+        /// </summary>
         public Track PointLight { get; init; } = new();
         /// <summary>The pictures the particles of the line wear, and how long each of them is worn.</summary>
         public IReadOnlyList<Worn> Worn { get; init; } = Array.Empty<Worn>();
@@ -287,12 +290,16 @@ public sealed class EffectDefinition
         Blend = line["blend"] is JsonValue blend ? blend.GetValue<string>() : "mix",
         Size = ReadTrack(line["size"]!.AsObject()),
         Value = ReadTrack(line["value"]!.AsObject()),
-        PointLight = ReadTrack(line["pointLight"]!.AsObject()),
+        PointLight = ReadTrack(line["pointLight"]!.AsObject(), reach: true),
         Worn = ReadWorn(line["worn"]!.AsArray()),
     };
 
     /// <summary>Reads a track of a line from the installation's own document of it.</summary>
-    private static Track ReadTrack(JsonObject track)
+    /// <param name="reach">
+    /// Whether the track is a light's (sefLerpIVector2): the fourth half of each of its keys, which the document keeps
+    /// as the key's jump, is then the light's reach, negated, and becomes the key's fourth value.
+    /// </param>
+    private static Track ReadTrack(JsonObject track, bool reach = false)
     {
         var prefix = new List<int>();
         if (track["prefix"] is JsonArray numbers)
@@ -304,7 +311,8 @@ public sealed class EffectDefinition
                 var key = entry!.AsObject();
                 var value = new List<int>();
                 foreach (var part in key["value"]!.AsArray()) value.Add((int)part!);
-                keys.Add(new Key((int)key["frame"]!, value.ToArray(), (int)key["jump"]!));
+                if (reach) { value.Add(-(int)key["jump"]!); keys.Add(new Key((int)key["frame"]!, value.ToArray(), -1)); }
+                else keys.Add(new Key((int)key["frame"]!, value.ToArray(), (int)key["jump"]!));
             }
         return new Track { Prefix = prefix, Keys = keys };
     }

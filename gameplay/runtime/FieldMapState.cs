@@ -1399,14 +1399,7 @@ public sealed class FieldMapState
             var frame = _portableField!.ActorWorldMatrix(actor);
             int point = mode & 0xff;
             if (point == 0 || mode >= 0x400) return frame;
-            // A point is one of the unit's accessories from the eighth (sefGetNullPosition), or twenty hundredths above
-            // its feet when it has none.
-            var held = _rigs.TryGetValue(actor, out var rig) && rig.AccessoryJoint(point - 1 + 8) is >= 0 and var joint
-                ? (new RetailJoint.JointTransform(
-                    new RetailJoint.JointBasis(new Vector3(frame.M11, frame.M12, frame.M13), new Vector3(frame.M21, frame.M22, frame.M23), new Vector3(frame.M31, frame.M32, frame.M33)),
-                    new Vector3(frame.M41, frame.M42, frame.M43)) * rig.JointPose(joint)).Origin
-                : Vector3.Transform(new Vector3(0f, 20f * EffectDefinition.Hundredth, 0f), frame);
-            frame.Translation = held;
+            frame.Translation = NullPoint(actor, point - 1);
             return frame;
         }
         var effect = new Effect
@@ -1424,6 +1417,96 @@ public sealed class FieldMapState
         var key = new object();
         _effects[key] = effect;
         _battleEffects.Add(key);
+    }
+
+    /// <summary>
+    /// A point on a unit (sefGetNullPosition): one of its accessories from the eighth, or twenty hundredths above its
+    /// feet when it has none.
+    /// </summary>
+    private Vector3 NullPoint(string actor, int index)
+    {
+        var frame = _portableField!.ActorWorldMatrix(actor);
+        return _rigs.TryGetValue(actor, out var rig) && rig.AccessoryJoint(index + 8) is >= 0 and var joint
+            ? (new RetailJoint.JointTransform(
+                new RetailJoint.JointBasis(new Vector3(frame.M11, frame.M12, frame.M13), new Vector3(frame.M21, frame.M22, frame.M23), new Vector3(frame.M31, frame.M32, frame.M33)),
+                new Vector3(frame.M41, frame.M42, frame.M43)) * rig.JointPose(joint)).Origin
+            : Vector3.Transform(new Vector3(0f, 20f * EffectDefinition.Hundredth, 0f), frame);
+    }
+
+    /// <summary>The light each battle unit an effect lights takes this step: the way toward the light, and its colour.</summary>
+    private readonly Dictionary<string, (Vector3 Toward, Vector3 Colour)> _effectLit = new();
+
+    /// <summary>
+    /// Lights the battle's units by its effects' lines (sefAddLightActor): a unit takes the first light that reaches its
+    /// first point, from the way of the light, in its colour times how far inside its reach the unit stands, (R² - d²) /
+    /// R², over 128. The battle leaves its studio's third parallel light dark (entryPhase00), and the unit's own light
+    /// takes its place.
+    /// </summary>
+    private void LightBattleUnits()
+    {
+        if (_portableField == null) return;
+        var lit = new Dictionary<string, (Vector3 Toward, Vector3 Colour)>();
+        foreach (var unit in _battleUnits)
+        {
+            if (unit is not { } held || !_portableField.HasActor(held.Actor) || lit.ContainsKey(held.Actor)) continue;
+            Vector3 point = NullPoint(held.Actor, 0);
+            foreach (var effect in _effects.Values)
+            {
+                if (!effect.Battle || !effect.Sim.Shown) continue;
+                foreach (var light in effect.Sim.Lights)
+                {
+                    float reach = light.Reach * light.Reach;
+                    var offset = light.LocalPosition - point;
+                    float distance = offset.LengthSquared();
+                    if (distance >= reach) continue;
+                    // The light falls from the line onto the unit: the longplay lights the side of Shion away from the
+                    // Drone that Lightning Blast's lines stand on (949.9 s), so the unit's light shines from the line's
+                    // far side, unlike the studio's.
+                    var toward = distance > 0f ? -Vector3.Normalize(offset) : Vector3.UnitY;
+                    lit[held.Actor] = (toward, light.Colour * ((reach - distance) / reach / 128f));
+                    break;
+                }
+                if (lit.ContainsKey(held.Actor)) break;
+            }
+        }
+        foreach (string actor in _effectLit.Keys)
+            if (!lit.ContainsKey(actor)) _portableField.SetActorVertexLight(actor, null);
+        _effectLit.Clear();
+        foreach (var (actor, light) in lit) _effectLit[actor] = light;
+        ShowEffectLights();
+    }
+
+    /// <summary>Gives each unit an effect lights its own light: the studio's, as the dimming leaves it, and the effect's.</summary>
+    private void ShowEffectLights()
+    {
+        if (_portableField == null || _effectLit.Count == 0) return;
+        var studio = ActorLight();
+        float share = 1f - 0.5f * _dimSteps / 20f;
+        foreach (var (actor, light) in _effectLit)
+        {
+            var directions = studio.Directions.ToArray();
+            var colours = studio.Colours.ToArray();
+            directions[2] = light.Toward;
+            colours[2] = light.Colour;
+            _portableField.SetActorVertexLight(actor, studio with { Ambient = studio.Ambient * share, Directions = directions, Colours = colours });
+        }
+    }
+
+    /// <summary>
+    /// The light the actors stand in: the battle's while its map is drawn, else the studio's. The battle lights its units
+    /// with the studio's default lights (entryPhase00: xglLightSetDefault), its ambient raised to half and its third
+    /// parallel light left dark: the first parallel light 0.8 and the second 0.5, their directions the third rows of the
+    /// turns the defaults name (X -0.262, Y 0.531, Z -0.020 and X 2.356, Y 1.273, Z 3.142, turned about Z, then Y, then
+    /// X), in the battle's own axes: x toward the enemies, y up, z across.
+    /// </summary>
+    private PortableVertexLight ActorLight()
+    {
+        if (!_battleMapShown || _battleFrame is not var (_, toward)) return VertexLight(StudioLight);
+        var across = new Vector3(toward.Z, 0f, -toward.X);
+        Vector3 World(Vector3 direction) => toward * direction.X + Vector3.UnitY * direction.Y + across * direction.Z;
+        return new PortableVertexLight(new Vector3(0.5f),
+            new[] { World(new Vector3(0.507f, 0.223f, 0.833f)), World(new Vector3(0.956f, -0.207f, -0.207f)), Vector3.Zero },
+            new[] { new Vector3(0.8f), new Vector3(0.5f), Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
     }
 
     /// <summary>The way the battle's light goes (1 darker, 2 back, 0 as it is) and its steps toward the dark, of 20.</summary>
@@ -1464,11 +1547,15 @@ public sealed class FieldMapState
     {
         if (_portableField == null) return;
         float share = 1f - 0.5f * _dimSteps / 20f;
-        // The map's colour multiplies the values the screen shows (nmlModelSetMulColor), so it is passed as one.
+        // The map's colour multiplies the values the screen shows (nmlModelSetMulColor), so it is passed as one. It is the
+        // map model's own colour: the units, their faces and their weapons keep theirs.
         var shown = BattleMapColour * share * 255f;
-        _portableField.SetFieldLight(new Rgba32((byte)MathF.Round(shown.X), (byte)MathF.Round(shown.Y), (byte)MathF.Round(shown.Z), 255));
-        var light = VertexLight(StudioLight);
+        var units = _battleUnits.Where(unit => unit != null).Select(unit => unit!.Value.Actor).ToList();
+        var kept = units.Concat(_faceLinks.Where(link => units.Contains(link.BodyId)).Select(link => link.FaceId)).Concat(_battleWeapons.Select(weapon => weapon.Actor));
+        _portableField.SetFieldLight(new Rgba32((byte)MathF.Round(shown.X), (byte)MathF.Round(shown.Y), (byte)MathF.Round(shown.Z), 255), kept);
+        var light = ActorLight();
         _portableField.SetVertexLight(light with { Ambient = light.Ambient * share });
+        ShowEffectLights();
     }
 
     /// <summary>The effects the battle has started, which leave with it.</summary>
@@ -1585,6 +1672,8 @@ public sealed class FieldMapState
         foreach (var key in _battleEffects)
             if (_effects.Remove(key, out var ended)) { _portableField.ClearEffectBillboards(ended.GroupId); ended.Sim.RemoveModels(_portableField); }
         _battleEffects.Clear();
+        foreach (string actor in _effectLit.Keys) _portableField.SetActorVertexLight(actor, null);
+        _effectLit.Clear();
         _dimSteps = 0;
         ShowDimming();
         // The field's own surfaces take their colour back.
@@ -3449,6 +3538,7 @@ public sealed class FieldMapState
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
             effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
+        if (_effectFrame % 2 != 0 && (_effectLit.Count > 0 || _battleEffects.Count > 0)) LightBattleUnits();
     }
 
     /// <summary>
