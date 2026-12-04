@@ -1422,7 +1422,7 @@ public sealed class FieldMapState
         {
             Id = number,
             GroupId = $"battle_effect_{number}_{_effectCounter++}",
-            Sim = new EffectSimulation { Definition = definition, Anchor = Anchor, AnchorUnit = 0.1f, Turn = Anchor(0) is { } axes ? axes with { Translation = System.Numerics.Vector3.Zero } : System.Numerics.Matrix4x4.Identity },
+            Sim = new EffectSimulation { Definition = definition, Anchor = Anchor, AnchorUnit = 0.1f },
             Battle = true,
             Called = true,
             Shown = true,
