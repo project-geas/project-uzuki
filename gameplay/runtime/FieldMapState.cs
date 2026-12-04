@@ -3849,6 +3849,10 @@ public sealed class FieldMapState
             // The motion the actor plays.
             ["xeno/Chr.mtn(IIFZ)V"] = (_, call) => Motion(call.This, call.Ints[0], call.Ints[2] != 0, -1, -1, call.Floats[0]),
             ["xeno/Chr.mtn(IIIIIFZ)V"] = (_, call) => Motion(call.This, call.Ints[0], call.Ints[5] != 0, call.Ints[1], call.Ints[2], call.Floats[0]),
+            // A script that waits on an actor's motion (Chr.mtn with its last argument true) goes on once it has played
+            // through; an actor with no rig holds no one up.
+            [SceneScript.MotionPlaying] = (_, call) => call.Int = ActorOf(call.This) is { } mover && _actorNodes.TryGetValue(mover, out var node)
+                && _rigs.TryGetValue(node, out var playing) && playing.Playing ? 1 : 0,
             ["xeno/Unit.mtn(IIFZ)V"] = (_, call) => Motion(call.This, call.Ints[0], call.Ints[2] != 0, -1, -1, call.Floats[0]),
             ["xeno/Unit.mtn(IIIIIFZ)V"] = (_, call) => Motion(call.This, call.Ints[0], call.Ints[5] != 0, call.Ints[1], call.Ints[2], call.Floats[0]),
             ["xeno/Chr.stop()V"] = (_, call) => Motion(call.This, -1, false),
