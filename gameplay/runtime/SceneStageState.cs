@@ -892,12 +892,14 @@ public sealed class SceneStageState
             if (!effect.Sim.Shown)
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
+                effect.Sim.ShowModels(_portableField, Matrix4x4.Identity, EffectModel, effect.GroupId);
                 continue;
             }
             var world = Matrix4x4.CreateFromYawPitchRoll(effect.Rotation.Y, effect.Rotation.X, effect.Rotation.Z)
                       * Matrix4x4.CreateTranslation(effect.Position.X, effect.Position.Y, effect.Position.Z);
             effect.Sim.FillPortableBillboards(world, _billboardScratch);
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadRasterImage);
+            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
     }
 
@@ -1061,6 +1063,25 @@ public sealed class SceneStageState
         skeleton = new RetailJoint(data);
         _skeletons[name] = skeleton;
         return skeleton;
+    }
+
+    /// <summary>
+    /// The engine's model of an effect model drawn with a blend, loaded the first time a particle wears it: unlit, out of
+    /// the fog, from both sides (svDrawModel), in the blend of the particle's line. -1 when it is not installed.
+    /// </summary>
+    private int EffectModel(string asset, string blend)
+    {
+        string key = $"{asset}|{blend}";
+        if (_models.TryGetValue(key, out int index)) return index;
+        if (_catalog == null || !_catalog.HasAsset($"actor/{asset}")) return -1;
+        var held = _catalog.Actor(asset);
+        string prefix = $"actor/{asset}/";
+        foreach (var surface in held.Surfaces)
+            if (surface.TextureName.Length > 0 && !_textures.ContainsKey(prefix + surface.TextureName))
+                _textures[prefix + surface.TextureName] = _loadRasterImage!($"actor/{asset}/{surface.TextureName}");
+        var models = new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: false, actor: false, blend: blend == "mix" ? "opaque" : blend) };
+        if (!_portableField.LoadModels(models, _textures)) return -1;
+        return _models[key] = _portableField.LoadedModels - 1;
     }
 
     /// <summary>The engine's model of a model of the disc, loaded into the scene the first time it is asked for.</summary>

@@ -33,6 +33,12 @@ public sealed class RetailEffect
     /// <summary>The kind of the chunk that holds the colours of a picture.</summary>
     private const int ColourKind = 3;
 
+    /// <summary>The kind of the chunk that holds a model a particle is drawn as (a .lex).</summary>
+    private const int ModelKind = 6;
+
+    /// <summary>The kind of the chunk that holds the texture sheet of such a model (a .xtx).</summary>
+    private const int SheetKind = 9;
+
     /// <summary>The number the retail's table of the effects names a picture by when it names none.</summary>
     private const int None = 0xffff;
 
@@ -97,6 +103,9 @@ public sealed class RetailEffect
 
     /// <summary>The pictures the particles of the effect are drawn with.</summary>
     public IReadOnlyList<Picture> Pictures { get; }
+
+    /// <summary>The models the particles of the effect are drawn as.</summary>
+    public IReadOnlyList<Model> Models { get; }
 
     /// <summary>
     /// A slot of the effect: the frame it starts at and the lines it makes.
@@ -211,6 +220,25 @@ public sealed class RetailEffect
     /// <summary>A key of a track: the frame it holds and the value it gives.</summary>
     public sealed record Key(int Frame, int[] Value, int Jump);
 
+    /// <summary>
+    /// A model a particle is drawn as in place of a picture (sefDrawParticleList's third pass, svDrawModel): a worn
+    /// reference that names a model chunk, with the reference of its colours naming the model's texture sheet.
+    /// </summary>
+    public sealed class Model
+    {
+        /// <summary>The reference the worn pictures name the model by. Its sheet is the first the effect puts on it.</summary>
+        public int Id { get; init; }
+        /// <summary>
+        /// The actor asset the installation holds the model as: a model of a bank is held once for every effect that
+        /// wears it, under the bank's list, its chunk and its sheet's chunk; a model of the effect's own file under the effect.
+        /// </summary>
+        public string Asset { get; init; } = "";
+        /// <summary>The model's file (.lex), as the chunk holds it.</summary>
+        public byte[] Lex { get; init; } = Array.Empty<byte>();
+        /// <summary>The model's texture sheet (.xtx), or null when the reference of its colours names none.</summary>
+        public byte[]? Sheet { get; init; }
+    }
+
     /// <summary>A picture of an effect, with the colours of its pixels.</summary>
     public sealed class Picture
     {
@@ -233,11 +261,12 @@ public sealed class RetailEffect
         public byte[] Pixels { get; init; } = Array.Empty<byte>();
     }
 
-    private RetailEffect(string name, IReadOnlyList<Slot> slots, IReadOnlyList<Picture> pictures)
+    private RetailEffect(string name, IReadOnlyList<Slot> slots, IReadOnlyList<Picture> pictures, IReadOnlyList<Model> models)
     {
         Name = name;
         Slots = slots;
         Pictures = pictures;
+        Models = models;
     }
 
     /// <summary>
@@ -275,6 +304,8 @@ public sealed class RetailEffect
         ushort[] words = Array.Empty<ushort>();
         var pictures = new Dictionary<int, (int Width, int Height, int Bits, byte[] Data)>();
         var colours = new Dictionary<int, byte[]>();
+        var lexes = new Dictionary<int, byte[]>();
+        var sheets = new Dictionary<int, byte[]>();
         foreach (Chunk chunk in Chunks(data))
         {
             switch (chunk.Kind)
@@ -289,10 +320,18 @@ public sealed class RetailEffect
                 case ColourKind:
                     colours[chunk.Id] = chunk.Data;
                     break;
+                case ModelKind:
+                    lexes[chunk.Id] = chunk.Data;
+                    break;
+                case SheetKind:
+                    sheets[chunk.Id] = Sheet(chunk.Data);
+                    break;
             }
         }
         var slots = ReadSlots(words, variant);
-        var banked = new Dictionary<int, (Dictionary<int, (int Width, int Height, int Bits, byte[] Data)> Pictures, Dictionary<int, byte[]> Colours)>();
+        var banked = new Dictionary<int, (Dictionary<int, (int Width, int Height, int Bits, byte[] Data)> Pictures, Dictionary<int, byte[]> Colours, Dictionary<int, byte[]> Lexes, Dictionary<int, byte[]> Sheets)>();
+        var worn3d = new List<Model>();
+        var modelled = new HashSet<int>();
         // The pictures the particles wear are the ones the script names by a reference to the file of the effect, or
         // to a bank the battle loads.
         var drawn = new List<Picture>();
@@ -301,16 +340,34 @@ public sealed class RetailEffect
             foreach (Line line in slot.Lines)
                 foreach (Worn worn in line.Worn)
                 {
+                    // A reference that names a model of the effect's own file draws the particle as that model.
+                    if (worn.Image != None && lexes.TryGetValue(worn.Image, out var ownLex))
+                    {
+                        if (modelled.Add(worn.Image))
+                            worn3d.Add(new Model { Id = worn.Image, Asset = $"effect/{name}/model{worn.Image}-{worn.Table}", Lex = ownLex, Sheet = worn.Table != None ? sheets.GetValueOrDefault(worn.Table) : null });
+                        continue;
+                    }
                     if (!(worn.Image != None && worn.Table != None && pictures.ContainsKey(worn.Image) && colours.ContainsKey(worn.Table))
                         && ListOf(worn.Picture) == ListOf(worn.Colours) && banks != null && banks.TryGetValue(ListOf(worn.Picture), out var bank))
                     {
                         if (!banked.TryGetValue(ListOf(worn.Picture), out var held))
                         {
-                            held = (new(), new());
+                            held = (new(), new(), new(), new());
                             foreach (Chunk chunk in Chunks(bank))
                                 if (chunk.Kind is PictureKind or PackedPictureKind) held.Pictures[chunk.Id] = (chunk.Width, chunk.Height, chunk.Bits, chunk.Data);
                                 else if (chunk.Kind == ColourKind) held.Colours[chunk.Id] = chunk.Data;
+                                else if (chunk.Kind == ModelKind) held.Lexes[chunk.Id] = chunk.Data;
+                                else if (chunk.Kind == SheetKind) held.Sheets[chunk.Id] = Sheet(chunk.Data);
                             banked[ListOf(worn.Picture)] = held;
+                        }
+                        // A bank's model: the same chunk is the same model in every effect that wears it.
+                        if (held.Lexes.TryGetValue(worn.Picture & 0xff, out var bankLex))
+                        {
+                            worn.Image = worn.Picture;
+                            worn.Table = worn.Colours;
+                            if (modelled.Add(worn.Image))
+                                worn3d.Add(new Model { Id = worn.Image, Asset = $"effect/bank{ListOf(worn.Picture)}/model{worn.Picture & 0xff}-{worn.Colours & 0xff}", Lex = bankLex, Sheet = held.Sheets.GetValueOrDefault(worn.Colours & 0xff) });
+                            continue;
                         }
                         if (held.Pictures.TryGetValue(worn.Picture & 0xff, out var shown) && held.Colours.TryGetValue(worn.Colours & 0xff, out var tinted))
                         {
@@ -335,7 +392,7 @@ public sealed class RetailEffect
                         Pixels = Pixels(image, table),
                     });
                 }
-        return new RetailEffect(name, slots, drawn);
+        return new RetailEffect(name, slots, drawn, worn3d);
     }
 
     /// <summary>The name the installation holds a picture of the effect under.</summary>
@@ -539,13 +596,23 @@ public sealed class RetailEffect
                 ["size"] = new JsonArray(picture.Size.X, picture.Size.Y),
                 ["file"] = PictureFile(picture),
             });
+        var models = new JsonArray();
+        foreach (Model model in Models) models.Add(new JsonObject { ["id"] = model.Id, ["actor"] = model.Asset });
         return new JsonObject
         {
             ["schema"] = 1,
             ["name"] = Name,
             ["slots"] = slots,
             ["pictures"] = pictures,
+            ["models"] = models,
         };
+    }
+
+    /// <summary>A texture sheet as its chunk holds it, cut to the size its own header gives when the chunk is padded.</summary>
+    private static byte[] Sheet(byte[] data)
+    {
+        int size = data.Length >= 8 ? BitConverter.ToInt32(data, 4) : 0;
+        return size > 0 && size < data.Length ? data[..size] : data;
     }
 
     /// <summary>

@@ -258,6 +258,28 @@ public sealed class FieldMapState
         public EffectSimulation Sim { get; init; } = new();
     }
 
+    /// <summary>The scene's model of each effect model and blend its particles are drawn as, loaded the first time.</summary>
+    private readonly Dictionary<string, int> _effectModels = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The scene's model of an effect model drawn with a blend, loaded the first time a particle wears it: the actor asset
+    /// unlit, out of the fog, from both sides (svDrawModel), in the blend of the particle's line. -1 when it is not installed.
+    /// </summary>
+    private int EffectModel(string asset, string blend)
+    {
+        string key = asset + "|" + blend;
+        if (_effectModels.TryGetValue(key, out int model)) return model;
+        if (_portableField == null || _catalog == null || !_catalog.HasAsset($"actor/{asset}")) return -1;
+        var held = _catalog.Actor(asset);
+        string prefix = $"actor/{asset}/";
+        var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+        foreach (var surface in held.Surfaces)
+            if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
+                textures[prefix + surface.TextureName] = _loadImage!($"actor/{asset}/{surface.TextureName}");
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: false, actor: false, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
+        return _effectModels[key] = _portableField.LoadedModels - 1;
+    }
+
 
     /// <summary>
     /// The place the field's script sends the game to, when it names another one: the place, the entrance it goes to,
@@ -1477,7 +1499,7 @@ public sealed class FieldMapState
         _battleModels.Clear();
         _battleFrame = null;
         foreach (var key in _battleEffects)
-            if (_effects.Remove(key, out var ended)) _portableField.ClearEffectBillboards(ended.GroupId);
+            if (_effects.Remove(key, out var ended)) { _portableField.ClearEffectBillboards(ended.GroupId); ended.Sim.RemoveModels(_portableField); }
         _battleEffects.Clear();
         // The player stands in the field's own idle again.
         if (_playerId >= 0 && _playerMotions is { Count: > 0 } && _playerMotions.Motions[0] is { } idle
@@ -2175,9 +2197,15 @@ public sealed class FieldMapState
                 if (actor.GetArgument(PartsSlot, 2) != ItemBoxParts) continue;
                 switch (actor.Step)
                 {
-                    case 0 when actor.GetArgument(OpenSlot, 1) == 1:
+                    case 0 when actor.GetArgument(OpenSlot, 1) != 1:
+                        // A script may make the box's glow before it names the unit a box: the shut box takes it up.
+                        foreach (var effect in _effects.Values)
+                            if (effect.Owner == null && ReferenceEquals(ActorOf(effect.Caster), actor)) OwnEffect(effect, effect.Caster);
+                        break;
+                    case 0:
                         actor.Step = 1;
                         if (actor.GetArgument(OpenSoundSlot, 4) is >= 0 and var sound) PlaySoundEffect(sound, 127);
+                        ClearUnitEffects(actor);
                         break;
                     case 1:
                         actor.Count++;
@@ -2189,6 +2217,9 @@ public sealed class FieldMapState
                         break;
                     case 2:
                         if (++actor.Count > LidFrames) actor.Step = 3;
+                        break;
+                    case 3:
+                        ClearUnitEffects(actor);
                         break;
                 }
             }
@@ -3264,13 +3295,14 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Gives an effect its caster (Effect.setCaster with a unit): the unit keeps the effect as its own. A save or shop
-    /// symbol's effect is never shown by the script: it shows from the start, carried where the symbol stands, and
-    /// goes and comes with the symbol (MAP_updateUnitHide sets the effect's shown flag from the unit's).
+    /// symbol's effect, or an item box's glow, is never shown by the script: it shows from the start, carried where the
+    /// unit stands, and goes and comes with the unit (MAP_updateUnitHide sets the effect's shown flag from the unit's).
+    /// A box lets go of its effects as it is opened, and holds none once open (ClearUwamonoEffect).
     /// </summary>
     private void OwnEffect(Effect effect, object? caster)
     {
         effect.Caster = caster;
-        if (ActorOf(caster) is not { } unit || unit.GetArgument(PartsSlot, 2) is not (SaveParts or ShopParts)) return;
+        if (ActorOf(caster) is not { } unit || unit.GetArgument(PartsSlot, 2) is not (SaveParts or ShopParts or ItemBoxParts)) return;
         effect.Owner = unit;
         // The effect's tracks count from the unit that owns it (its points from 0x800), in tenths, as the battle's do
         // from their units.
@@ -3281,6 +3313,21 @@ public sealed class FieldMapState
         effect.Shown = true;
         effect.Sim.Rewind();
         effect.Sim.Shown = true;
+    }
+
+    /// <summary>Deletes the effects a unit owns (ClearUwamonoEffect): their particles leave the scene with them.</summary>
+    private void ClearUnitEffects(FieldActor unit)
+    {
+        List<object>? ended = null;
+        foreach (var (key, effect) in _effects)
+            if (effect.Owner == unit) (ended ??= new List<object>()).Add(key);
+        if (ended == null) return;
+        foreach (object key in ended)
+            if (_effects.Remove(key, out var effect) && _portableField != null)
+            {
+                _portableField.ClearEffectBillboards(effect.GroupId);
+                effect.Sim.RemoveModels(_portableField);
+            }
     }
 
     private void StepEffects()
@@ -3295,12 +3342,13 @@ public sealed class FieldMapState
             if (!_effectsDrawn || !effect.Sim.Shown)
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
+                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId);
                 continue;
             }
             if (effect.Owner is { } owner)
             {
                 effect.Sim.Shown = owner.Visible && !owner.Gone;
-                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); continue; }
+                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId); continue; }
             }
             // An owned effect's anchor already carries it to its unit.
             var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
@@ -3308,6 +3356,7 @@ public sealed class FieldMapState
                   * System.Numerics.Matrix4x4.CreateTranslation(effect.Translate.X, effect.Translate.Y, effect.Translate.Z);
             effect.Sim.FillPortableBillboards(world, _billboardScratch);
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
+            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
     }
 
@@ -3426,6 +3475,7 @@ public sealed class FieldMapState
         // The effects of the last place are the last place's: their particles go with them.
         if (_portableField != null) foreach (Effect effect in _effects.Values) _portableField.ClearEffectBillboards(effect.GroupId);
         _effects.Clear();
+        _effectModels.Clear();
         _cursors.Clear();
         _inReach.Clear();
         AimTarget = null;

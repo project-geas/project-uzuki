@@ -1267,7 +1267,7 @@ public static class RetailModel
     /// The engine's own lights work in linear light, where a 0.5 ambient shows 0.72 of the texel and three lights add far
     /// less than they do on the PS2. A map's lit blocks take the stage's point lights instead and keep the engine's lights.
     /// </param>
-    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true, bool fogged = false, bool actor = true, string? lightSet = null)
+    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true, bool fogged = false, bool actor = true, string? lightSet = null, string blend = "opaque")
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
@@ -1309,7 +1309,7 @@ public static class RetailModel
             list[s] = new PortableSurface
             {
                 TextureName = src.TextureName,
-                Blend = "opaque",
+                Blend = blend,
                 Unlit = src.Unshaded || !lit,
                 Cull = culled && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
                 Positions = positions,

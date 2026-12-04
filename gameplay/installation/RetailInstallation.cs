@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 66;
+    public const int Schema = 67;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -760,7 +760,7 @@ public sealed class RetailInstallation
                 }
 
                 progress("Converting the game's effects…");
-                ConvertEffects(_host, data, effects, stage, files);
+                ConvertEffects(_host, data, normals, effects, stage, files);
 
                 source = new JsonObject { ["boot"] = RetailDisc.Catalog.BootLine, ["files"] = new JsonArray() };
                 foreach (string verified in disc.VerifiedFiles) source["files"]!.AsArray().Add(verified);
@@ -1003,10 +1003,7 @@ public sealed class RetailInstallation
     /// <param name="files">The assets the installation holds, which the character's own files are added to.</param>
     public static void ConvertActor(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string model, string asset, string stage, SortedDictionary<string, string> files, string? fallbackSheet = null)
     {
-        var converted = RetailModel.Convert(ArxArchive.Extract(data.Read(model)), normals, apart: true);
         Directory.CreateDirectory(Path.Combine(stage, "actor", asset));
-        string file = $"actor/{asset}.model";
-        files[$"actor/{asset}"] = file;
         // The character's skeleton: the joints its motions move and its vertices follow. A character with no skeleton
         // on the disc is drawn as it lies.
         string skeleton = model[..model.LastIndexOf('.')] + ".jnt";
@@ -1026,13 +1023,27 @@ public sealed class RetailInstallation
             string stripped = model[..^"_face.lex".Length] + ".xtx";
             if (data.Contains(stripped)) sheet = stripped;
         }
-        if (!data.Contains(sheet))
+        ConvertActor(host, ArxArchive.Extract(data.Read(model)), data.Contains(sheet) ? ArxArchive.Extract(data.Read(sheet)) : null, normals, asset, stage, files);
+    }
+
+    /// <summary>
+    /// Converts a model (its .lex, as an archive of the disc unpacks it) and its texture sheet (its .xtx, or null for a
+    /// model drawn plain) into the installation's actor <paramref name="asset"/>: its surfaces, and a picture for each
+    /// texture window they are drawn with.
+    /// </summary>
+    public static void ConvertActor(IInstallHost host, byte[] lex, byte[]? sheet, System.Numerics.Vector3[] normals, string asset, string stage, SortedDictionary<string, string> files)
+    {
+        var converted = RetailModel.Convert(lex, normals, apart: true);
+        Directory.CreateDirectory(Path.Combine(stage, "actor", asset));
+        string file = $"actor/{asset}.model";
+        files[$"actor/{asset}"] = file;
+        if (sheet == null)
         {
             foreach (var surface in converted.Surfaces) surface.TextureName = "";
             using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, converted.Surfaces, converted.Samples).Write(output);
             return;
         }
-        var pictures = new RetailSheet(ArxArchive.Extract(data.Read(sheet)), host.Graphics);
+        var pictures = new RetailSheet(sheet, host.Graphics);
         // A character whose groups need more surfaces than a mesh holds is drawn in fewer: a group is drawn in one
         // surface, and the windows it is drawn with are packed side by side into one picture. Every group of it can
         // still be shown or hidden on its own.
@@ -1067,7 +1078,7 @@ public sealed class RetailInstallation
     /// <param name="numbers">The numbers of the effects the scripts name.</param>
     /// <param name="stage">The directory the installation is written into.</param>
     /// <param name="files">The assets the installation holds, which the effects' own files are added to.</param>
-    public static void ConvertEffects(IInstallHost host, RetailArchive data, IEnumerable<int> numbers, string stage, SortedDictionary<string, string> files)
+    public static void ConvertEffects(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, IEnumerable<int> numbers, string stage, SortedDictionary<string, string> files)
     {
         byte[] table = data.Read("simajiri/seffect.esp");
         var names = new JsonObject();
@@ -1108,6 +1119,10 @@ public sealed class RetailInstallation
             var banks = new Dictionary<int, byte[]> { [RetailEffect.CommonList] = defaults, [RetailEffect.FieldList] = fieldBank };
             if (owners.TryGetValue(source + ".esd", out var owner)) banks[RetailEffect.OwnList] = data.Read(owner);
             var effect = RetailEffect.Read(data.Read(member), name, banks, variant);
+            // The models its particles are drawn as, each an actor of the installation (a bank's once for all its effects).
+            foreach (var model in effect.Models)
+                if (!files.ContainsKey($"actor/{model.Asset}"))
+                    ConvertActor(host, model.Lex, model.Sheet, normals, model.Asset, stage, files);
             Directory.CreateDirectory(Path.Combine(stage, "effect", name));
             foreach (var picture in effect.Pictures)
             {

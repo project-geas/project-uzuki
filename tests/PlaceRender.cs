@@ -12,7 +12,7 @@ namespace Wol.Games.Saga.Tests;
 /// Draws a place of the field the way the game draws it, from the installed content, and writes the picture out: the
 /// map the place shows and the actors it holds, drawn with the engine's field scene. Arguments: <c>--install-root=</c>
 /// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw, <c>--entrance=N</c> for the entrance it is
-/// entered by (1 when not given), <c>--aim</c> to stand the player by the place's first crate with the shot, and <c>--lid=N</c> to draw the place's first item box close up with its lid turned
+/// entered by (1 when not given), <c>--aim</c> to stand the player by the place's first crate with the shot, <c>--look=WORDS</c> to view the first object whose model's name holds them, and <c>--lid=N</c> to draw the place's first item box close up with its lid turned
 /// as far as count N turns it.
 /// </summary>
 public partial class PlaceRender : Node
@@ -21,6 +21,7 @@ public partial class PlaceRender : Node
     {
         string output = "", place = "210", camera = "check", entrance = "1", lid = "";
         bool aim = false;
+        string look = "";
         foreach (string argument in OS.GetCmdlineUserArgs())
         {
             if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
@@ -29,6 +30,7 @@ public partial class PlaceRender : Node
             if (argument.StartsWith("--entrance=", StringComparison.Ordinal)) entrance = argument["--entrance=".Length..];
             if (argument.StartsWith("--lid=", StringComparison.Ordinal)) lid = argument["--lid=".Length..];
             if (argument == "--aim") aim = true;
+            if (argument.StartsWith("--look=", StringComparison.Ordinal)) look = argument["--look=".Length..];
         }
         try
         {
@@ -105,6 +107,21 @@ public partial class PlaceRender : Node
                 field.Field.Camera.LookAt(centre);
                 for (int frame = 0; frame < 40; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
                 GD.Print($"PLACE_RENDER_AIM: {field.AimTarget?.Serial.ToString() ?? "nothing"}");
+            }
+
+            // An object of the place up close: the first whose model's name holds the given words, with the player beside it.
+            if (look.Length > 0 && field.Actors.FirstOrDefault(other => other.Model.Contains(look, StringComparison.OrdinalIgnoreCase)) is { } seen)
+            {
+                field.Field.Actors[field.PlayerNode].Position = new Vector3(seen.Position.X + 1.2f, seen.Position.Y, seen.Position.Z);
+                var centre = new Vector3(seen.Position.X + 0.5f, seen.Position.Y + 1f, seen.Position.Z);
+                var eye = centre + new Vector3(0.6f, 0.8f, 3.6f);
+                field.Field.CameraScriptMode = true;
+                field.Field.CameraEye = eye;
+                field.Field.CameraTarget = centre;
+                field.Field.Camera.Position = eye;
+                field.Field.Camera.LookAt(centre);
+                for (int frame = 0; frame < 40; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                GD.Print($"PLACE_RENDER_LOOK: {seen.Model} at {seen.Position}");
             }
 
             for (int frame = 0; frame < 6; frame++)

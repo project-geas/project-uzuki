@@ -22,6 +22,23 @@ public readonly record struct EffectSprite(
     float Alpha);
 
 /// <summary>
+/// One particle drawn as a model for a frame of <see cref="EffectSimulation"/> (sefDrawParticleList's model pass,
+/// svRotMatrixScale and svDrawModel): the model's actor asset, the blend of its line, its place in the effect, its size
+/// along each of its axes, its turn about each axis in degrees, the order they are turned in (the rotation track's
+/// flags: 0x2000 X, Y, Z; 0x4000 Y, Z, X; else Y, X, Z), the turn of the unit its line is placed on (the line's local
+/// frame, sefCalcLocalMatrix: a model stands as its unit stands), and the colour and alpha it is drawn with.
+/// </summary>
+public readonly record struct EffectModelParticle(
+    string Actor,
+    string Blend,
+    Vector3 LocalPosition,
+    Vector3 Scale,
+    Vector3 TurnDegrees,
+    int Order,
+    Matrix4x4 Frame,
+    Vector4 Colour);
+
+/// <summary>
 /// Pure retail particle scheduler and simulator (<c>EffectDefinition</c> slots, lines, retail LCG <c>+0x3039</c>,
 /// emission intervals, lifetimes, gravity, tracks, and worn picture selection), with zero rendering-backend references.
 /// </summary>
@@ -52,10 +69,13 @@ public sealed class EffectSimulation
     public int Particles => _lines.Sum(running => running.Count);
     public int Frames => _frame;
     public IReadOnlyList<EffectSprite> Sprites => _sprites;
+    /// <summary>The particles drawn as models this frame.</summary>
+    public IReadOnlyList<EffectModelParticle> ModelParticles => _models;
 
     private readonly List<Running> _lines = new();
     private readonly List<EffectDefinition.Line> _started = new();
     private readonly List<EffectSprite> _sprites = new();
+    private readonly List<EffectModelParticle> _models = new();
     private int _frame;
     private uint _random = 12345;
     private bool _running;
@@ -64,6 +84,7 @@ public sealed class EffectSimulation
     public void Step()
     {
         _sprites.Clear();
+        _models.Clear();
         if (!Shown || Definition == null) return;
         if (!_running)
         {
@@ -106,10 +127,63 @@ public sealed class EffectSimulation
         }
     }
 
+    /// <summary>The actors the particles drawn as models wear, by the model and blend they were made for.</summary>
+    private readonly Dictionary<string, List<string>> _modelActors = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Draws the particles that wear a model (sefDrawParticleList's model pass): each takes an actor of its model and
+    /// blend, made the first time, and stands where the particle is, scaled along each axis and turned about each by its
+    /// line's tracks in the order the rotation track names (svRotMatrixScale), in the effect's own frame; it is drawn in
+    /// the particle's colour and alpha (svDrawModel). Actors no particle wears this frame are hidden.
+    /// </summary>
+    /// <param name="field">The scene the actors stand in.</param>
+    /// <param name="worldTransform">The effect's own frame in the scene.</param>
+    /// <param name="model">The scene's model of an actor asset in a blend, loaded the first time; -1 when there is none.</param>
+    /// <param name="group">The name the effect's actors are named after, unique to it.</param>
+    public void ShowModels(IPortableFieldPresentation field, Matrix4x4 worldTransform, Func<string, string, int> model, string group)
+    {
+        var worn = new Dictionary<string, int>(StringComparer.Ordinal);
+        var turnWorld = worldTransform with { M41 = 0f, M42 = 0f, M43 = 0f };
+        foreach (var particle in _models)
+        {
+            // A model scaled to nothing along an axis covers nothing: it is left hidden rather than given no volume.
+            if (MathF.Abs(particle.Scale.X) < 1e-4f || MathF.Abs(particle.Scale.Y) < 1e-4f || MathF.Abs(particle.Scale.Z) < 1e-4f) continue;
+            string key = particle.Actor + "|" + particle.Blend;
+            int index = worn.GetValueOrDefault(key);
+            if (!_modelActors.TryGetValue(key, out var pool)) _modelActors[key] = pool = new List<string>();
+            if (index >= pool.Count)
+            {
+                int loaded = model(particle.Actor, particle.Blend);
+                string id = $"{group}_model{_modelActors.Values.Sum(list => list.Count)}";
+                if (loaded < 0 || !field.AddActor(id, loaded, Vector3.Zero)) continue;
+                pool.Add(id);
+            }
+            worn[key] = index + 1;
+            string actor = pool[index];
+            const float Degree = MathF.PI / 180f;
+            var (x, y, z) = (Matrix4x4.CreateRotationX(particle.TurnDegrees.X * Degree), Matrix4x4.CreateRotationY(particle.TurnDegrees.Y * Degree), Matrix4x4.CreateRotationZ(particle.TurnDegrees.Z * Degree));
+            var turn = particle.Order switch { 0x2000 => x * y * z, 0x4000 => y * z * x, _ => y * x * z };
+            field.SetActorBasisTransform(actor, Vector3.Transform(particle.LocalPosition, worldTransform), Matrix4x4.CreateScale(particle.Scale) * turn * particle.Frame * turnWorld);
+            field.SetActorColour(actor, particle.Colour);
+            field.SetActorVisible(actor, true);
+        }
+        foreach (var (key, pool) in _modelActors)
+            for (int index = worn.GetValueOrDefault(key); index < pool.Count; index++) field.SetActorVisible(pool[index], false);
+    }
+
+    /// <summary>Takes the actors of the particles drawn as models out of the scene.</summary>
+    public void RemoveModels(IPortableFieldPresentation field)
+    {
+        foreach (var pool in _modelActors.Values)
+            foreach (string actor in pool) field.RemoveActor(actor);
+        _modelActors.Clear();
+    }
+
     public void Clear()
     {
         _lines.Clear();
         _sprites.Clear();
+        _models.Clear();
     }
 
     public void Rewind()
@@ -213,6 +287,14 @@ public sealed class EffectSimulation
             };
         }
 
+        /// <summary>The turn of the place a track's first prefix names, without its size: none for the effect's own frame.</summary>
+        private Matrix4x4 Frame(EffectDefinition.Track track)
+        {
+            if (track.Prefix.Count == 0 || Sim.Anchor?.Invoke(track.Prefix[0]) is not { } from) return Matrix4x4.Identity;
+            if (!Matrix4x4.Decompose(from, out _, out Quaternion turn, out _)) return Matrix4x4.Identity;
+            return Matrix4x4.CreateFromQuaternion(turn);
+        }
+
         /// <summary>A track's point, counted from the place the track's first prefix names.</summary>
         private Vector3 Placed(EffectDefinition.Track track, Vector3 point) =>
             track.Prefix.Count > 0 && Sim.Anchor?.Invoke(track.Prefix[0]) is { } from
@@ -225,7 +307,7 @@ public sealed class EffectSimulation
             if (Line.Extra > 0) life += (int)(Sim.Draw() % (uint)Line.Extra);
             int range = Line.Speed.Prefix.Count > 0 ? Line.Speed.Prefix[0] : 0;
             if (range > 0) speed *= 1f + (Sim.Draw() / 32768f - 0.5f) * 2f * range / 100f;
-            _particles.Add(new Particle(this, position, target, direction, speed, life));
+            _particles.Add(new Particle(this, position, target, direction, speed, life, Frame(Line.Position)));
         }
     }
 
@@ -239,10 +321,12 @@ public sealed class EffectSimulation
         private float _fall;
         private int _age;
         private readonly int _life;
+        private readonly Matrix4x4 _frame;
 
-        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life)
+        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life, Matrix4x4 frame)
         {
             _running = running;
+            _frame = frame;
             _position = position;
             _target = target;
             _direction = direction;
@@ -277,9 +361,19 @@ public sealed class EffectSimulation
             _position += Direction() * _speed;
             _fall += line.Gravity * 0.001f;
             _position.Y -= _fall;
-            EffectDefinition.Picture? picture = Worn();
-            if (picture != null)
+            int worn = Worn();
+            EffectDefinition? definition = _running.Sim.Definition;
+            if (definition != null && definition.Pictures.TryGetValue(worn, out var picture))
                 output.Add(new EffectSprite(picture, line.Blend, _position + offset, scale, turn, red, green, blue, alpha));
+            else if (definition != null && definition.Models.TryGetValue(worn, out var model))
+            {
+                // A model keeps its size along its depth too, and turns about all three axes (sefCalcRotChange: the
+                // rotation track's degrees, in the order its flags name).
+                float deep = line.Scale.Keys.Count > 0 ? line.Scale.Value(_age, 2) / 64f * effect.Z : effect.Z;
+                var turns = new Vector3(line.Rotation.Value(_age, 0), line.Rotation.Value(_age, 1), line.Rotation.Value(_age, 2));
+                int order = line.Rotation.Prefix.Count > 0 ? line.Rotation.Prefix[0] & 0x6000 : 0;
+                _running.Sim._models.Add(new EffectModelParticle(model, line.Blend, _position, scale with { Z = deep }, turns, order, _frame, new Vector4(red, green, blue, alpha)));
+            }
             return true;
         }
 
@@ -295,12 +389,11 @@ public sealed class EffectSimulation
             return Forward;
         }
 
-        private EffectDefinition.Picture? Worn()
+        /// <summary>The reference of the picture or model the particle wears now, or -1 for none.</summary>
+        private int Worn()
         {
-            EffectDefinition? definition = _running.Sim.Definition;
-            if (definition == null) return null;
             IReadOnlyList<EffectDefinition.Worn> worn = _running.Line.Worn;
-            if (worn.Count == 0) return null;
+            if (worn.Count == 0) return -1;
             int index = 0, time = 0;
             for (int guard = 0; guard < 64; guard++)
             {
@@ -313,8 +406,7 @@ public sealed class EffectSimulation
             }
             if (index >= worn.Count) index = worn.Count - 1;
             if (index < 0) index = 0;
-            int picture = worn[index].Picture;
-            return definition.Pictures.TryGetValue(picture, out var held) ? held : null;
+            return worn[index].Picture;
         }
     }
 }

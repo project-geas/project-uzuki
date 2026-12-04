@@ -33,6 +33,9 @@ public sealed class EffectDefinition
     /// <summary>The pictures the particles wear, by the chunk they are in the file of the effect.</summary>
     public IReadOnlyDictionary<int, Picture> Pictures { get; }
 
+    /// <summary>The models the particles are drawn as in place of a picture, by the reference worn pictures name them by: the actor asset of each.</summary>
+    public IReadOnlyDictionary<int, string> Models { get; }
+
     /// <summary>A slot of the effect: the frame it starts at and the lines it makes.</summary>
     public sealed class Slot
     {
@@ -183,11 +186,12 @@ public sealed class EffectDefinition
         public string File { get; init; } = "";
     }
 
-    private EffectDefinition(string name, IReadOnlyList<Slot> slots, IReadOnlyDictionary<int, Picture> pictures)
+    private EffectDefinition(string name, IReadOnlyList<Slot> slots, IReadOnlyDictionary<int, Picture> pictures, IReadOnlyDictionary<int, string> models)
     {
         Name = name;
         Slots = slots;
         Pictures = pictures;
+        Models = models;
     }
 
     /// <summary>Reads an effect from the installation's own document of it.</summary>
@@ -221,7 +225,10 @@ public sealed class EffectDefinition
                 foreach (var line in slot["lines"]!.AsArray()) lines.Add(ReadLine(line!.AsObject()));
                 slots.Add(new Slot { Start = (int)slot["start"]!, Lines = lines });
             }
-        return new EffectDefinition((string)document["name"]!, slots, pictures);
+        var models = new Dictionary<int, string>();
+        if (document["models"] is JsonArray worn3d)
+            foreach (var entry in worn3d) models[(int)entry!["id"]!] = (string)entry["actor"]!;
+        return new EffectDefinition((string)document["name"]!, slots, pictures, models);
     }
 
     /// <summary>Reads a line of an effect from the installation's own document of it.</summary>
