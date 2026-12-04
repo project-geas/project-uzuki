@@ -1333,14 +1333,14 @@ public static class RetailModel
             var normals = src.Normals.ToArray();
             var uvs = src.Uv.ToArray();
             bool vertexLit = actor && lit && !src.Unshaded && normals.Length == count;
-            // The GS multiplies a texel by its vertex colour in the values the screen shows; the engine multiplies
-            // in linear light, so the colours are given as the light their display values stand for, except where the
-            // vertex light multiplies them in display values itself.
+            // The GS spreads a vertex colour across a polygon in the values the screen shows and multiplies the texel by
+            // it there: the colours are given as display values, which the engine spreads as they are and decodes at
+            // each pixel (the floor of the ruins' sunlit patch brightens in a straight ramp, longplay 1006.9 s).
             var floatColors = new Vector4[src.Colors.Count];
             for (int i = 0; i < src.Colors.Count; i++)
             {
                 var c = src.Colors[i];
-                floatColors[i] = vertexLit ? new Vector4(c.R, c.G, c.B, c.A) : new Vector4(Linear(c.R), Linear(c.G), Linear(c.B), c.A);
+                floatColors[i] = new Vector4(c.R, c.G, c.B, c.A);
             }
             var bones = src.Bones.Count > 0 ? src.Bones.ToArray() : Array.Empty<int>();
             var weights = src.Weights.Count > 0 ? src.Weights.ToArray() : Array.Empty<float>();
@@ -1382,6 +1382,7 @@ public static class RetailModel
                 LightSet = lightSet,
                 SoftEdge = src.SoftEdge > 0 ? PS2Gs.ExpandAlpha((byte)src.SoftEdge) / 255f : null,
                 FloatColours = floatColors,
+                DisplayColours = !vertexLit,
                 Bones = bones,
                 Weights = weights,
             };
@@ -1389,7 +1390,4 @@ public static class RetailModel
         return new PortableModel { TexturePrefix = texturePrefix, Surfaces = list };
     }
 
-    /// <summary>The linear light a display value stands for (the sRGB transfer, continued above one for the GS's overbright colours).</summary>
-    private static float Linear(float shown) =>
-        shown <= 0.04045f ? shown / 12.92f : MathF.Pow((shown + 0.055f) / 1.055f, 2.4f);
 }
