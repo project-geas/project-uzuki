@@ -1045,8 +1045,11 @@ public sealed class FieldMenuSession
         screen.Text(title, 16, 9, edged: true);
     }
 
-    /// <summary>The member's points under the title band, in a violet band darkening downward.</summary>
-    private static void PointsBand(RetailMenuScreen screen, string label, int points, float x = 0, float y = 47, float width = 254, float labelAt = 150, float rows = 26)
+    /// <summary>
+    /// The member's points under the title band, in a violet band darkening downward; the figures lean on the Tech
+    /// Attacks and Ether screens and stand upright on the Characters screen (longplay 1606 s against 1996 s).
+    /// </summary>
+    private static void PointsBand(RetailMenuScreen screen, string label, int points, float x = 0, float y = 47, float width = 254, float labelAt = 150, float rows = 26, float slant = FigureSlant)
     {
         for (int row = 0; row < rows; row += 2)
         {
@@ -1054,7 +1057,7 @@ public sealed class FieldMenuSession
             screen.Quad("", x, y + row, width, 2, new Vector4((52 - 26 * share) / 255f, (40 - 9 * share) / 255f, (60 - 23 * share) / 255f, 1f));
         }
         float end = screen.Letters(label, labelAt, y + 5);
-        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, y + 4, large: true, slant: FigureSlant);
+        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, y + 4, large: true, slant: slant);
     }
 
     /// <summary>
@@ -1252,7 +1255,7 @@ public sealed class FieldMenuSession
         MemberWindow(screen, 265, 26, user, "Combatant", exp: true);
         int[] points = { v.TechPoints, v.EtherPoints, v.SkillPoints };
         for (int band = 0; band < 3 && band < text.Points.Length; band++)
-            PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28);
+            PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28, slant: 0f);
         if (members.Count > 1)
         {
             screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
@@ -1270,19 +1273,20 @@ public sealed class FieldMenuSession
             screen.Text(text.Entries[index], 284, top, edged: true);
             if (index == _charsCursor) screen.Quad($"menu_arrow_{_frame / 4 % 8}", 266, top + 2, 16, 16, white);
         }
-        // The stats in three columns, each label ending where its figures begin.
+        // The stats in three columns, each label ending where its figures begin; their figures stand upright (longplay 1606 s).
         screen.Window(16, 313, 478, 63);
         screen.Edge(16, 313, 478, 63);
         int agility = _state.Units?.Numbered(user) is { } unit ? unit.Agility : 0;
         var stats = new (int Value, int Digits)[] { (v.Attack, 3), (v.Defense, 3), (v.EtherAttack, 3), (v.EtherDefense, 3), (v.Dexterity, 2), (v.Evasion, 2), (agility, 2) };
-        float[] ends = { 66, 230, 383 }, figures = { 104, 264, 424 };
+        // Where each column's labels end (fitted to the longplay at 1606 s: 61, 221 and 378 are their last lit texels).
+        float[] ends = { 64, 224, 381 }, figures = { 104, 264, 424 };
         for (int stat = 0; stat < stats.Length && stat < text.Stats.Length; stat++)
         {
             int column = stat / 3;
             float top = 314 + 21 * (stat % 3);
             screen.Letters(text.Stats[stat], ends[column] - RetailMenuScreen.LettersWidth(text.Stats[stat]), top);
             string shown = RetailMenuScreen.Pad(stats[stat].Value, stats[stat].Digits);
-            screen.Figures(shown, figures[column] - 11 * shown.Length, top + 1, large: true, slant: FigureSlant);
+            screen.Figures(shown, figures[column] - 11 * shown.Length, top + 1, large: true);
         }
         HelpPanel(screen, _charsCursor < text.Help.Length ? text.Help[_charsCursor] : "");
     }
