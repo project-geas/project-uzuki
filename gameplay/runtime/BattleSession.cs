@@ -1043,9 +1043,11 @@ public sealed class BattleSession
         int shown = technique > 0 && _state?.Units is { } counts ? Math.Clamp(counts.Hits(technique) - 1, 0, hits.Length - 1) : 0;
         for (int hit = 0; hit < hits.Length; hit++)
         {
+            // A show lasts a step past its count, so the strikes wait one short of their spacing: Lightning Blast's
+            // six strikes 12 steps apart put its 51 up at 491, as the longplay's does (948.7 s), not five steps late.
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
             bool first = hit == 0, last = hit == shown;
-            _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit]), () =>
+            _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit] - 1), () =>
             {
                 // Each strike plays the target's damage motion (unitCmdDmg): 4, or 5 for a critical one, whose result
                 // calcCrit marks (0x100) and calcDmg hands on as the damage's kind.
