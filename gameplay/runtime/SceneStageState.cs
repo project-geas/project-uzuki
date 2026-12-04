@@ -203,6 +203,12 @@ public sealed class SceneStageState
     private readonly Dictionary<object, object> _parents = new();
     /// <summary>The bone of its parent's rig each held character rides.</summary>
     private readonly Dictionary<object, int> _held = new(ReferenceEqualityComparer.Instance);
+    /// <summary>
+    /// The units held by Unit.setParent (0x303df8) and the number each was given: without bit 0x8000 the joint of the
+    /// holder's skeleton itself, with it one of the holder's accessories (ACT_jointGetAccessories). A held unit stands
+    /// where the script puts it in that joint's own space.
+    /// </summary>
+    private readonly Dictionary<object, int> _heldUnits = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, byte[]> _args = new();
     /// <summary>
     /// The characters whose motions stand still (<c>Chr.setMotNoUpdate(1)</c>, 0x3011b0, sets character flag 0x400).
@@ -287,7 +293,7 @@ public sealed class SceneStageState
         _peers.Clear(); _facePeers.Clear(); _bound.Clear(); _models.Clear(); _modelGroups.Clear(); _characters.Clear();
         _rigs.Clear(); _faces.Clear(); _skeletons.Clear();
         _gazes.Clear(); _effects.Clear(); _signals.Clear(); _flags.Clear(); _motionFlags.Clear(); _pivots.Clear();
-        _parents.Clear(); _held.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
+        _parents.Clear(); _held.Clear(); _heldUnits.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
         _stageMaps.Clear();
         _resourceNames.Clear();
         _playCamera = null; _playRunning = false; _playFrame = 0f; _playEnd = 0f; _playSpeed = 1f;
@@ -456,7 +462,14 @@ public sealed class SceneStageState
         natives["xeno/Chr.renderCommand(I)V"] = (_, call) => Level(call.This, call.Ints[0]);
         natives["xeno/Unit.renderCommand(I)V"] = (_, call) => Level(call.This, call.Ints[0]);
         natives["xeno/Unit.setPivot(FFF)V"] = (_, call) => SetPivot(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
-        natives["xeno/Unit.setParent(Ljava/lang/Object;I)V"] = (_, call) => { if (call.This != null && call.References[0] != null) _parents[call.This] = call.References[0]!; };
+        // A unit held by a character rides a joint of its skeleton (Unit.setParent, 0x303df8): SCE01002 hangs Allen's
+        // headset from his joint 48.
+        natives["xeno/Unit.setParent(Ljava/lang/Object;I)V"] = (_, call) =>
+        {
+            if (call.This == null || call.References[0] == null) return;
+            _parents[call.This] = call.References[0]!;
+            _heldUnits[call.This] = call.Ints[0];
+        };
         // A character held by another rides a bone of it: the number names the bone of its rig in its low byte
         // (SCE010B00 hangs Shion's weapon box from her bone 0x18 with 0x8018).
         natives["xeno/Chr.setParent(Lxeno/Chr;III)V"] = (_, call) =>
@@ -619,10 +632,11 @@ public sealed class SceneStageState
         var initialPos = new Vector3(Number(peer, "px"), Number(peer, "py"), Number(peer, "pz"));
         var initialRot = new Vector3(Number(peer, "rx"), Number(peer, "ry"), Number(peer, "rz"));
         if (!_portableField.AddActor(actor, index, initialPos)) return;
-        // A character with a skeleton is drawn through the bones its motions move.
-        if (Skeleton(name) is { } skeleton)
+        // A character with a skeleton is drawn through the bones its motions move. A model whose skeleton has no skin
+        // links (Allen's headset, acc_004) is drawn whole, as the installer placed its parts, and takes no rig: an empty
+        // one would leave it with nothing to draw.
+        if (Skeleton(name) is { } skeleton && new RetailRigState(skeleton) is { Bones: > 0 } rig)
         {
-            var rig = new RetailRigState(skeleton);
             _rigs[actor] = rig;
             _portableField.BindActorRig(actor, rig.BuildPortableRest());
             SyncRig(actor, rig);
@@ -1855,6 +1869,18 @@ public sealed class SceneStageState
             var place = holderRig.WorldPose(bone).ToColumnBasisMatrix4x4() * _portableField.ActorWorldMatrix(holder);
             _portableField.SetActorBasisTransform(held, place.Translation, place);
         }
+        // A held unit stands where the script put it in the space of its holder's joint (the headset's 8 cm and its
+        // turn under Allen's joint 48).
+        foreach (var (child, number) in _heldUnits)
+        {
+            string held = ActorOf(child), holder = _parents.TryGetValue(child, out var parent) ? ActorOf(parent) : "";
+            if (held.Length == 0 || !_portableField.HasActor(held) || !_rigs.TryGetValue(holder, out var holderRig)) continue;
+            int joint = (number & 0x8000) != 0 ? holderRig.AccessoryJoint(number & 0x7fff) : number & 0x7fff;
+            if (joint < 0 || CharacterOf(held) is not { } placed) continue;
+            var place = PoseMatrix(placed.Position, placed.Rotation, placed.Scale)
+                      * holderRig.JointPose(joint).ToColumnBasisMatrix4x4() * _portableField.ActorWorldMatrix(holder);
+            _portableField.SetActorBasisTransform(held, place.Translation, place);
+        }
         // The face of a character hangs on the head of the character and turns with it.
         foreach (var (actor, face) in _faces)
         {
@@ -2050,13 +2076,27 @@ public sealed class SceneStageState
 
     private void SetActorPose(string actor, Vector3 position, Vector3 anglesDeg, Vector3 size)
     {
+        var m = PoseMatrix(Vector3.Zero, anglesDeg, size);
+        _portableField.SetActorBasisTransform(actor, position, m);
+    }
+
+    /// <summary>The place a character or unit stands at, its turn and its size, as one matrix.</summary>
+    private static Matrix4x4 PoseMatrix(Vector3 position, Vector3 anglesDeg, Vector3 size)
+    {
         var b = BuildScaleEulerZyxBasis(size, anglesDeg);
-        var m = new Matrix4x4(
+        return new Matrix4x4(
             b.X.X, b.X.Y, b.X.Z, 0f,
             b.Y.X, b.Y.Y, b.Y.Z, 0f,
             b.Z.X, b.Z.Y, b.Z.Z, 0f,
-            0f, 0f, 0f, 1f);
-        _portableField.SetActorBasisTransform(actor, position, m);
+            position.X, position.Y, position.Z, 1f);
+    }
+
+    /// <summary>The character of the scene an actor draws, or null.</summary>
+    private Character? CharacterOf(string actor)
+    {
+        foreach (var character in _characters)
+            if (character.Actor == actor) return character;
+        return null;
     }
 
     private static RetailJoint.JointBasis RotationZ(float radians)
