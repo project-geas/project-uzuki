@@ -23,7 +23,10 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 54;
+    public const int Schema = 56;
+
+    /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
+    public const string MenuMotions = "mtn_meqp";
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -193,6 +196,17 @@ public sealed class RetailInstallation
                     Lines(executable.String(0x4c8d40)),
                 });
                 files["menu_tech"] = "menu_tech.txt";
+                // The Characters screen's words: its title, its entries and their help (pointers from 0x4c5920), the
+                // points' labels and the stats' labels (from 0x4dadd8, after their control bytes).
+                File.WriteAllLines(Path.Combine(stage, "menu_chars.txt"), new[]
+                {
+                    executable.String(0x4c3608),
+                    Lines(executable.String(0x4c608c)),
+                    string.Join('\t', Pointed(0x4c5920), Pointed(0x4c5924), Pointed(0x4c5928)),
+                    string.Join('\t', new uint[] { 0x4dade8, 0x4dade0, 0x4dadd8 }.Select(at => executable.String(at).TrimStart('\x01'))),
+                    string.Join('\t', new uint[] { 0x4dae38, 0x4dae30, 0x4dae28, 0x4dae20, 0x4dae18, 0x4dae10, 0x4dae08 }.Select(at => executable.String(at).TrimStart('\x01'))),
+                });
+                files["menu_chars"] = "menu_chars.txt";
                 // The battle's status panels, as the battle overlay draws them from its sheet.
                 byte[] battleOverlay = disc.ReadFile(BattleOverlay);
                 foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))
@@ -541,7 +555,7 @@ public sealed class RetailInstallation
                     if (archive.Contains(volume))
                         ExtractStageCameras(ArxArchive.Extract(archive.Read(volume)), script, stage, files);
                 }
-                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf" }.Union(placeMotions))
+                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf", MenuMotions }.Union(placeMotions))
                 {
                     string member = $"motion/{packName}.fpk";
                     if (!data.Contains(member)) continue;

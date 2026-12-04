@@ -203,7 +203,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 54 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 56 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 8. Verify think code translates into flows that run its control flow: a program of the overlay's own form (opcode,

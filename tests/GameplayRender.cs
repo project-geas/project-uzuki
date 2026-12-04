@@ -108,6 +108,12 @@ public partial class GameplayRender : Node
             Press("ps_circle"); await Frames(3);
             await Capture(Path.Combine(outDir, "saga-live-2j-tech-pick.png"), "TechPick");
             for (int back = 0; back < 3; back++) { Press("ps_cross"); await Frames(3); }
+            // The Characters screen with the member's model at its left (longplay 1606 s).
+            Press("ps_down"); await Frames(3);
+            Press("ps_down"); await Frames(3);
+            Press("ps_circle"); await Frames(60);
+            await Capture(Path.Combine(outDir, "saga-live-2k-chars.png"), "Characters");
+            Press("ps_cross"); await Frames(3);
             Press("ps_cross");
             await Frames(3);
             if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close Field Menu.");

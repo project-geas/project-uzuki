@@ -253,6 +253,16 @@ public sealed class RetailCatalog : IDisposable
     /// The Ether screen's words as the retail has them: its title, the suffixes its steps add to it ("/Use"), its entries,
     /// its points' label, each entry's help line and the end of the first one, which names the member between them.
     /// </summary>
+    /// <summary>
+    /// The Characters screen's words: its title, its entries and each one's help, the points' labels (T.Pts, E.Pts and
+    /// S.Pts) and the stats' (Str, Vit, Eatk, Edef, Dex, Eva and Agl).
+    /// </summary>
+    public sealed record CharsMenuText(string Title, string[] Entries, string[] Help, string[] Points, string[] Stats);
+
+    public CharsMenuText? CharsMenu() => InstalledPath("menu_chars") is { } path && File.ReadAllLines(path) is { Length: >= 5 } lines
+        ? new CharsMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3].Split('\t'), lines[4].Split('\t'))
+        : null;
+
     public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd);
 
     /// <summary>The Ether screen's words, or null before schema 49.</summary>

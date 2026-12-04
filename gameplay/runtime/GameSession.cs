@@ -121,6 +121,7 @@ public sealed class GameSession : IDisposable
         FieldMenu.Entries = _catalog.MenuEntries() ?? Array.Empty<(string, string)>();
         FieldMenu.EtherMenu = _catalog.EtherMenu();
         FieldMenu.TechMenu = _catalog.TechMenu();
+        FieldMenu.CharsMenu = _catalog.CharsMenu();
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
         FieldMenu.Closed += () => SetFieldOverlay(false);
@@ -200,7 +201,13 @@ public sealed class GameSession : IDisposable
             _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null);
         if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
         if (_field.Presentation is { } menuField && _field.ImageLoader is { } menuImages)
+        {
             FieldMenu.Present(menuField, menuImages, name => _catalog.InstalledPath(name) != null, _catalog.SystemFont, _field.CameraNear);
+            // The Characters screen's member stands in its battle model, armed as it fights.
+            int shown = FieldMenu.ModelCharacter;
+            if (shown > 0 && _catalog.BattleModels() is { } models && shown < models.Length) _field.ShowMenuModel(shown, models[shown], MemberWeapons(shown), FieldMenu.ModelFrames);
+            else _field.HideMenuModel();
+        }
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.
         if (_movieShown > 0) _movieClock += Math.Min(delta, 0.1);
@@ -726,10 +733,14 @@ public sealed class GameSession : IDisposable
             // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
             _field.StandBattle(Battle.Map, Battle.Party.Concat(Battle.Enemies)
                 .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
-                    (IReadOnlyList<(string, int, bool)>)(Battle.Party.Contains(fighter) && _field.State.Units is { } units
-                        ? units.Weapons(fighter.CharacterId).Select(w => (_catalog.WeaponModel(w.Weapon) ?? "", w.Accessory, units.WeaponDrawn(w.Weapon))).Where(w => w.Item1.Length > 0).ToList()
-                        : new List<(string, int, bool)>()))));
+                    Battle.Party.Contains(fighter) ? MemberWeapons(fighter.CharacterId) : new List<(string, int, bool)>())));
     }
+
+    /// <summary>The weapons a party member carries: each one's model, the accessory it hangs on and whether it is drawn.</summary>
+    private IReadOnlyList<(string Model, int Accessory, bool Drawn)> MemberWeapons(int characterId) =>
+        _field.State.Units is { } units
+            ? units.Weapons(characterId).Select(w => (_catalog.WeaponModel(w.Weapon) ?? "", w.Accessory, units.WeaponDrawn(w.Weapon))).Where(w => w.Item1.Length > 0).ToList()
+            : new List<(string, int, bool)>();
 
     private void SetFieldOverlay(bool open)
     {

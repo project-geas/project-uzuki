@@ -87,12 +87,26 @@ public sealed class FieldMenuSession
     /// <summary>The line that names the change the chosen row makes, as it was asked.</summary>
     private string _techChange = "";
 
+    /// <summary>Whether the Characters screen is open, and its menu's cursor (Equip, Unequip, Use T.Pts).</summary>
+    private bool _chars;
+    private int _charsCursor, _charsSince;
+
+    /// <summary>The Characters screen's words, as the installation holds them (schema 55).</summary>
+    public RetailCatalog.CharsMenuText? CharsMenu { get; set; }
+
+    /// <summary>
+    /// The member whose model the Characters screen stands at its left (MenuCharModelMain), and the frames since it came;
+    /// zero while no screen shows one.
+    /// </summary>
+    public int ModelCharacter => MenuOpen && _chars && _state != null && Members() is { Count: > 0 } members ? EtherUser(members) : 0;
+    public int ModelFrames => _frame - _charsSince;
+
     /// <summary>The Tech Attacks screen's words, as the installation holds them (schema 52).</summary>
     public RetailCatalog.TechMenuText? TechMenu { get; set; }
     private int _etherMember, _etherCursor, _etherChoice, _etherTarget;
 
     /// <summary>What each of the retail main menu's entries does here, by its place; null for one that cannot be chosen.</summary>
-    private static readonly string?[] EntryActions = { "heal", "medica", "tech", "train", "equip", null, "leader", "umn", "options" };
+    private static readonly string?[] EntryActions = { "heal", "medica", "tech", "train", "chars", null, "leader", "umn", "options" };
     private static readonly (string Name, string Action)[] OptionEntries =
         { ("Settings", "settings"), ("Save", "save"), ("Load", "load"), ("Mini-games", "minigames"), ("Title", "title") };
     private static readonly (string Name, string Action)[] GameEntries =
@@ -133,6 +147,7 @@ public sealed class FieldMenuSession
         _status = "";
         _ether = EtherStep.None;
         _tech = TechStep.None;
+        _chars = false;
         RefreshMenu();
     }
 
@@ -255,7 +270,8 @@ public sealed class FieldMenuSession
     public void TurnMember(int step)
     {
         int count = Members().Count;
-        if (!MenuOpen || !(_ether is EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List) || count == 0) return;
+        if (!MenuOpen || !(_ether is EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List || _chars) || count == 0) return;
+        if (_chars) _charsSince = _frame;
         _etherMember = ((_etherMember + step) % count + count) % count;
         _etherChoice = 0;
         _techChoice = 0;
@@ -336,6 +352,14 @@ public sealed class FieldMenuSession
                 ConfirmSoundRequested?.Invoke();
                 _ether = EtherStep.Menu;
                 _etherCursor = 0;
+                _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
+                break;
+            case "chars":
+                if (CharsMenu == null || Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                _chars = true;
+                _charsCursor = 0;
+                _charsSince = _frame;
                 _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
                 break;
             case "tech":
@@ -427,6 +451,12 @@ public sealed class FieldMenuSession
     /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
     public void MoveCursor(int step)
     {
+        if (_chars)
+        {
+            int entries = CharsMenu?.Entries.Length ?? 0;
+            if (entries > 0) _charsCursor = ((_charsCursor + step) % entries + entries) % entries;
+            return;
+        }
         if (_tech != TechStep.None && _state != null)
         {
             int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
@@ -557,7 +587,8 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
-        if (_tech == TechStep.Pick) _tech = TechStep.Slots;
+        if (_chars) _chars = false;
+        else if (_tech == TechStep.Pick) _tech = TechStep.Slots;
         else if (_tech == TechStep.Slots) _tech = TechStep.Menu;
         else if (_tech == TechStep.Confirm) { _tech = TechStep.Rows; _selectOut = _frame; }
         else if (_tech == TechStep.Done) _tech = TechStep.List;
@@ -601,7 +632,8 @@ public sealed class FieldMenuSession
         int frame = _frame++;
         _backdrop ??= new RetailMenuBackdrop(Random.Shared);
         IReadOnlyList<PortableScreenPolygon>? cubes = null;
-        if (_tech != TechStep.None && TechMenu != null) TechWindows(screen, TechMenu);
+        if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
+        else if (_tech != TechStep.None && TechMenu != null) TechWindows(screen, TechMenu);
         else if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
         else if (frame >= WindowsAt)
         {
@@ -797,15 +829,68 @@ public sealed class FieldMenuSession
     }
 
     /// <summary>The member's points under the title band, in a violet band darkening downward.</summary>
-    private static void PointsBand(RetailMenuScreen screen, string label, int points)
+    private static void PointsBand(RetailMenuScreen screen, string label, int points, float x = 0, float y = 47, float width = 254, float labelAt = 150, float rows = 26)
     {
-        for (int row = 0; row < 26; row += 2)
+        for (int row = 0; row < rows; row += 2)
         {
-            float share = row / 26f;
-            screen.Quad("", 0, 47 + row, 254, 2, new Vector4((52 - 26 * share) / 255f, (40 - 9 * share) / 255f, (60 - 23 * share) / 255f, 1f));
+            float share = row / rows;
+            screen.Quad("", x, y + row, width, 2, new Vector4((52 - 26 * share) / 255f, (40 - 9 * share) / 255f, (60 - 23 * share) / 255f, 1f));
         }
-        float end = screen.Letters(label, 150, 52);
-        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, 51, large: true, slant: FigureSlant);
+        float end = screen.Letters(label, labelAt, y + 5);
+        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, y + 4, large: true, slant: FigureSlant);
+    }
+
+    /// <summary>
+    /// The Characters screen, placed as the longplay's (1603 to 1606 s): the member's window (Combatant, with its Exp) at
+    /// the top right, its T.Pts, E.Pts and S.Pts in violet bands under it, the menu between the L1 and R1 tabs, its stats
+    /// along the foot over the help; the member's model stands at the left (<see cref="ModelCharacter"/>).
+    /// </summary>
+    private void CharsWindows(RetailMenuScreen screen, RetailCatalog.CharsMenuText text)
+    {
+        if (_state == null) return;
+        var members = Members();
+        if (members.Count == 0) return;
+        var white = Vector4.One;
+        int user = EtherUser(members);
+        var v = _state.Vitals(user);
+        TitleBand(screen, text.Title);
+        // The member's window stands higher here than on the other screens, its foot clear of the T.Pts band (longplay 1606 s).
+        MemberWindow(screen, 265, 26, user, "Combatant", exp: true);
+        int[] points = { v.TechPoints, v.EtherPoints, v.SkillPoints };
+        for (int band = 0; band < 3 && band < text.Points.Length; band++)
+            PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28);
+        if (members.Count > 1)
+        {
+            screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
+            screen.Quad("menu_tab_r1", 476, 213, 28, 20, white);
+        }
+        screen.Quad("", 289, 212, 100, 15, RetailMenuScreen.TitleColour);
+        screen.Letters("Menu", 273, 212);
+        float height = 3 + 24 * text.Entries.Length;
+        screen.Window(264, 227, 125, height);
+        screen.Fill(false, 265, 229, 15, height - 4, EtherColumn);
+        screen.Edge(264, 227, 125, height);
+        for (int index = 0; index < text.Entries.Length; index++)
+        {
+            float top = 230 + 24 * index;
+            screen.Text(text.Entries[index], 284, top, edged: true);
+            if (index == _charsCursor) screen.Quad($"menu_arrow_{_frame / 4 % 8}", 266, top + 2, 16, 16, white);
+        }
+        // The stats in three columns, each label ending where its figures begin.
+        screen.Window(16, 313, 478, 63);
+        screen.Edge(16, 313, 478, 63);
+        int agility = _state.Units?.Numbered(user) is { } unit ? unit.Agility : 0;
+        var stats = new (int Value, int Digits)[] { (v.Attack, 3), (v.Defense, 3), (v.EtherAttack, 3), (v.EtherDefense, 3), (v.Dexterity, 2), (v.Evasion, 2), (agility, 2) };
+        float[] ends = { 66, 230, 383 }, figures = { 104, 264, 424 };
+        for (int stat = 0; stat < stats.Length && stat < text.Stats.Length; stat++)
+        {
+            int column = stat / 3;
+            float top = 314 + 21 * (stat % 3);
+            screen.Letters(text.Stats[stat], ends[column] - RetailMenuScreen.LettersWidth(text.Stats[stat]), top);
+            string shown = RetailMenuScreen.Pad(stats[stat].Value, stats[stat].Digits);
+            screen.Figures(shown, figures[column] - 11 * shown.Length, top + 1, large: true, slant: FigureSlant);
+        }
+        HelpPanel(screen, _charsCursor < text.Help.Length ? text.Help[_charsCursor] : "");
     }
 
     /// <summary>

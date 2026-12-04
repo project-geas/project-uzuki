@@ -304,6 +304,9 @@ public sealed class FieldMapState
     public float CameraNear => _shownNear;
     private float _shownNear = 0.05f;
 
+    /// <summary>The vertical field of view, in degrees, last given to the camera.</summary>
+    private float _shownField = 60f;
+
     /// <summary>Reads an installed picture by its name, while the field is shown.</summary>
     public Func<string, RasterImage>? ImageLoader => _loadImage;
     private readonly List<PortableBillboard> _billboardScratch = new();
@@ -591,7 +594,7 @@ public sealed class FieldMapState
         ApplyLighting();
         _portableField.ClearActorShadows();
         UpdateRadar();
-        _portableField.SetCameraPerspective(60f, _shownNear = 0.05f, 10000f);
+        _portableField.SetCameraPerspective(_shownField = 60f, _shownNear = 0.05f, 10000f);
         ApplyCamera();
     }
 
@@ -615,7 +618,7 @@ public sealed class FieldMapState
         {
             if (_portableField != null)
             {
-                _portableField.SetCameraGeometry(12f, 40f, 0f, CameraPitch);
+                _portableField.SetCameraGeometry(12f, _shownField = 40f, 0f, CameraPitch);
                 _portableField.SetCameraFocusHeight(FollowFocusHeight);
                 _portableField.FollowCamera(_playerId.ToString(), 0f);
                 ApplyFog(0);
@@ -647,14 +650,14 @@ public sealed class FieldMapState
             _portableField.CameraScriptMode = true;
             _portableField.CameraEye = pedestalEye;
             _portableField.CameraTarget = target;
-            _portableField.SetCameraPerspective(Math.Clamp(preset.Field, 1f, 179f), _shownNear = 0.25f, _cameraFar);
+            _portableField.SetCameraPerspective(_shownField = Math.Clamp(preset.Field, 1f, 179f), _shownNear = 0.25f, _cameraFar);
             _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
             ApplyFog(camera);
             return;
         }
         _portableField.CameraScriptMode = false;
         float near = Math.Clamp(preset.Distance * 0.2f, 0.5f, 1.5f);
-        _portableField.SetCameraPerspective(preset.Field, _shownNear = near, _cameraFar);
+        _portableField.SetCameraPerspective(_shownField = preset.Field, _shownNear = near, _cameraFar);
         _portableField.SetCameraFocusHeight(FollowFocusHeight);
         float ticks = !snap && _cameraHokan.TryGetValue(camera, out var hokan) && hokan.Move > 0f ? hokan.Move : 0f;
         // The retail's camera watches the player wherever it stands (GetCenter); only setCFLock holds it on an axis.
@@ -714,7 +717,7 @@ public sealed class FieldMapState
                 if (ground > 0f) distance *= MathF.Max(0f, leave * ground - 0.1f) / ground;
             }
         }
-        _portableField.SetCameraGeometry(distance, preset.Field, azimuth, pitch);
+        _portableField.SetCameraGeometry(distance, _shownField = preset.Field, azimuth, pitch);
     }
 
     /// <summary>
@@ -820,7 +823,7 @@ public sealed class FieldMapState
         _portableField.CameraScriptMode = true;
         _portableField.CameraEye = eye;
         _portableField.CameraTarget = mid;
-        _portableField.SetCameraPerspective(42f, _shownNear = 0.2f, _cameraFar);
+        _portableField.SetCameraPerspective(_shownField = 42f, _shownNear = 0.2f, _cameraFar);
         _portableField.SetCameraTransform(eye, mid, Vector3.UnitY);
     }
 
@@ -928,7 +931,7 @@ public sealed class FieldMapState
         _portableField.CameraScriptMode = true;
         _portableField.CameraEye = World(eye);
         _portableField.CameraTarget = World(target);
-        _portableField.SetCameraPerspective(field, _shownNear = 0.2f, _cameraFar);
+        _portableField.SetCameraPerspective(_shownField = field, _shownNear = 0.2f, _cameraFar);
         _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
     }
 
@@ -993,7 +996,7 @@ public sealed class FieldMapState
     /// rig when it has one; null when the model is not installed or cannot be drawn. A <paramref name="carried"/> actor is
     /// placed by the unit holding it, so its motions move its bones and never the whole of it.
     /// </summary>
-    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false)
+    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false, string? lightSet = null)
     {
         if (_portableField == null || _catalog == null || !_catalog.HasAsset($"actor/{model}")) return null;
         var held = _catalog.Actor(model);
@@ -1002,7 +1005,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{model}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix) }, textures)) return null;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, lightSet: lightSet) }, textures)) return null;
         string id = "battle" + _battleActors.Count;
         if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) return null;
         _battleActors.Add(id);
@@ -1013,6 +1016,9 @@ public sealed class FieldMapState
             _rigs[id] = rig;
             _portableField.BindActorRig(id, rig.BuildPortableRest());
         }
+        // A character's face is a model of its own, worn with its body as the field's are.
+        if (!carried && _catalog.HasAsset($"actor/{model}_face") && AddBattleActor($"{model}_face", at, basis, carried: true, lightSet) is { } face)
+            _faceLinks.Add((id, face));
         return id;
     }
 
@@ -1020,11 +1026,11 @@ public sealed class FieldMapState
     /// Hangs a battle unit's weapons on it (dataUnitFileLoadWep, ACT_setArms): each weapon's model is an actor of its
     /// own, held at the joint the unit's skeleton names for the weapon's accessory.
     /// </summary>
-    private void ArmBattleUnit(string unit, IReadOnlyList<(string Model, int Accessory, bool Drawn)> weapons)
+    private void ArmBattleUnit(string unit, IReadOnlyList<(string Model, int Accessory, bool Drawn)> weapons, string? lightSet = null)
     {
         if (!_rigs.TryGetValue(unit, out var rig)) return;
         foreach (var (model, accessory, drawn) in weapons)
-            if (rig.AccessoryJoint(accessory) is var joint and >= 0 && AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity, carried: true) is { } id)
+            if (rig.AccessoryJoint(accessory) is var joint and >= 0 && AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity, carried: true, lightSet) is { } id)
             {
                 _battleWeapons.Add((id, unit, joint));
                 _weaponsDrawn[unit] = drawn;
@@ -1051,6 +1057,109 @@ public sealed class FieldMapState
     private readonly Dictionary<string, (int[] Draws, int[] Stows, float Last)> _weaponCues = new(StringComparer.Ordinal);
 
     /// <summary>Puts each weapon where its unit's joint stands now, turned with it (a child actor follows its parent's joint).</summary>
+    /// <summary>
+    /// The Characters screen's model (MenuCharModelMain): the member's battle model standing in its battle stance at the
+    /// left of the screen, drawn with the menu's own view over the backdrop and under the windows, as the retail clears
+    /// the depth before drawing it (MenuModelDirectSendZClear). It is held in the camera's frame, shrunk toward the eye so
+    /// it lies nearer than the backdrop's polygons while it looks as it would at its own distance.
+    /// </summary>
+    public void ShowMenuModel(int character, string model, IReadOnlyList<(string Model, int Accessory, bool Drawn)> weapons, int frames)
+    {
+        if (_portableField == null) return;
+        if (_menuModel == null || _menuModelCharacter != character)
+        {
+            HideMenuModel();
+            int before = _battleActors.Count;
+            if (AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity, lightSet: MenuLightSet) is not { } id) return;
+            _menuModel = id;
+            _menuModelCharacter = character;
+            _battleUnits.Add(null);
+            if (_rigs.ContainsKey(id)) StandBattleUnit(id, model);
+            ArmBattleUnit(id, weapons, MenuLightSet);
+            foreach (string actor in _battleActors.Skip(before)) _portableField.SetActorCameraSpace(actor, true);
+            // It stands in the menu's own motion for the member (MenuModelUnitActorSet's table at 0x4c3858, by the
+            // retail's numbering of the characters, which this game's does not follow): the table's first motion made
+            // for the model's skeleton, looped.
+            if (_rigs.TryGetValue(id, out var rig) && _catalog?.MotionPack(RetailInstallation.MenuMotions) is { } bytes
+                && new RetailMotion.Pack(bytes) is var menu
+                && MenuMotionOf.Where(motion => motion < menu.Count && menu.Motions[motion] is { } fits && RetailJoint.SkeletonMatches(fits.Name, rig.Skeleton))
+                    .Select(motion => menu.Motions[motion]).FirstOrDefault() is { } curve)
+            {
+                rig.Play(curve, -1, -1, 1f, loop: true);
+                SyncRig(id, rig);
+                _weaponCues.Remove(id);
+                // Its weapons start afresh (MenuModelWeaponActorSet: ACT_initMotion, then ACT_setArms), held at their
+                // joints at rest rather than in the battle's stance.
+                foreach (var (weapon, holder, _) in _battleWeapons)
+                    if (holder == id && _rigs.TryGetValue(weapon, out var resting)) { resting.Stop(); SyncRig(weapon, resting); }
+            }
+        }
+        // The member stands with its feet at MenuModelFeet in the view (x right, y up, −z ahead), turned toward the right.
+        // The feet are fitted to the menu's own 40° view; under the field's camera the member stands where that view
+        // would show it, so it is set as much farther as the field's view is narrower.
+        float wider = MathF.Tan(20f * MathF.PI / 180f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
+        var feet = MenuModelFeet with { Z = MenuModelFeet.Z * wider };
+        float shrink = CameraNear * 1.12f / -feet.Z;
+        var frame = System.Numerics.Matrix4x4.CreateRotationY(MenuModelTurn) * System.Numerics.Matrix4x4.CreateScale(shrink);
+        frame.Translation = feet * shrink;
+        _cameraFrames[_menuModel] = frame;
+        _portableField.SetActorBasisTransform(_menuModel, frame.Translation, frame with { M41 = 0f, M42 = 0f, M43 = 0f });
+        _portableField.SetActorVisible(_menuModel, true);
+        // The menu lights its model with its own lights (MenuModelUnitActorSet, the table at 0x4c3880), set in the menu's
+        // view; the model is held in the field camera's frame, so the lights are turned into the world by that camera.
+        var ahead = Vector3.Normalize(_portableField.CameraTarget - _portableField.CameraEye);
+        var right = Vector3.Normalize(Vector3.Cross(ahead, Vector3.UnitY));
+        var up = Vector3.Cross(right, ahead);
+        var turned = MenuLightDirections.Select(d => Vector3.Normalize(right * d.X + up * d.Y - ahead * d.Z)).ToArray();
+        _portableField.SetVertexLight(new PortableVertexLight(MenuLightAmbient, turned, MenuLightColours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f), MenuLightSet);
+        FollowWeapons();
+    }
+
+    /// <summary>Takes the Characters screen's model and its weapons away.</summary>
+    public void HideMenuModel()
+    {
+        if (_menuModel is not { } id || _portableField == null) return;
+        var leaving = _battleWeapons.Where(w => w.Unit == id).Select(w => w.Actor)
+            .Concat(_faceLinks.Where(link => link.Item1 == id).Select(link => link.Item2)).Append(id).ToList();
+        _faceLinks.RemoveAll(link => leaving.Contains(link.Item1));
+        foreach (string actor in leaving)
+        {
+            _rigs.Remove(actor);
+            _portableField.RemoveActor(actor);
+            _battleActors.Remove(actor);
+            _weaponsDrawn.Remove(actor);
+            _weaponCues.Remove(actor);
+            _battleModels.Remove(actor);
+            _cameraFrames.Remove(actor);
+        }
+        _battleWeapons.RemoveAll(w => w.Unit == id);
+        _battleUnits.RemoveAll(unit => unit?.Actor == id);
+        _portableField.SetVertexLight(null, MenuLightSet);
+        _menuModel = null;
+        _menuModelCharacter = 0;
+    }
+
+    /// <summary>Where the Characters screen's member stands in the view, and how far it is turned, fitted to the longplay (1606 s).</summary>
+    private static readonly Vector3 MenuModelFeet = new(-0.44f, -0.94f, -2.35f);
+    private const float MenuModelTurn = 0.25f;
+
+    /// <summary>The light set the Characters screen's model is lit by.</summary>
+    private const string MenuLightSet = "menu";
+
+    /// <summary>The menu model's ambient light, and its three parallel lights' colours and directions (toward the light).</summary>
+    private static readonly Vector3 MenuLightAmbient = new(0.245f);
+    private static readonly Vector3[] MenuLightColours = { new(0.8f, 0.74f, 0.65f), new(0.755f, 0.7f, 0.68f), new(0.6f, 0.58f, 0.72f) };
+    private static readonly Vector3[] MenuLightDirections = { new(0.553f, 0.551f, -0.361f), new(-0.562f, 0.23f, -0.795f), new(0.725f, -0.001f, 0.688f) };
+
+    /// <summary>Each character's motion among the menu's, by the retail's numbering (chaos, KOS-MOS, Shion, …).</summary>
+    private static readonly int[] MenuMotionOf = { 6, 2, 0, 0, 9, 7, 8, 0, 0, 10, 11 };
+
+    private string? _menuModel;
+    private int _menuModelCharacter;
+
+    /// <summary>The frames of the actors held in the camera's frame, which their weapons follow in place of their world placement.</summary>
+    private readonly Dictionary<string, System.Numerics.Matrix4x4> _cameraFrames = new();
+
     private void FollowWeapons()
     {
         if (_portableField == null) return;
@@ -1066,7 +1175,7 @@ public sealed class FieldMapState
         foreach (var (actor, unit, joint) in _battleWeapons)
         {
             if (!_rigs.TryGetValue(unit, out var rig)) continue;
-            var m = _portableField.ActorWorldMatrix(unit);
+            var m = _cameraFrames.TryGetValue(unit, out var held) ? held : _portableField.ActorWorldMatrix(unit);
             var holder = new RetailJoint.JointTransform(
                 new RetailJoint.JointBasis(new Vector3(m.M11, m.M12, m.M13), new Vector3(m.M21, m.M22, m.M23), new Vector3(m.M31, m.M32, m.M33)),
                 new Vector3(m.M41, m.M42, m.M43));
@@ -1323,6 +1432,7 @@ public sealed class FieldMapState
             _rigs.Remove(id);
             _portableField.RemoveActor(id);
         }
+        _faceLinks.RemoveAll(link => _battleActors.Contains(link.Item1));
         _battleActors.Clear();
         _battleFacings.Clear();
         _battleUnits.Clear();
@@ -1933,7 +2043,9 @@ public sealed class FieldMapState
         foreach (var (bodyId, faceId) in _faceLinks)
         {
             if (!_portableField.HasActor(bodyId) || !_portableField.HasActor(faceId)) continue;
-            _portableField.SetActorBasisTransform(faceId, _portableField.ActorPosition(bodyId), _portableField.ActorWorldMatrix(bodyId));
+            // A body held in the camera's frame is placed by the frame it was given there.
+            if (_cameraFrames.TryGetValue(bodyId, out var held)) _portableField.SetActorBasisTransform(faceId, held.Translation, held with { M41 = 0f, M42 = 0f, M43 = 0f });
+            else _portableField.SetActorBasisTransform(faceId, _portableField.ActorPosition(bodyId), _portableField.ActorWorldMatrix(bodyId));
             _portableField.SetActorVisible(faceId, _portableField.ActorVisible(bodyId));
             if (_rigs.TryGetValue(bodyId, out var bodyRig) && bodyRig.Head >= 0
                 && _rigs.TryGetValue(faceId, out var faceRig) && faceRig.Face >= 0)
@@ -2914,7 +3026,7 @@ public sealed class FieldMapState
 
             // The stage script's own camera: where it stands, how it is turned, how much it sees and how near it
             // looks.
-            ["xeno/Camera.setFov(F)V"] = (_, call) => { _cameraFov = Math.Clamp(call.Floats[0], 1f, 179f); _portableField?.SetCameraPerspective(_cameraFov, _shownNear = _cameraNear, _cameraFar); },
+            ["xeno/Camera.setFov(F)V"] = (_, call) => { _cameraFov = Math.Clamp(call.Floats[0], 1f, 179f); _portableField?.SetCameraPerspective(_shownField = _cameraFov, _shownNear = _cameraNear, _cameraFar); },
             ["xeno/Camera.getFov()F"] = (_, call) => call.Float = _cameraFov,
             ["xeno/Camera.setRotate(FFF)V"] = (_, call) => _cameraTurn = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]),
             ["xeno/Camera.getRotateX()F"] = (_, call) => call.Float = _cameraTurn.X,
@@ -2931,7 +3043,7 @@ public sealed class FieldMapState
                 _cameraNear = MathF.Max(call.Floats[0], 0.001f);
                 _cameraFar = MathF.Max(call.Floats[1], _cameraNear + 0.1f);
                 Defocus.ClipNear = call.Floats[0]; Defocus.ClipFar = call.Floats[1];
-                _portableField?.SetCameraPerspective(_cameraFov, _shownNear = _cameraNear, _cameraFar);
+                _portableField?.SetCameraPerspective(_shownField = _cameraFov, _shownNear = _cameraNear, _cameraFar);
             },
             ["xeno/Camera.setMode(I)V"] = (_, call) => _cameraMode = call.Ints[0],
             ["xeno/Camera.resetFog(I)V"] = (_, call) => { _fogs.Remove(call.Ints[0]); if (call.Ints[0] == _camera) ApplyFog(_camera); },
@@ -3742,7 +3854,7 @@ public sealed class FieldMapState
                 DegToRad(-(_cameraTurn.Z + _cameraRoll)));
             _portableField.SetCameraTransform(_cameraPlace, _cameraPlace - b.Z, b.Y);
         }
-        _portableField.SetCameraPerspective(Math.Clamp(_cameraFov, 1f, 179f), _shownNear = _cameraNear, _cameraFar);
+        _portableField.SetCameraPerspective(_shownField = Math.Clamp(_cameraFov, 1f, 179f), _shownNear = _cameraNear, _cameraFar);
     }
 
 
