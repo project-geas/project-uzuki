@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Wol.Engine.Imaging;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -464,8 +465,79 @@ public sealed class GameState
     /// <summary>The place and entrance recorded in a saved game.</summary>
     public sealed record SavePoint(int Place, int Entrance);
 
-    /// <summary>Writes the authoritative game state and current place atomically to <paramref name="path"/>.</summary>
-    public void SaveTo(string path, int place, int entrance)
+    /// <summary>
+    /// What a save's entry in the Save and Load screens shows (FileSaveDataPush): the two lines of the place it was made
+    /// in, the leader's name and level, the time played, the money and the members.
+    /// </summary>
+    public sealed record SaveHeader(string First, string Second, string Leader, int Level, double Seconds, int Gold, int[] Members, RasterImage? Picture);
+
+    /// <summary>The size of a save's picture of the field, as its entry's picture box holds it.</summary>
+    public const int PictureWidth = 128, PictureHeight = 96;
+
+    /// <summary>
+    /// <paramref name="view"/> shrunk to a save's picture, each texel the mean of the view's texels under it, the
+    /// view's own 4:3 frame kept.
+    /// </summary>
+    private static string ShrinkPicture(RasterImage view)
+    {
+        var picture = new byte[PictureWidth * PictureHeight * 3];
+        for (int y = 0; y < PictureHeight; y++)
+            for (int x = 0; x < PictureWidth; x++)
+            {
+                int left = x * view.Width / PictureWidth, right = Math.Max(left + 1, (x + 1) * view.Width / PictureWidth);
+                int top = y * view.Height / PictureHeight, bottom = Math.Max(top + 1, (y + 1) * view.Height / PictureHeight);
+                for (int channel = 0; channel < 3; channel++)
+                {
+                    int sum = 0;
+                    for (int v = top; v < bottom; v++)
+                        for (int u = left; u < right; u++) sum += view.Pixels[(v * view.Width + u) * 4 + channel];
+                    picture[(y * PictureWidth + x) * 3 + channel] = (byte)(sum / ((right - left) * (bottom - top)));
+                }
+            }
+        return Convert.ToBase64String(picture);
+    }
+
+    /// <summary>A save's picture back from its stored texels.</summary>
+    private static RasterImage? GrowPicture(string? stored)
+    {
+        if (stored == null) return null;
+        var texels = Convert.FromBase64String(stored);
+        if (texels.Length != PictureWidth * PictureHeight * 3) return null;
+        var pixels = new byte[PictureWidth * PictureHeight * 4];
+        for (int i = 0; i < PictureWidth * PictureHeight; i++)
+        {
+            pixels[i * 4] = texels[i * 3];
+            pixels[i * 4 + 1] = texels[i * 3 + 1];
+            pixels[i * 4 + 2] = texels[i * 3 + 2];
+            pixels[i * 4 + 3] = 255;
+        }
+        return new RasterImage(PictureWidth, PictureHeight, RasterFormat.Rgba8, pixels);
+    }
+
+    /// <summary>Reads the header of the save at <paramref name="path"/>, or null when there is none or it cannot be read.</summary>
+    public static SaveHeader? ReadHeader(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || JsonNode.Parse(File.ReadAllText(path)) is not JsonObject document) return null;
+            var header = document["header"] as JsonObject;
+            var lines = header?["place"] as JsonArray;
+            return new SaveHeader((string?)lines?[0] ?? "", (string?)lines?[1] ?? "", (string?)header?["leader"] ?? "", (int?)header?["level"] ?? 0,
+                (double?)document["playSeconds"] ?? 0, (int?)document["gold"] ?? 0,
+                (header?["members"] as JsonArray)?.Select(member => (int?)member ?? 0).ToArray() ?? Array.Empty<int>(),
+                GrowPicture((string?)header?["picture"]));
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes the authoritative game state and current place atomically to <paramref name="path"/>, with the header its
+    /// entry shows; <paramref name="where"/> is the place's two lines as a save names them and <paramref name="view"/> the field the player saw.
+    /// </summary>
+    public void SaveTo(string path, int place, int entrance, (string First, string Second)? where = null, RasterImage? view = null)
     {
         var items = new JsonArray();
         foreach (var (id, count) in _items)
@@ -522,6 +594,14 @@ public sealed class GameState
             ["mail_flags"] = mails,
             ["ether_tecs"] = ethers,
             ["vitals"] = vitals,
+            ["header"] = new JsonObject
+            {
+                ["place"] = new JsonArray(where?.First ?? "", where?.Second ?? ""),
+                ["leader"] = Vitals(LeaderMember).Name,
+                ["level"] = Vitals(LeaderMember).Level,
+                ["members"] = new JsonArray(PartyMembers.Where(member => member.Character > 0).Select(member => (JsonNode)member.Character).ToArray()),
+                ["picture"] = view is { Format: RasterFormat.Rgba8 } && view.Pixels.Length >= view.Width * view.Height * 4 ? ShrinkPicture(view) : null,
+            },
             ["evs_return"] = EvsReturn is { } evs ? new JsonObject
             {
                 ["place"] = evs.Place,

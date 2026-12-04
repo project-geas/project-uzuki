@@ -264,6 +264,34 @@ public sealed class RetailCatalog : IDisposable
         ? new CharsMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3].Split('\t'), lines[4].Split('\t'), lines[5], lines[6])
         : null;
 
+    /// <summary>
+    /// The Save screen's words: its title and the cards' suffixes for it, the cards to choose from (the last is Cancel)
+    /// and their band, the helps, the question and its answers, and the list's words. The card messages end with
+    /// <see cref="Notice"/> after the card's name; <see cref="LevelLabel"/> is "Shion:Lv", whose name the leader's replaces.
+    /// </summary>
+    public sealed record SaveMenuText(string Title, string[] Suffixes, string[] Cards, string Select, string PickCard, string Checking,
+        string Notice, string PickFile, string Overwrite, string NewData, string Saving, string Complete, string Question, string[] Answers,
+        string Busy, string NewFile, string LevelLabel, string Number, string Time, string Money);
+
+    /// <summary>The Save screen's words, or null before schema 58.</summary>
+    public SaveMenuText? SaveMenu()
+    {
+        if (InstalledPath("menu_save") is not { } path || File.ReadAllLines(path) is not { Length: >= 18 } l) return null;
+        string Joined(string line) => line.Replace('\t', '\n');
+        var words = l[17].Split('\t');
+        return new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
+            l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
+    }
+
+    /// <summary>The two lines a save shows for the place it was made in, by the place's map ("MC_VOK25"), or null.</summary>
+    public (string First, string Second)? SavePlace(string map)
+    {
+        if (map.Length == 0 || InstalledPath("save_places") is not { } path) return null;
+        foreach (string line in File.ReadLines(path))
+            if (line.Split('\t') is { Length: >= 3 } parts && parts[0] == map) return (parts[1], parts[2]);
+        return null;
+    }
+
     public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd);
 
     /// <summary>The Ether screen's words, or null before schema 49.</summary>

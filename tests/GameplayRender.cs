@@ -122,6 +122,29 @@ public partial class GameplayRender : Node
             await Frames(3);
             if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close Field Menu.");
 
+            // 2l. The Save screen a save point opens (longplay 1876-1891 s): the card, its check, the files, the question,
+            // the saving and the end.
+            title.Field.SavePointUsed = true;
+            await Frames(30);
+            if (!title.Session.FieldMenu.SaveOpen) throw new InvalidOperationException("The save point did not open the Save screen.");
+            await Capture(Path.Combine(outDir, "saga-live-2l-save-card.png"), "SaveCard");
+            Press("ps_circle"); await Frames(30);
+            await Capture(Path.Combine(outDir, "saga-live-2l-save-check.png"), "SaveCheck");
+            await Frames(40);
+            await Capture(Path.Combine(outDir, "saga-live-2l-save-files.png"), "SaveFiles");
+            Press("ps_circle"); await Frames(30);
+            Press("ps_up"); await Frames(3);
+            await Capture(Path.Combine(outDir, "saga-live-2l-save-confirm.png"), "SaveConfirm");
+            Press("ps_circle"); await Frames(60);
+            await Capture(Path.Combine(outDir, "saga-live-2l-save-saving.png"), "SaveSaving");
+            await Frames(260);
+            await Capture(Path.Combine(outDir, "saga-live-2l-save-done.png"), "SaveDone");
+            if (GameState.ReadHeader(title.Session.SaveSlotPath(1)) is not { Level: > 0 })
+                throw new InvalidOperationException("The Save screen wrote no save with a header.");
+            Press("ps_circle"); await Frames(3);
+            Press("ps_cross"); await Frames(3);
+            if (title.Session.FieldMenuOpen) throw new InvalidOperationException("ps_cross did not close the Save screen.");
+
             // 3. Open Casino Poker UI cleanly from Field and deal a hand
             var poker = title.Session.Poker;
             poker.Open(title.Field.State);

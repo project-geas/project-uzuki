@@ -1951,6 +1951,28 @@ public sealed class FieldMapState
     /// <summary>The place in the argument block where the retail keeps the kind of object the object is.</summary>
     private const int PartsSlot = 0;
 
+    /// <summary>The kind of object a save point is (InitUwamono's kind 6, InitSaveSymbol; ST0251 sets it on its 0x7006).</summary>
+    private const int SaveParts = 6;
+
+    /// <summary>
+    /// Whether the player has pressed the circle beside a save point since the session last looked: the session opens
+    /// the Save screen and clears it.
+    /// </summary>
+    public bool SavePointUsed { get; set; }
+
+    /// <summary>Whether the player stands within reach of a save point.</summary>
+    private bool NearSavePoint()
+    {
+        var origin = CurrentPlayerPosition();
+        foreach (var actor in _cast.Values)
+        {
+            if (actor.Gone || actor.GetArgument(PartsSlot, 2) != SaveParts) continue;
+            float dx = actor.Position.X - origin.X, dz = actor.Position.Z - origin.Z;
+            if (dx * dx + dz * dz <= TalkDistance * TalkDistance) return true;
+        }
+        return false;
+    }
+
     /// <summary>The kind of object the retail's crate is: the crate the player breaks, which the engine takes away.</summary>
     private const int CrateParts = 2;
 
@@ -2249,6 +2271,11 @@ public sealed class FieldMapState
         }
         if (key == FieldWindow.ConfirmKey && HasControl && Talk())
             return true;
+        if (key == FieldWindow.ConfirmKey && HasControl && NearSavePoint())
+        {
+            SavePointUsed = true;
+            return true;
+        }
         if (key == KeyShoot && HasControl && Shoot())
             return true;
         return false;

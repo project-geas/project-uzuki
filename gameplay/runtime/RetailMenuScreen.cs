@@ -152,7 +152,7 @@ public sealed class RetailMenuScreen
     {
         float width = 0;
         foreach (char character in text)
-            width += character is >= 'A' and <= 'Z' ? Capitals[character - 'A'].Width : character is >= 'a' and <= 'z' ? SmallCapitals[character - 'a'].Width : character == '.' ? 4 : character == '/' ? 8 : 7;
+            width += character is >= 'A' and <= 'Z' ? Capitals[character - 'A'].Width : character is >= 'a' and <= 'z' ? SmallCapitals[character - 'a'].Width : character == '.' ? 4 : character == ':' ? 8 : character == '/' ? 8 : 7;
         return width;
     }
 
@@ -174,6 +174,13 @@ public sealed class RetailMenuScreen
                 x += gw;
             }
             else if (character == '.') { Quad("", x + 1, y + 13, 2, 2, new Vector4(0.85f, 0.85f, 0.85f, 1f)); x += 4; }
+            // The colon of the Save screen's "Shion:Lv", two such dots with room on both sides.
+            else if (character == ':')
+            {
+                Quad("", x + 3, y + 7, 2, 2, new Vector4(0.85f, 0.85f, 0.85f, 1f));
+                Quad("", x + 3, y + 13, 2, 2, new Vector4(0.85f, 0.85f, 0.85f, 1f));
+                x += 8;
+            }
             // The letters hold no slash; the font's own stands in, as tall as a capital.
             else if (character == '/') { Text("/", x - 1, y - 3, tint); x += 8; }
             else x += 7;
@@ -221,6 +228,9 @@ public sealed class RetailMenuScreen
     /// the last line ends: its right end and its top.
     /// </summary>
     /// <summary>How wide one line of <paramref name="text"/> in the font is, as <see cref="Text"/> lays it out.</summary>
+    /// <summary>How many lines <paramref name="text"/> takes in the help's width.</summary>
+    public int TextLines(string text) => _font == null ? 1 : Math.Max(1, MessageLayout.Layout(text, _font, 480, 8).Count);
+
     public float TextWidth(string text) => _font == null ? 0f : MessageLayout.Layout(text, _font, 480, 8) is { Count: > 0 } lines ? lines[0].Width : 0f;
 
     public Vector2 Text(string text, float x, float y, Vector4? tint = null, bool edged = false, int width = 480, int pitch = 0)

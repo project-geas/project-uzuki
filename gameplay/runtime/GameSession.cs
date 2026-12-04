@@ -37,6 +37,9 @@ public interface IGameSessionHost
     void ShowSceneStage(FieldPlace? place);
     void ShowFieldPlace(int place, int entrance);
     void SetFieldControl(bool enabled);
+
+    /// <summary>The picture the player sees now, or null where the host cannot take it (a save's picture).</summary>
+    RasterImage? CaptureView() => null;
 }
 
 /// <summary>
@@ -49,6 +52,9 @@ public sealed class GameSession : IDisposable
     private const int PauseHold = 32;
 
     private readonly IGameSessionHost _host;
+
+    /// <summary>The field as the player last saw it at a save point, for the save's picture.</summary>
+    private RasterImage? _saveView;
     private readonly RetailCatalog _catalog;
     private readonly RasterImage? _systemFontAtlas;
     private readonly IAudioHost _audio;
@@ -122,6 +128,8 @@ public sealed class GameSession : IDisposable
         FieldMenu.EtherMenu = _catalog.EtherMenu();
         FieldMenu.TechMenu = _catalog.TechMenu();
         FieldMenu.CharsMenu = _catalog.CharsMenu();
+        FieldMenu.SaveMenu = _catalog.SaveMenu();
+        FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
         FieldMenu.Closed += () => SetFieldOverlay(false);
@@ -170,7 +178,7 @@ public sealed class GameSession : IDisposable
     public bool SaveGame(int slot = 1)
     {
         if (_field.Place is not { } place) return false;
-        _field.State.SaveTo(SaveSlotPath(slot), place.Id, 1);
+        _field.State.SaveTo(SaveSlotPath(slot), place.Id, 1, _catalog.SavePlace(place.Map), _saveView);
         return true;
     }
 
@@ -200,6 +208,19 @@ public sealed class GameSession : IDisposable
             Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise));
             _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null);
         if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
+        // A save point the player pressed the circle at opens the Save screen.
+        if (_field.SavePointUsed)
+        {
+            _field.SavePointUsed = false;
+            if (Stage == GameStage.Field && !FieldMenu.MenuOpen && FieldMenu.SaveMenu != null)
+            {
+                // The save keeps the field as it stood when the circle was pressed, before the menu darkens it.
+                _saveView = _host.CaptureView();
+                Sound(_catalog.SoundPauseWav, "pause");
+                SetFieldOverlay(true);
+                FieldMenu.OpenSave(_field.State, _field.Place?.Id ?? 0, _field.Place?.Map ?? "");
+            }
+        }
         if (_field.Presentation is { } menuField && _field.ImageLoader is { } menuImages)
         {
             FieldMenu.Present(menuField, menuImages, name => _catalog.InstalledPath(name) != null, _catalog.SystemFont, _field.CameraNear);
@@ -568,7 +589,7 @@ public sealed class GameSession : IDisposable
     {
         int bestSlot = 0;
         DateTime bestTime = DateTime.MinValue;
-        for (int slot = 1; slot <= 3; slot++)
+        for (int slot = 1; slot <= FieldMenuSession.SaveSlots; slot++)
         {
             string path = SaveSlotPath(slot);
             if (!File.Exists(path)) continue;

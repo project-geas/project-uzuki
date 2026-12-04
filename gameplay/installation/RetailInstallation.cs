@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 57;
+    public const int Schema = 58;
 
     /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
     public const string MenuMotions = "mtn_meqp";
@@ -210,6 +210,52 @@ public sealed class RetailInstallation
                     new string(executable.String(0x4c6550).SkipWhile(letter => !char.IsLetter(letter)).ToArray()),
                 });
                 files["menu_chars"] = "menu_chars.txt";
+                // The Save screen's words, a line each (a word's own lines split by tabs): its title, the cards' suffixes
+                // for the title, the card list and its band, the helps (choose a card, checking, the notice that ends
+                // the card messages, choose a file, overwrite, new data, saving, complete), the question and its answers,
+                // "Saving...", "New file", the leader's level label, and the list's "No.", "Time" and "Money".
+                {
+                    string Split(string text) => text.TrimStart('\n').Replace('\n', '\t');
+                    string Bare(uint at) => new string(executable.String(at).Where(letter => letter >= ' ').ToArray()).Trim();
+                    File.WriteAllLines(Path.Combine(stage, "menu_save.txt"), new[]
+                    {
+                        executable.String(0x4daa18),
+                        string.Join('\t', executable.String(0x4c3ad0), executable.String(0x4c3ab8)),
+                        string.Join('\t', executable.String(0x4c4858), executable.String(0x4c4870), executable.String(0x4daa58)),
+                        executable.String(0x4daa60),
+                        executable.String(0x4c3e00),
+                        executable.String(0x4c3dc0),
+                        Split(executable.String(0x4c3d58)),
+                        executable.String(0x4c3eb0),
+                        executable.String(0x4c3f38),
+                        Split(executable.String(0x4c3ef8)),
+                        executable.String(0x4c3fa0),
+                        Bare(0x4c3f88),
+                        executable.String(0x4c4848),
+                        Split(executable.String(0x4db428)),
+                        executable.String(0x4c48a8),
+                        executable.String(0x4c48c8),
+                        executable.String(0x4c48b8),
+                        string.Join('\t', executable.String(0x4daa78), Bare(0x4daa70), Bare(0x4daa68)),
+                    });
+                    files["menu_save"] = "menu_save.txt";
+                    // The places a save names (MenuSaveMapNameGet: data\endou\savemap.bin, 0x46 bytes a place, its two
+                    // lines at 0 and 0x21 and its map's number at 0x42), each kept by its map's name (MapGetName: the
+                    // number's hundreds pick a list from 0x362dd8, its rest the name in it).
+                    var savemap = data.Read("endou/savemap.bin");
+                    uint Word(uint at) => BitConverter.ToUInt32(executable.Data(at, 4));
+                    var savePlaces = new List<string>();
+                    for (int at = 0; at + 0x46 <= savemap.Length; at += 0x46)
+                    {
+                        int number = BitConverter.ToInt16(savemap, at + 0x42);
+                        string Line(int from) => System.Text.Encoding.Latin1.GetString(savemap, from, 0x21).Split('\0')[0].Replace("##", "#");
+                        uint list = 0x362dd8 + 8 * (uint)(number / 100);
+                        if (number <= 0 || number % 100 >= Word(list + 4)) continue;
+                        savePlaces.Add(string.Join('\t', executable.String(Word(Word(list) + 4 * (uint)(number % 100))), Line(at), Line(at + 0x21)));
+                    }
+                    File.WriteAllLines(Path.Combine(stage, "save_places.txt"), savePlaces);
+                    files["save_places"] = "save_places.txt";
+                }
                 // The battle's status panels, as the battle overlay draws them from its sheet.
                 byte[] battleOverlay = disc.ReadFile(BattleOverlay);
                 foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))

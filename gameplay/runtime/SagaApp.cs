@@ -176,6 +176,7 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     // IGameSessionHost implementation (zero Godot!)
     string IGameSessionHost.SaveRoot => _host.InstallRoot;
     bool IGameSessionHost.SettingsOpen => _host.SettingsOpen;
+    RasterImage? IGameSessionHost.CaptureView() => _host.CaptureViewport();
     void IGameSessionHost.OpenSettings() => _host.OpenSettings();
     void IGameSessionHost.SetNoticeText(string text) => _host.SetNoticeText(text);
     void IGameSessionHost.SetPauseVisible(bool visible) => _host.SetPauseVisible(visible);

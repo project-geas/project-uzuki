@@ -88,6 +88,32 @@ public sealed class FieldMenuSession
     private string _techChange = "";
 
     /// <summary>Whether the Characters screen is open, and its menu's cursor (Equip, Unequip, Use T.Pts).</summary>
+    /// <summary>The Save screen's steps (longplay 1876–1891 s): the card, the card's check, the files, the question, the saving and the end.</summary>
+    private enum SaveStep { None, Card, Checking, Files, Confirm, Saving, Done }
+
+    private SaveStep _save;
+    private int _saveCard, _saveCursor, _saveSince, _saveIn;
+    private bool _saveYes;
+    private readonly List<(int Slot, GameState.SaveHeader? Header, string Picture)> _saveFiles = new();
+
+    /// <summary>How many times the files have been read, which names their pictures afresh each time.</summary>
+    private int _saveReads;
+
+    /// <summary>The files a card holds at most; past them the list offers no new file.</summary>
+    public const int SaveSlots = 15;
+
+    /// <summary>The Save screen's checking and saving, in the menu's frames (0.9 s and 5 s in the longplay).</summary>
+    private const int CheckingFrames = 54, SavingFrames = 300;
+
+    /// <summary>The Save screen's words.</summary>
+    public RetailCatalog.SaveMenuText? SaveMenu { get; set; }
+
+    /// <summary>The header of the save in a slot, or null for none.</summary>
+    public Func<int, GameState.SaveHeader?>? SaveHeaders { get; set; }
+
+    /// <summary>Whether the Save screen is open.</summary>
+    public bool SaveOpen => MenuOpen && _save != SaveStep.None;
+
     private bool _chars, _charsPicking;
     private int _charsCursor, _charsSince;
 
@@ -148,7 +174,32 @@ public sealed class FieldMenuSession
         _ether = EtherStep.None;
         _tech = TechStep.None;
         _chars = false;
+        _save = SaveStep.None;
         RefreshMenu();
+    }
+
+    /// <summary>Opens the Save screen, as a save point does: the menu's backdrop with the card to choose.</summary>
+    public void OpenSave(GameState state, int placeId, string mapName = "")
+    {
+        OpenMenu(state, placeId, mapName);
+        _save = SaveStep.Card;
+        _saveCard = 0;
+        _saveIn = 0;
+    }
+
+    /// <summary>The saved files in the slots, in order, then a new file in the first free slot while one is left.</summary>
+    private void ListSaves()
+    {
+        _saveFiles.Clear();
+        _saveReads++;
+        int free = 0;
+        for (int slot = 1; slot <= SaveSlots; slot++)
+        {
+            if (SaveHeaders?.Invoke(slot) is { } header) _saveFiles.Add((slot, header, header.Picture != null ? $"save_picture_{_saveReads}_{slot}" : ""));
+            else if (free == 0) free = slot;
+        }
+        if (free > 0) _saveFiles.Add((free, null, ""));
+        _saveCursor = Math.Clamp(_saveCursor, 0, Math.Max(0, _saveFiles.Count - 1));
     }
 
     public void CloseMenu()
@@ -467,6 +518,14 @@ public sealed class FieldMenuSession
     /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
     public void MoveCursor(int step)
     {
+        if (_save != SaveStep.None)
+        {
+            // The card list skips the second card, which the game never uses; the question flips between its answers.
+            if (_save == SaveStep.Card) _saveCard = _saveCard == 0 ? 2 : 0;
+            else if (_save == SaveStep.Files && _saveFiles.Count > 0) _saveCursor = ((_saveCursor + step) % _saveFiles.Count + _saveFiles.Count) % _saveFiles.Count;
+            else if (_save == SaveStep.Confirm) _saveYes = !_saveYes;
+            return;
+        }
         if (_chars && _charsPicking)
         {
             TurnMember(step);
@@ -507,6 +566,38 @@ public sealed class FieldMenuSession
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
+        if (MenuOpen && _save != SaveStep.None)
+        {
+            switch (_save)
+            {
+                case SaveStep.Card when _saveCard == 2:
+                    ConfirmSoundRequested?.Invoke();
+                    CloseMenu();
+                    break;
+                case SaveStep.Card:
+                    ConfirmSoundRequested?.Invoke();
+                    _save = SaveStep.Checking;
+                    _saveSince = _frame;
+                    break;
+                case SaveStep.Files when _saveFiles.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _save = SaveStep.Confirm;
+                    _saveYes = false;
+                    _saveIn = _frame;
+                    break;
+                case SaveStep.Confirm:
+                    ConfirmSoundRequested?.Invoke();
+                    if (_saveYes) { _save = SaveStep.Saving; _saveSince = _frame; }
+                    else _save = SaveStep.Files;
+                    break;
+                case SaveStep.Done:
+                    ConfirmSoundRequested?.Invoke();
+                    _save = SaveStep.Card;
+                    _saveIn = _frame;
+                    break;
+            }
+            return;
+        }
         if (MenuOpen && _chars && _charsPicking)
         {
             ConfirmSoundRequested?.Invoke();
@@ -616,6 +707,10 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
+        if (_save is SaveStep.Card) { CloseMenu(); return; }
+        if (_save is SaveStep.Files or SaveStep.Done) { _save = SaveStep.Card; _saveIn = _frame; return; }
+        if (_save is SaveStep.Confirm) { _save = SaveStep.Files; return; }
+        if (_save is SaveStep.Checking or SaveStep.Saving) return;
         if (_chars && _charsPicking) _chars = false;
         else if (_chars) _charsPicking = true;
         else if (_tech == TechStep.Pick) _tech = TechStep.Slots;
@@ -662,7 +757,8 @@ public sealed class FieldMenuSession
         int frame = _frame++;
         _backdrop ??= new RetailMenuBackdrop(Random.Shared);
         IReadOnlyList<PortableScreenPolygon>? cubes = null;
-        if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
+        if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
+        else if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
         else if (_tech != TechStep.None && TechMenu != null) TechWindows(screen, TechMenu);
         else if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
         else if (frame >= WindowsAt)
@@ -818,25 +914,31 @@ public sealed class FieldMenuSession
     /// a light line, then a body warm grey at its left and blue-grey at its right, lighter toward its foot, with a red
     /// bar near its left edge and the menus' grid over its right, its squares fading in from the left.
     /// </summary>
-    private static Vector2 HelpPanel(RetailMenuScreen screen, string text)
+    /// <summary>
+    /// The help along the foot of the screen. With <paramref name="grow"/> the panel rises 21 a line past the first, as
+    /// the Save screen's three-line card messages raise it (longplay 1877.9 s).
+    /// </summary>
+    private static Vector2 HelpPanel(RetailMenuScreen screen, string text, bool grow = false)
     {
         static Vector4 Mix(Vector3 from, Vector3 to, float share) { var c = Vector3.Lerp(from, to, share) / 255f; return new Vector4(c, 1f); }
+        int lines = grow ? screen.TextLines(text) : 1;
+        float top = 380 - 21 * (lines - 1), body = 48 + 21 * (lines - 1);
         for (int column = 0; column < 512; column += 16)
         {
             float across = column / 512f;
-            screen.Quad("", column, 380, 16, 6, Mix(new Vector3(122, 64, 62), new Vector3(62, 41, 40), across));
-            screen.Quad("", column, 386, 16, 2, Mix(new Vector3(88, 87, 83), new Vector3(80, 77, 77), across));
-            for (int row = 0; row < 48; row += 8)
+            screen.Quad("", column, top, 16, 6, Mix(new Vector3(122, 64, 62), new Vector3(62, 41, 40), across));
+            screen.Quad("", column, top + 6, 16, 2, Mix(new Vector3(88, 87, 83), new Vector3(80, 77, 77), across));
+            for (int row = 0; row < body; row += 8)
             {
-                float down = row / 48f;
-                screen.Quad("", column, 388 + row, 16, 8, Mix(Vector3.Lerp(new Vector3(72, 65, 62), new Vector3(88, 89, 84), down), Vector3.Lerp(new Vector3(54, 61, 70), new Vector3(58, 64, 72), down), across));
+                float down = row / body;
+                screen.Quad("", column, top + 8 + row, 16, Math.Min(8, body - row), Mix(Vector3.Lerp(new Vector3(72, 65, 62), new Vector3(88, 89, 84), down), Vector3.Lerp(new Vector3(54, 61, 70), new Vector3(58, 64, 72), down), across));
             }
         }
-        screen.Quad("", 8, 386, 8, 50, new Vector4(124 / 255f, 66 / 255f, 61 / 255f, 1f));
-        screen.Quad("", 16, 386, 1, 50, new Vector4(70 / 255f, 40 / 255f, 40 / 255f, 1f));
+        screen.Quad("", 8, top + 6, 8, body + 2, new Vector4(124 / 255f, 66 / 255f, 61 / 255f, 1f));
+        screen.Quad("", 16, top + 6, 1, body + 2, new Vector4(70 / 255f, 40 / 255f, 40 / 255f, 1f));
         // The grid is added faintly over the body, so its dark squares on the left vanish and its light ones on the right show.
-        screen.Quad("menu_help_grid", 128, 388, 384, 48, new Vector4(0.12f, 0.13f, 0.15f, 1f), blend: "add");
-        return screen.Text(text, 19, 386, edged: true, width: 480, pitch: 25);
+        screen.Quad("menu_help_grid", 128, top + 8, 384, body, new Vector4(0.12f, 0.13f, 0.15f, 1f), blend: "add");
+        return screen.Text(text, 19, top + 6, edged: true, width: 480, pitch: 25);
     }
 
     /// <summary>
@@ -847,14 +949,14 @@ public sealed class FieldMenuSession
     /// describes the ether under the cursor.
     /// </summary>
     /// <summary>The sub-screens' title band, grey going blue-grey to the right under a light top edge, with its title.</summary>
-    private static void TitleBand(RetailMenuScreen screen, string title)
+    private static void TitleBand(RetailMenuScreen screen, string title, float width = 254)
     {
-        for (int column = 0; column < 254; column += 8)
+        for (int column = 0; column < width; column += 8)
         {
-            float share = column / 254f;
-            screen.Quad("", column, 9, 8, 26, new Vector4((76 - 24 * share) / 255f, (73 - 11 * share) / 255f, (73 - 3 * share) / 255f, 1f));
+            float share = column / width;
+            screen.Quad("", column, 9, Math.Min(8, width - column), 26, new Vector4((76 - 24 * share) / 255f, (73 - 11 * share) / 255f, (73 - 3 * share) / 255f, 1f));
         }
-        screen.Quad("", 0, 8, 254, 2, new Vector4(90 / 255f, 87 / 255f, 89 / 255f, 1f));
+        screen.Quad("", 0, 8, width, 2, new Vector4(90 / 255f, 87 / 255f, 89 / 255f, 1f));
         screen.Text(title, 16, 9, edged: true);
     }
 
@@ -875,6 +977,166 @@ public sealed class FieldMenuSession
     /// the top right, its T.Pts, E.Pts and S.Pts in violet bands under it, the menu between the L1 and R1 tabs, its stats
     /// along the foot over the help; the member's model stands at the left (<see cref="ModelCharacter"/>).
     /// </summary>
+    /// <summary>
+    /// The Save screen in the 512-by-448 frame, placed as the longplay's (1876–1891 s): the title band, which names the
+    /// card once one is chosen; the card list in its Select window, sliding in from the right; the check's and the
+    /// saving's bar; the files, three at a time, 112 apart, each its number, its leader's band, its picture, its place's
+    /// two lines, its time and money and its members' faces; the question in its Select window; the help.
+    /// </summary>
+    private void SaveWindows(RetailMenuScreen screen, RetailCatalog.SaveMenuText text)
+    {
+        var white = Vector4.One;
+        // The steps that take time move on by themselves.
+        if (_save == SaveStep.Checking && _frame - _saveSince >= CheckingFrames) { ListSaves(); _save = SaveStep.Files; }
+        if (_save == SaveStep.Saving && _frame - _saveSince >= SavingFrames && _saveCursor < _saveFiles.Count)
+        {
+            SaveRequested?.Invoke(_saveFiles[_saveCursor].Slot);
+            int slot = _saveFiles[_saveCursor].Slot;
+            ListSaves();
+            _saveCursor = Math.Max(0, _saveFiles.FindIndex(file => file.Slot == slot));
+            _save = SaveStep.Done;
+        }
+        string card = _saveCard < text.Cards.Length ? text.Cards[_saveCard] : "";
+        // A card message ends with the card's name, its words after the message's own "MEMORY CARD ".
+        string Named(string message)
+        {
+            for (int overlap = Math.Min(message.Length, card.Length); overlap > 0; overlap--)
+                if (message.EndsWith(card[..overlap], StringComparison.Ordinal)) return message + card[overlap..];
+            return message + card;
+        }
+        TitleBand(screen, _save == SaveStep.Card ? text.Title : text.Title + (_saveCard < text.Suffixes.Length ? text.Suffixes[_saveCard] : ""), 334);
+
+        string help = "";
+        bool marker = false;
+        switch (_save)
+        {
+            case SaveStep.Card:
+            case SaveStep.Checking:
+            {
+                // The card list slides in a third of the way each 30 Hz step, as the Tech Attacks' question does.
+                float x = 128f + (540f - 128f) * MathF.Pow(2f / 3f, (_frame - _saveIn) / 2);
+                screen.Quad("", x + 40, 163, 203, 15, RetailMenuScreen.TitleColour);
+                screen.Letters(text.Select, x + 6, 163);
+                screen.Window(x, 178, 243, 75);
+                screen.Edge(x, 178, 243, 75);
+                for (int index = 0; index < text.Cards.Length && index < 3; index++)
+                {
+                    float top = 181 + 24 * index;
+                    screen.Text(text.Cards[index], x + 19, top, index == 1 ? new Vector4(0.39f, 0.39f, 0.39f, 1f) : null, edged: true);
+                    if (index == _saveCard) screen.Quad($"menu_arrow_{_frame / 4 % 8}", x + 2, top + 2, 16, 16, white);
+                }
+                if (_save == SaveStep.Checking)
+                {
+                    SaveBar(screen, (_frame - _saveSince) / (float)CheckingFrames);
+                    help = Named(text.Checking) + text.Notice;
+                }
+                else help = text.PickCard;
+                break;
+            }
+            case SaveStep.Files:
+            {
+                int first = Math.Clamp(_saveCursor - 1, 0, Math.Max(0, _saveFiles.Count - 3));
+                for (int row = 0; row < 3 && first + row < _saveFiles.Count; row++)
+                    SaveFile(screen, text, 52 + 112 * row, first + row, first + row == _saveCursor);
+                help = text.PickFile;
+                break;
+            }
+            default:
+            {
+                // The chosen file alone stays: where it stood in the list while the question is asked, then 48 lower than
+                // the list's first while it saves and after (longplay 1885.5 and 1889.8 s).
+                int first = Math.Clamp(_saveCursor - 1, 0, Math.Max(0, _saveFiles.Count - 3));
+                if (_saveCursor < _saveFiles.Count) SaveFile(screen, text, _save == SaveStep.Confirm ? 52 + 112 * (_saveCursor - first) : 100, _saveCursor, true);
+                bool fresh = _saveCursor < _saveFiles.Count && _saveFiles[_saveCursor].Header == null;
+                if (_save == SaveStep.Confirm)
+                {
+                    float x = 161f + (540f - 161f) * MathF.Pow(2f / 3f, (_frame - _saveIn) / 2);
+                    screen.Quad("", x + 40, 210, 165, 15, RetailMenuScreen.TitleColour);
+                    screen.Letters(text.Select, x + 6, 210);
+                    screen.Window(x, 225, 205, 97);
+                    screen.Edge(x, 225, 205, 97);
+                    screen.Quad("", x + 2, 262, 201, 1, new Vector4(0.62f, 0.62f, 0.64f, 1f));
+                    screen.Text(text.Question, x + (205 - screen.TextWidth(text.Question)) / 2, 230, edged: true);
+                    for (int answer = 0; answer < 2 && answer < text.Answers.Length; answer++)
+                    {
+                        float top = 276 + 24 * answer, left = x + (205 - screen.TextWidth(text.Answers[answer])) / 2;
+                        screen.Text(text.Answers[answer], left, top, edged: true);
+                        if (_saveYes == (answer == 0)) screen.Quad($"menu_arrow_{_frame / 4 % 8}", left - 18, top + 2, 16, 16, white);
+                    }
+                    help = fresh ? Named(text.NewData) + "." : text.Overwrite;
+                }
+                else if (_save == SaveStep.Saving)
+                {
+                    screen.Text(text.Busy, 256 - screen.TextWidth(text.Busy) / 2, 252, edged: true);
+                    SaveBar(screen, (_frame - _saveSince) / (float)SavingFrames);
+                    help = Named(text.Saving) + text.Notice;
+                }
+                else
+                {
+                    help = text.Complete;
+                    marker = true;
+                }
+                break;
+            }
+        }
+        var end = HelpPanel(screen, help, grow: true);
+        if (marker) screen.Quad($"menu_marker_{_frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, white);
+    }
+
+    /// <summary>The check's and the saving's bar, filled to <paramref name="share"/>.</summary>
+    private static void SaveBar(RetailMenuScreen screen, float share)
+    {
+        screen.Quad("", 124, 295, 258, 8, new Vector4(0.2f, 0.2f, 0.22f, 1f));
+        screen.Quad("", 124, 295, 258 * Math.Clamp(share, 0f, 1f), 8, new Vector4(0.5f, 0.84f, 0.73f, 1f));
+    }
+
+    /// <summary>One file of the Save screen's list at <paramref name="y"/>, the arrow at it when it is chosen.</summary>
+    private void SaveFile(RetailMenuScreen screen, RetailCatalog.SaveMenuText text, float y, int index, bool chosen)
+    {
+        var white = Vector4.One;
+        var (_, header, picture) = _saveFiles[index];
+        float after = screen.Letters(text.Number, 24, y);
+        screen.Figures(RetailMenuScreen.Pad(index + 1, 2), after + 4, y, large: true);
+        screen.Quad("", 160, y, 335, 13, RetailMenuScreen.TitleColour);
+        // The leader's name in the level's label, "Shion:Lv".
+        string label = text.LevelLabel;
+        int colon = label.IndexOf(':');
+        string name = header != null ? header.Leader : colon > 0 ? label[..colon] : "";
+        float at = screen.Letters(name + (colon >= 0 ? label[colon..] : ""), 168, y - 2);
+        if (header != null) screen.Figures(RetailMenuScreen.Pad(header.Level, 2), at + 6, y + 1);
+        else screen.Letters("--", at + 6, y - 2);
+        screen.Window(30, y + 13, 130, 95);
+        screen.Window(160, y + 13, 335, 95);
+        screen.Edge(30, y + 13, 465, 95);
+        // The field as the player saw it when saving, in the picture box.
+        if (picture.Length > 0 && header?.Picture is { } view)
+        {
+            _pictures.TryAdd(picture, view);
+            screen.Quad(picture, 31, y + 13, 128, 95, white);
+        }
+        screen.Text(header != null ? header.First : text.NewFile, 163, y + 14, edged: true);
+        if (header != null) screen.Text(header.Second, 163, y + 40, edged: true);
+        screen.Letters(text.Time, 228 - RetailMenuScreen.LettersWidth(text.Time), y + 68);
+        screen.Letters(text.Money, 228 - RetailMenuScreen.LettersWidth(text.Money), y + 84);
+        if (header != null)
+        {
+            long seconds = (long)header.Seconds;
+            screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 232, y + 66, large: true, slant: FigureSlant);
+            float end = screen.Figures(RetailMenuScreen.Pad(header.Gold, 9), 232, y + 82, large: true, slant: FigureSlant);
+            screen.Letters("G", end, y + 82);
+            int shown = 0;
+            foreach (int member in header.Members)
+                if (shown < 3 && RetailMenuScreen.Face(member) is var face and >= 0)
+                    screen.Quad($"result_face_{face}", 357 + 24 * shown++, y + 63, 20, 22, white, new Vector4(0.1f, 0.05f, 0.8f, 0.6f));
+        }
+        else
+        {
+            screen.Figures("--:--:--", 232, y + 66, large: true);
+            screen.Figures("---------", 232, y + 82, large: true);
+        }
+        if (chosen) screen.Quad($"menu_arrow_{_frame / 4 % 8}", 14, y + 43, 16, 16, white);
+    }
+
     /// <summary>Where the members' windows stand while the Characters screen picks one (the third's place is not seen in the longplay).</summary>
     private static readonly (float X, float Y)[] PickPlaces = { (16, 66), (258, 66), (16, 172) };
 
