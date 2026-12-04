@@ -549,8 +549,9 @@ public sealed class BattleSession
     private readonly Dictionary<BattleCombatant, Vector3> _standing = new();
 
     /// <summary>
-    /// The leaps under way (unitCmdJump): the unit, where it leaves from and lands, its frames standing before it leaves,
-    /// the frames its flight takes and the frames gone.
+    /// The moves under way (unitCmdJump, unitCmdHover): the unit, where it leaves from and arrives, its frames before it
+    /// leaves, the frames its way takes and the frames gone, whether it hovers rather than leaps, and whether it is
+    /// going home.
     /// </summary>
     private readonly List<Leap> _leaps = new();
     private sealed class Leap
@@ -558,7 +559,7 @@ public sealed class BattleSession
         public required BattleCombatant Unit;
         public Vector3 From, To;
         public int Before, Flight, Elapsed;
-        public bool Home;
+        public bool Hovers, Home;
     }
 
     /// <summary>
@@ -568,35 +569,55 @@ public sealed class BattleSession
     /// </summary>
     private const int LeapBefore = 8, LeapLanding = 2;
 
+    /// <summary>The frames a hovering unit turns before it moves (unitCmdHover's turn, unitCmdTurnSub's 5 camera steps).</summary>
+    private const int HoverBefore = 5 * CameraStepFrames;
+
     /// <summary>The fall of a leap each camera step squared (unitCmdVASet's 0x3ca76c8b), the floor it covers each step, in metres.</summary>
     private const float LeapGravity = 0.020437f, LeapStride = 0.4f;
 
     /// <summary>
-    /// Sends <paramref name="unit"/> leaping from where it stands to <paramref name="to"/> (unitCmdMoveChaJump and, home,
-    /// unitCmdMovePosJump), and gives the frames until it has landed. Its run-up is the first 0.8 m (1 m for a large
-    /// unit); the rest it flies at 0.4 m a camera step (unitCmdVASet), rising and falling as a thrown body does.
+    /// How a unit closes on its target (unitCmdMoveCha by its parameter 9): kinds 0 and 1 leap (unitCmdMoveChaJump),
+    /// kind 3 hovers (unitCmdMoveChaHover); the others (running, warping and the rest) are not taken yet, and stay.
+    /// </summary>
+    private bool Moves(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) is 0 or 1 or 3;
+    private bool Hovers(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) == 3;
+
+    /// <summary>
+    /// Sends <paramref name="unit"/> from where it stands to <paramref name="to"/> (unitCmdMoveCha and, home,
+    /// unitCmdMovePos), and gives the frames until it has arrived. A leaping unit runs up the first 0.8 m (1 m for a
+    /// large unit) and flies the rest at 0.4 m a camera step, rising and falling as a thrown body does; a hovering one
+    /// turns, then glides the whole way at 0.4 m a camera step (unitCmdVASet, kinds 5 and 6).
     /// </summary>
     private int StartLeap(BattleCombatant unit, Vector3 to, bool home)
     {
         var from = UnitBase(UnitNumber(unit), 0).At with { Y = 0f };
         to.Y = 0f;
+        bool hovers = Hovers(unit);
         int flight = LeapFlight(unit, from, to);
-        _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = LeapBefore, Flight = flight, Home = home });
-        Play(unit, 13);
-        return LeapBefore + flight + LeapLanding;
+        _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = hovers ? HoverBefore : LeapBefore, Flight = flight, Hovers = hovers, Home = home });
+        // unitCmdHover leaves in motion 13 (18 going home); unitCmdJump takes off in 13 either way.
+        Play(unit, hovers && home ? 18 : 13);
+        return LeapFrames(unit, from, to);
     }
 
-    /// <summary>The frames of <paramref name="unit"/>'s flight from <paramref name="from"/> to <paramref name="to"/>, after its run-up.</summary>
+    /// <summary>The frames <paramref name="unit"/> takes from <paramref name="from"/> to <paramref name="to"/>, from its start to its arrival.</summary>
+    private int LeapFrames(BattleCombatant unit, Vector3 from, Vector3 to) =>
+        (Hovers(unit) ? HoverBefore : LeapBefore) + LeapFlight(unit, from, to) + (Hovers(unit) ? 0 : LeapLanding);
+
+    /// <summary>The frames of <paramref name="unit"/>'s way from <paramref name="from"/> to <paramref name="to"/>, after its run-up.</summary>
     private int LeapFlight(BattleCombatant unit, Vector3 from, Vector3 to)
     {
         float length = MathF.Sqrt((to.X - from.X) * (to.X - from.X) + (to.Z - from.Z) * (to.Z - from.Z));
+        if (Hovers(unit)) return CameraStepFrames * Math.Max(1, (int)(length / LeapStride));
         float runUp = Math.Min(length, UnitParameter(UnitNumber(unit), 13) < 2 ? 0.8f : 1f);
         return CameraStepFrames * Math.Max(1, (int)MathF.Ceiling((length - runUp) / LeapStride));
     }
 
     /// <summary>
-    /// Steps the leaps: the unit leaves in its jump motion (15), turns to falling (16) halfway (unitCmdJump, when its
-    /// count of steps is half gone), and lands in motion 17, standing where it lands.
+    /// Steps the moves. A leaping unit leaves in its jump motion (15), turns to falling (16) halfway (unitCmdJump, when
+    /// its count of steps is half gone), and lands in motion 17; a hovering one glides in motion 15 (20 going home)
+    /// along its spline, easing off at either end (control points an eighth, a half and seven eighths of the way). Home,
+    /// either stands again (unitCmdMoveNext's unitMotStandSet).
     /// </summary>
     private void StepLeaps()
     {
@@ -605,17 +626,17 @@ public sealed class BattleSession
             var leap = _leaps[at];
             int index = UnitIndex(leap.Unit), frame = ++leap.Elapsed - leap.Before;
             if (frame < 0 || index < 0) continue;
-            if (frame == 0) Play(leap.Unit, 15);
-            if (frame == leap.Flight / 2) Play(leap.Unit, 16);
+            if (frame == 0) Play(leap.Unit, leap.Hovers && leap.Home ? 20 : 15);
+            if (!leap.Hovers && frame == leap.Flight / 2) Play(leap.Unit, 16);
             float share = Math.Min(1f, frame / (float)leap.Flight);
             float steps = leap.Flight / (float)CameraStepFrames, step = share * steps;
-            var spot = Vector3.Lerp(leap.From, leap.To, share);
-            if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = spot;
-            _moves.Add((index, spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
+            float way = leap.Hovers ? share * share * (3f - 2f * share) * 0.5f + share * 0.5f : share;
+            var spot = Vector3.Lerp(leap.From, leap.To, way);
+            _standing[leap.Unit] = spot;
+            _moves.Add((index, leap.Hovers ? spot : spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
             if (frame < leap.Flight) continue;
             if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = leap.To;
-            // It lands (motion 17); home, it stands again (unitCmdMoveNext's unitMotStandSet).
-            if (leap.Home) Play(leap.Unit, 1, loop: true); else Play(leap.Unit, 17);
+            if (leap.Home) Play(leap.Unit, 1, loop: true); else if (!leap.Hovers) Play(leap.Unit, 17);
             _leaps.RemoveAt(at);
         }
     }
@@ -893,14 +914,15 @@ public sealed class BattleSession
         // The list offers the next step as the technique is chosen; its camera starts with its motion, a lead later
         // (the longplay's combo cuts to Knuckle 42 frames after the list changes, 940.6 s).
         // A technique at close quarters first takes its user to the target, once a turn (unitCmdListSet's flag 0x100):
-        // a leaping unit (move kind 0) leaps there while the command view holds, and the technique's lead follows.
+        // it leaps or hovers there while the command view holds, and the technique's lead follows; enemies too (the
+        // longplay's Attack Drone glides to KOS-MOS, 935.5 s).
         bool closes = technique > 0 && lead && _state?.Units is { } reach && reach.Closes(technique) && !_standing.ContainsKey(actor)
-            && UnitIndex(actor) >= 0 && UnitIndex(target) >= 0 && UnitParameter(UnitNumber(actor), 9) == 0 && _party.Contains(actor);
+            && UnitIndex(actor) >= 0 && UnitIndex(target) >= 0 && Moves(actor);
         if (closes)
         {
             var landing = Closing(actor, target);
             _standing[actor] = UnitBase(UnitNumber(actor), 0).At with { Y = 0f };
-            int leapFrames = LeapBefore + LeapFlight(actor, _standing[actor], landing) + LeapLanding;
+            int leapFrames = LeapFrames(actor, _standing[actor], landing);
             _shows.Enqueue((0, actor, technique, target, leapFrames, () =>
             {
                 if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
