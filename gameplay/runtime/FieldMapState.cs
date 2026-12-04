@@ -2731,7 +2731,9 @@ public sealed class FieldMapState
     /// <summary>
     /// Whether the shot can aim at an object (CheckBrokenMapUnit, AimHeightCheck, CheckCornerDist): one that is there,
     /// not broken and marked to be shot, level with the player when the height is checked, and within the shot's reach.
-    /// The retail also asks that nothing stands between (AimMapUnitLookCheck), which is not carried out.
+    /// The retail's look check (AimMapUnitLookCheck) asks only when its flags are set: the wall's ray by
+    /// Runtime.setShootIDCheck, which no script calls, and the other objects by setShootUwaCheck, which ST2830 and ST2839
+    /// only turn off, so it never stops the aim.
     /// </summary>
     private bool Aimable(FieldActor actor, Vector3 from)
     {
