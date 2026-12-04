@@ -109,7 +109,7 @@ public sealed class SceneTranslation
             for (; threadIndex < _threads.Count; threadIndex++)
             {
                 var (owner, method) = _threads[threadIndex];
-                var thread = new Flow(this);
+                var thread = new Flow(this) { Thread = true };
                 int target = thread.Local('A');
                 if (target != 0) throw new InvalidOperationException("A thread's target must be its first reference slot.");
                 string done = thread.Label("end");
@@ -341,6 +341,8 @@ public sealed class SceneTranslation
         public readonly SceneTranslation Owner = owner;
         public readonly JsonObject Nodes = new();
         public readonly int[] Slots = new int[3];
+        /// <summary>Whether the flow is a thread the script started (Chr.start, Thread.start), which a motion can hold.</summary>
+        public bool Thread;
         private int _labels;
         private string? _node = "entry";
         private readonly JsonArray _effects = new();
@@ -621,8 +623,10 @@ public sealed class SceneTranslation
         }
         // A motion whose last argument is true holds the thread that plays it until it has played through: CHR_motion
         // (0x2fe5f8) parks the calling thread on the character (SCE01002's c2_3 plays Allen's motion 259 to frame 210,
-        // then from 210 on). The flow asks the character each tick whether its motion still plays.
-        if (signature is "xeno/Chr.mtn(IIFZ)V" or "xeno/Chr.mtn(IIIIIFZ)V" && arguments[^1].Integer is 1 && receiver is { } mover)
+        // then from 210 on). The flow asks the character each tick whether its motion still plays. It parks only a
+        // thread that is marked for it (+0x24 bit 0x40): the scene's own flow goes on, as the longplay's SCE01002 does
+        // past its main flow's mtn(262, …, true); the threads the script starts wait.
+        if (flow.Thread && signature is "xeno/Chr.mtn(IIFZ)V" or "xeno/Chr.mtn(IIIIIFZ)V" && arguments[^1].Integer is 1 && receiver is { } mover)
         {
             Native(flow, signature, false, mover, arguments, null, resume, null);
             int held = flow.Local('A');
