@@ -2034,28 +2034,30 @@ public sealed class SceneStageState
     private void ApplyLighting()
     {
         if (_portableField == null) return;
+        // The stage's ground is drawn in its own vertex colours, which the script's lights do not reach: lit by them,
+        // SCE01002's control room went white under its cut lights (0.1 ambient, 0.75 key), where the longplay shows the
+        // walls and floor as their colours alone. Only the stage's colour tints it, and no light the field left on.
+        _portableField.SetAmbientLight(ToRgba32(_stageColour));
+        for (int light = 1; light < 4; light++)
+        {
+            _portableField.PrepareDirectionalLight($"light{light}");
+            _portableField.SetDirectionalLight($"light{light}", new Rgba32(0, 0, 0, 255), Vector3.UnitY);
+        }
         if (!_lightColours.TryGetValue(0, out var ambient))
         {
-            _portableField.SetAmbientLight(new Rgba32(77, 77, 89, 255));
             _portableField.SetVertexLight(new PortableVertexLight(new Vector3(77f / 255f, 77f / 255f, 89f / 255f), [], [], NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
             return;
         }
-        _portableField.SetAmbientLight(ToRgba32(Tint(ambient)));
         var directions = new List<Vector3>();
         var colours = new List<Vector3>();
         for (int light = 1; light < 4; light++)
         {
             if (!_lightColours.TryGetValue(light, out var colour)) continue;
-            string id = $"light{light}";
-            _portableField.PrepareDirectionalLight(id);
-            var direction = _lightDirections.GetValueOrDefault(light, Vector3.UnitY);
-            _portableField.SetDirectionalLight(id, ToRgba32(Tint(colour)), direction);
-            directions.Add(direction);
+            directions.Add(_lightDirections.GetValueOrDefault(light, Vector3.UnitY));
             var tinted = Tint(colour);
             colours.Add(new Vector3(tinted.X, tinted.Y, tinted.Z));
         }
-        // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them; the
-        // engine's lights above still light the stage's ground.
+        // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them.
         var shade = Tint(ambient);
         _portableField.SetVertexLight(new PortableVertexLight(new Vector3(shade.X, shade.Y, shade.Z), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
     }
