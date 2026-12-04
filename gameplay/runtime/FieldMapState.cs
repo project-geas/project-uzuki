@@ -737,9 +737,9 @@ public sealed class FieldMapState
 
     /// <summary>
     /// Keeps the following camera's eye over its camera floor, as the retail's CameraType0 does: the eye stands the
-    /// camera's distance from the watched point at its pitch; over the floor it stands no higher than the floor, and
-    /// off it the eye comes in along its line to the watched point until it stands 0.1 inside the floor's edge, its
-    /// pitch kept. The floor is the rectangle the camera floor's corners span.
+    /// camera's distance from the watched point at its pitch; off the floor the eye comes in along its line to the
+    /// watched point until it stands 0.1 inside the floor's edge, and then, over the floor, it stands no higher than the
+    /// floor. The floor is the rectangle the camera floor's corners span.
     /// </summary>
     private void FitCameraToFloor(CameraPreset preset)
     {
@@ -757,16 +757,7 @@ public sealed class FieldMapState
             var offset = new Vector3(MathF.Sin(azimuth) * MathF.Cos(lift), MathF.Sin(lift), MathF.Cos(azimuth) * MathF.Cos(lift)) * distance;
             var eye = centre + offset;
             bool Over(Vector3 point) => point.X >= area.MinX && point.X <= area.MaxX && point.Z >= area.MinZ && point.Z <= area.MaxZ;
-            if (Over(eye))
-            {
-                if (eye.Y > area.Height)
-                {
-                    float across = distance * MathF.Cos(lift), rise = area.Height - centre.Y;
-                    pitch = MathF.Atan2(rise, across) * 180f / MathF.PI;
-                    distance = MathF.Sqrt(across * across + rise * rise);
-                }
-            }
-            else if (Over(centre))
+            if (!Over(eye) && Over(centre))
             {
                 // The share of the way out at which the line leaves the floor, less 0.1 of the ground it crosses.
                 float leave = 1f;
@@ -776,6 +767,15 @@ public sealed class FieldMapState
                 else if (offset.Z < 0f) leave = MathF.Min(leave, (area.MinZ - centre.Z) / offset.Z);
                 float ground = MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z);
                 if (ground > 0f) distance *= MathF.Max(0f, leave * ground - 0.1f) / ground;
+            }
+            // An eye over the floor, brought in or not, stands no higher than it. At place 250 the longplay's cam 6
+            // (2028.5-2029.75 s) is brought in to the floor's edge and then down to its height, which shows the upper
+            // walkway's save point above the rail.
+            if ((Over(eye) || Over(centre)) && centre.Y + distance * MathF.Sin(lift) > area.Height)
+            {
+                float across = distance * MathF.Cos(lift), rise = area.Height - centre.Y;
+                pitch = MathF.Atan2(rise, across) * 180f / MathF.PI;
+                distance = MathF.Sqrt(across * across + rise * rise);
             }
         }
         _portableField.SetCameraGeometry(distance, _shownField = preset.Field, azimuth, pitch);
