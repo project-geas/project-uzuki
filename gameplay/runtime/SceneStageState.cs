@@ -1217,7 +1217,7 @@ public sealed class SceneStageState
     public void Facing(string actor, Vector3 angles)
     {
         var size = SizeOf(actor);
-        var pos = _portableField.ActorPosition(actor);
+        var pos = PositionOf(actor);
         SetActorPose(actor, pos, angles, size);
         Replace(actor, pos, angles, size, _portableField.ActorVisible(actor));
     }
@@ -1245,8 +1245,20 @@ public sealed class SceneStageState
     {
         if (!_portableField.HasActor(actor)) return;
         var angles = Angles(actor);
-        Replace(actor, _portableField.ActorPosition(actor), angles, size, _portableField.ActorVisible(actor));
+        Replace(actor, PositionOf(actor), angles, size, _portableField.ActorVisible(actor));
         Facing(actor, angles);
+    }
+
+    /// <summary>
+    /// Where an actor stands, as the script placed it: for a unit held on a joint that is its place in the joint's
+    /// space, not where it is drawn.
+    /// </summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    private Vector3 PositionOf(string actor)
+    {
+        foreach (var character in _characters)
+            if (character.Actor == actor) return character.Position;
+        return _portableField.ActorPosition(actor);
     }
 
     /// <summary>The tilt, the heading and the roll an actor is turned by, as the script gave them.</summary>
@@ -1274,7 +1286,7 @@ public sealed class SceneStageState
     {
         if (!_portableField.HasActor(actor)) return;
         _portableField.SetActorVisible(actor, visible);
-        Replace(actor, _portableField.ActorPosition(actor), Angles(actor), SizeOf(actor), visible);
+        Replace(actor, PositionOf(actor), Angles(actor), SizeOf(actor), visible);
     }
 
     /// <summary>Shows or hides the character the script keeps.</summary>
@@ -1285,7 +1297,7 @@ public sealed class SceneStageState
         string actor = ActorOf(character);
         if (actor.Length == 0) return;
         _portableField.SetActorVisible(actor, visible);
-        Replace(actor, _portableField.ActorPosition(actor), Angles(actor), SizeOf(actor), visible);
+        Replace(actor, PositionOf(actor), Angles(actor), SizeOf(actor), visible);
     }
 
     /// <summary>
@@ -1528,8 +1540,9 @@ public sealed class SceneStageState
         if (actor.Length == 0 || steps == 0 || !_portableField.HasActor(actor)) return;
         var angles = Angles(actor);
         float angle = DegToRad(angles.Y + (relative ? turn : 0f));
-        var nextPos = _portableField.ActorPosition(actor) + new Vector3(MathF.Sin(angle), 0f, MathF.Cos(angle)) * (steps * speed);
+        var nextPos = PositionOf(actor) + new Vector3(MathF.Sin(angle), 0f, MathF.Cos(angle)) * (steps * speed);
         SetActorPose(actor, nextPos, angles, SizeOf(actor));
+        Replace(actor, nextPos, angles, SizeOf(actor), _portableField.ActorVisible(actor));
         Facing(actor, new Vector3(angles.X, angles.Y + (relative ? 0f : turn), angles.Z));
     }
 
