@@ -100,8 +100,11 @@ public partial class DefocusContracts : Node
             focus.Quick(0, 2, 16264, 4);
             if (focus.DepthOfField() is not { } nearer || MathF.Abs(nearer.NearDistance - 10.3145f) > 0.01f || nearer.FarDistance != 0f)
                 throw new InvalidOperationException("Preset 2 does not soften what lies nearer than its depth.");
-            // Preset 2 leaves the colour of the preset before it in a window number of its copies, which is not a shift.
-            if (MathF.Abs(nearer.Amount - beyond.Amount * 4) > 1e-5f)
+            // Preset 2 leaves the colour of the preset before it in a window number of its copies, which is not a shift:
+            // its 4-pixel copies blur four times what 1-pixel copies on a fresh screen do.
+            var single = new DefocusState();
+            single.Quick(0, 2, 16264, 1);
+            if (single.DepthOfField() is not { } once || MathF.Abs(nearer.Amount - once.Amount * 4) > 1e-5f)
                 throw new InvalidOperationException("A colour left in a slot was read as a shift of the picture.");
             focus.ClipNear = 0.1f; focus.ClipFar = 1000f;
             if (focus.DepthOfField() is not { } clipped || clipped.NearDistance <= nearer.NearDistance)

@@ -47,8 +47,14 @@ public sealed class DefocusState
     /// <summary>The retail's 24-bit depth buffer: the near clip draws at its top value and the far clip at zero.</summary>
     private const float DepthTop = 0xffffff;
 
-    /// <summary>The blur the engine draws for each pixel the retail offsets its picture by (tuned against the longplay).</summary>
-    private const float BlurPerPixel = 0.05f;
+    /// <summary>
+    /// The blur the engine draws for each pixel the retail offsets its picture by, beyond the depth and nearer. The
+    /// engine's far blur is much stronger than its near blur for one amount. Far: SCE01002's 1-pixel copies (preset 1)
+    /// soften the control room as the retail's two half-strength copies of the sharp picture do at 0.005 (0.05 drew it
+    /// far softer than the longplay at 998 s). Near: the opening's 4-pixel copies (preset 2) match the longplay at 710 s
+    /// at 0.05.
+    /// </summary>
+    private const float FarBlurPerPixel = 0.005f, NearBlurPerPixel = 0.05f;
 
     /// <summary>The camera's clip range, which places the retail's depth values: the retail's own default until a script
     /// sets one with <c>Camera.setClipRange</c>.</summary>
@@ -93,7 +99,7 @@ public sealed class DefocusState
         float far = farDepth > 0 && farOffset > 0 ? Distance(farDepth) : 0f;
         float near = nearDepth > 0 && nearOffset > 0 ? Distance(nearDepth) : 0f;
         if (far <= 0f && near <= 0f) return null;
-        return new PortableDepthOfField(far, far * 0.05f, near, near * 0.05f, Math.Max(far > 0 ? farOffset : 0, near > 0 ? nearOffset : 0) * BlurPerPixel);
+        return new PortableDepthOfField(far, far * 0.05f, near, near * 0.05f, Math.Max(far > 0 ? farOffset * FarBlurPerPixel : 0f, near > 0 ? nearOffset * NearBlurPerPixel : 0f));
     }
 
     private float Distance(uint depth) => DepthTop * ClipNear * ClipFar / (depth * (ClipFar - ClipNear) + DepthTop * ClipNear);
