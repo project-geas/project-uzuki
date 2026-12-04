@@ -2705,6 +2705,7 @@ public sealed class FieldMapState
     {
         _breakableSizes ??= _catalog?.BreakableSizes() ?? Array.Empty<(int, Vector3)>();
         int kind = actor.GetArgument(SerialSlot, 2);
+        // A kind of -1 (most crates) reads the 0x30 bytes before the retail's table, which are all zero: no shape, no size.
         var table = kind >= 0 && kind < _breakableSizes.Length ? _breakableSizes[kind] : (Shape: 0, Size: Vector3.Zero);
         float Float(int slot) => BitConverter.Int32BitsToSingle(actor.GetArgument(slot, 4));
         var size = Float(SizeSlot) > 0f ? new Vector3(Float(SizeSlot) * 0.5f, Float(SizeSlot + 4), Float(SizeSlot + 8) * 0.5f) : table.Size;
