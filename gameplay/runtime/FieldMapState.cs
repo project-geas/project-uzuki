@@ -1468,10 +1468,9 @@ public sealed class FieldMapState
                     var offset = light.LocalPosition - point;
                     float distance = offset.LengthSquared();
                     if (distance >= reach) continue;
-                    // The light falls from the line onto the unit: the longplay lights the side of Shion away from the
-                    // Drone that Lightning Blast's lines stand on (949.9 s), so the unit's light shines from the line's
-                    // far side, unlike the studio's.
-                    var toward = distance > 0f ? -Vector3.Normalize(offset) : Vector3.UnitY;
+                    // The unit is lit from the way of the line (sefAddLightActor: line - point, normalized), as the studio's
+                    // lights are.
+                    var toward = distance > 0f ? Vector3.Normalize(offset) : Vector3.UnitY;
                     lit[held.Actor] = (toward, light.Colour * ((reach - distance) / reach / 128f));
                     break;
                 }
