@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Numerics;
 using Wol.Engine.Imaging;
+using Wol.Engine.Install.PS2;
 using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Installation;
@@ -76,6 +77,9 @@ public static class RetailModel
 
     /// <summary>The group's own structure: its payload's offset and size, its flags, its material opacity, its texture and shader names.</summary>
     private const int PayloadOffset = 0x24, PayloadSize = 0x28, GroupPart = 0x2c, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, MaterialDiffuse = 0xd0, MaterialDiffuseScale = 0x100, TextureName = 0x150, ShaderName = 0x170;
+
+    /// <summary>The material flags that draw a group's edge soft, and that make it turn solid at 0x7f.</summary>
+    private const int SoftEdgeFlag = 0x4, SolidSoftEdgeFlag = 0x10;
 
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
@@ -243,13 +247,13 @@ public static class RetailModel
             foreach (var part in groups[index].Parts)
             {
                 int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
-                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}";
+                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none, unless its part is one
                     // the scripts hide by number, which it names instead.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -308,7 +312,7 @@ public static class RetailModel
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
             foreach (var group in surfaces.GroupBy(surface => surface.Group))
-                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse)))
+                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse, surface.SoftEdge)))
                 {
                     var set = material.ToList();
                     if (set.Count == 1) { packed.Add(set[0]); continue; }
@@ -329,7 +333,7 @@ public static class RetailModel
                 {
                     var first = packed[index]; var second = packed[index + 1];
                     if (first.TextureName.Length == 0 || second.TextureName.Length == 0 || first.Group != second.Group) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse) continue;
+                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -369,6 +373,7 @@ public static class RetailModel
             Texture = surfaces[0].Texture,
             Unshaded = surfaces[0].Unshaded,
             Diffuse = surfaces[0].Diffuse,
+            SoftEdge = surfaces[0].SoftEdge,
             Group = surfaces[0].Group,
         };
         float width = picture.Width, height = picture.Height;
@@ -551,6 +556,14 @@ public static class RetailModel
         public float Alpha { get; init; } = 1f;
 
         /// <summary>
+        /// The texel alpha (the GS's, 0x80 a whole) at which the group's soft edge turns solid, zero for none. A group
+        /// whose material flags hold 0x4 is drawn in two passes (nmlPacketAddPixelControl 0x239330): first the texels
+        /// that pass an alpha test of GEQUAL this reference, solid; then those below it, blended. The reference is the
+        /// model's own (CLEAR_LAYOUT_MODEL sets 0x75), or 0x7f when the flags hold 0x10. Allen's hair and lashes.
+        /// </summary>
+        public int SoftEdge { get; init; }
+
+        /// <summary>
         /// How much of the directional lights the group takes on each channel: the retail's VU renderer scales the lit
         /// share by the material's first vector times its fourth (+0xd0 × +0x100; Shion's is 1.1, a map block's 1,
         /// KOS-MOS's armour (0.7, 0.7, 1), which the longplay shows lavender). The ambient light is not scaled.
@@ -595,6 +608,9 @@ public static class RetailModel
 
         /// <summary>Whether the retail draws the part without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
+
+        /// <summary>The group's soft edge (<see cref="Group.SoftEdge"/>).</summary>
+        public int SoftEdge { get; init; }
 
         /// <summary>The triangles of the part, three vertices each, as the engine's model format wants them.</summary>
         public List<Vector3> Vertices { get; } = [];
@@ -660,6 +676,9 @@ public static class RetailModel
     {
         /// <summary>The name of the picture the surface is drawn with.</summary>
         public string TextureName { get; set; } = "";
+
+        /// <summary>The soft edge the surface is drawn with (<see cref="Group.SoftEdge"/>), zero for none.</summary>
+        public int SoftEdge { get; init; }
 
         /// <summary>The texture registers the surface is drawn with.</summary>
         public Texture Texture { get; init; } = new();
@@ -854,12 +873,14 @@ public static class RetailModel
             Part = Word(model, offset + GroupPart),
             Matrices = matrices,
             Bones = Bones(matrices),
+            SoftEdge = (flags & SoftEdgeFlag) == 0 ? 0 : (flags & SolidSoftEdgeFlag) != 0 ? 0x7f : 0x75,
         };
         var part = new Part
         {
             Texture = texture,
             Unshaded = group.Unshaded,
             Diffuse = group.Diffuse,
+            SoftEdge = group.SoftEdge,
         };
         group.Parts.Add(part);
         int at = offset + payloadAt, end = at + payloadSize;
@@ -883,6 +904,7 @@ public static class RetailModel
                     Texture = material,
                     Unshaded = group.Unshaded,
                     Diffuse = group.Diffuse,
+                    SoftEdge = group.SoftEdge,
                 };
                 group.Parts.Add(part);
             }
@@ -1336,6 +1358,7 @@ public static class RetailModel
                 Mipmapped = false,
                 Fogged = fogged,
                 LightSet = lightSet,
+                SoftEdge = src.SoftEdge > 0 ? PS2Gs.ExpandAlpha((byte)src.SoftEdge) / 255f : null,
                 FloatColours = floatColors,
                 Bones = bones,
                 Weights = weights,
