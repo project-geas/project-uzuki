@@ -978,7 +978,7 @@ public sealed class FieldMapState
     /// Sets the battle's camera from a view in the battle's own space (x toward the enemies, y up, z across), as the
     /// battle map's camera program places it, with its vertical field of view in degrees.
     /// </summary>
-    public void SetBattleView(Vector3 eye, Vector3 target, float field)
+    public void SetBattleView(Vector3 eye, Vector3 target, float field, float roll = 0f)
     {
         if (_portableField == null) return;
         var (centre, toward) = BattleFrame();
@@ -989,7 +989,10 @@ public sealed class FieldMapState
         _portableField.CameraEye = World(eye);
         _portableField.CameraTarget = World(target);
         _portableField.SetCameraPerspective(_shownField = field, _shownNear = 0.2f, _cameraFar);
-        _portableField.SetCameraTransform(World(eye), World(target), Vector3.UnitY);
+        // A shake's roll turns the way up about the line of sight.
+        var up = roll == 0f ? Vector3.UnitY
+            : Vector3.Transform(Vector3.UnitY, Quaternion.CreateFromAxisAngle(Vector3.Normalize(World(target) - World(eye)), roll));
+        _portableField.SetCameraTransform(World(eye), World(target), up);
     }
 
     /// <summary>Where the battle being fought stands on the field and which way it faces, while it is fought.</summary>

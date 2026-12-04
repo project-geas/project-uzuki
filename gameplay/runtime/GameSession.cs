@@ -280,7 +280,7 @@ public sealed class GameSession : IDisposable
         if (Stage == GameStage.Field && (Battle.Active || Battle.Busy))
         {
             Battle.Step();
-            if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target, view.Field);
+            if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target, view.Field, view.Roll);
             foreach (var (unit, at) in Battle.TakeMoves()) _field.MoveBattleUnit(unit, at);
             foreach (var (unit, toward) in Battle.TakeTurns()) _field.TurnBattleUnit(unit, toward);
             foreach (var (unit, motion, loop, weapon, pack) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop, weapon, pack);

@@ -196,7 +196,7 @@ public sealed class BattleSession
     /// The battle camera's eye and target in battle space, and its vertical field of view in degrees; null while the
     /// battle map's program has set none.
     /// </summary>
-    public (Vector3 Eye, Vector3 Target, float Field)? View { get; private set; }
+    public (Vector3 Eye, Vector3 Target, float Field, float Roll)? View { get; private set; }
 
     /// <summary>
     /// The camera's angle of view as CAM_PERS sets it (cmdCamPers keeps a tenth of its operand; MCamSet reads 0 as
@@ -432,7 +432,7 @@ public sealed class BattleSession
         // The camera finds units by the battle's numbering (the party's three places, then the enemies').
         int Number(int index) => index < _party.Count ? index : 3 + index - _party.Count;
         _effectCamera = (chosen, Number(source), Number(target));
-        _effectCameraKeys = new int[3];
+        _effectCameraKeys = new int[4];
         _effectCameraStep = 0;
         _effectCameraFrames = 0;
         StepEffectCamera();
@@ -440,8 +440,8 @@ public sealed class BattleSession
 
     /// <summary>The camera an effect drives, with the unit that uses the effect and the unit it reaches; null when none does.</summary>
     private (EffectDefinition.Camera Camera, int Source, int Target)? _effectCamera;
-    /// <summary>The next key of the effect camera's eye, target and lens, the camera steps it has run and our frames.</summary>
-    private int[] _effectCameraKeys = new int[3];
+    /// <summary>The next key of the effect camera's eye, target, lens and shake, the camera steps it has run and our frames.</summary>
+    private int[] _effectCameraKeys = new int[4];
     private int _effectCameraStep, _effectCameraFrames;
     /// <summary>The lens's move toward its next key's field of view.</summary>
     private float _lensFrom, _lensTo;
@@ -456,9 +456,9 @@ public sealed class BattleSession
     {
         if (_effectCamera is not { } running) return;
         var (camera, source, target) = running;
-        var tracks = new[] { camera.Eye, camera.Target, camera.Lens };
+        var tracks = new[] { camera.Eye, camera.Target, camera.Lens, camera.Shake };
         bool done = true;
-        for (int track = 0; track < 3; track++)
+        for (int track = 0; track < 4; track++)
         {
             var keys = tracks[track];
             int index = _effectCameraKeys[track];
@@ -469,6 +469,11 @@ public sealed class BattleSession
             int[]? next = index + 1 < keys.Count ? keys[index + 1] : null;
             int steps = next != null ? next[0] - key[0] : 0;
             bool put = index == 0 || next == null || steps <= 0;
+            if (track == 3)
+            {
+                if (key[1] >= 0) StartShake(key[1], key[2], key[3], key[4], key[5]);
+                continue;
+            }
             if (track == 2)
             {
                 // The lens: its field of view (degrees); the bank the battle camera leaves level, as CAM_BANK.
@@ -492,6 +497,59 @@ public sealed class BattleSession
         }
         _effectCameraStep++;
         if (done) _effectCamera = null;
+    }
+
+    /// <summary>The angles the camera shakes (0x1 the pitch, 0x10 the turn, 0x100 the roll), its size and how far it
+    /// dies down each step (radians), the angle it adds now, its phase and the phase it gains each step, and the steps it
+    /// holds and then dies down over; none while the angles are 0.</summary>
+    private int _shakeAngles, _shakeHold, _shakeFading, _shakeFrames;
+    private float _shakeSize, _shakeFade, _shakeAngle, _shakePhase, _shakeSpeed;
+
+    /// <summary>
+    /// Starts the camera shaking (MCamShake): by half the size in degrees, a quarter turn of its phase in the period's
+    /// steps (each step flips it when the period is 0), held for its steps and then dying down evenly over the rest. A
+    /// size of 0 stops it.
+    /// </summary>
+    private void StartShake(int angles, int size, int period, int hold, int fading)
+    {
+        if (size == 0) { _shakeAngles = 0; return; }
+        _shakeAngles = angles;
+        _shakeSize = size * MathF.PI / 180f * 0.5f;
+        _shakeAngle = _shakePhase = 0f;
+        _shakeSpeed = period != 0 ? MathF.PI / 2f / period : 0f;
+        _shakeHold = hold;
+        _shakeFading = fading;
+        _shakeFade = fading != 0 ? _shakeSize / fading : 0f;
+        _shakeFrames = 0;
+    }
+
+    /// <summary>One camera step of the shake (MCamShakeProc): it swings while it holds, then dies down, then stops.</summary>
+    private void StepShake()
+    {
+        if (_shakeAngles == 0) return;
+        if (_shakeHold > 0) _shakeHold--;
+        else if (_shakeFading > 0) { _shakeFading--; _shakeSize -= _shakeFade; }
+        else { _shakeAngle = 0f; _shakeAngles = 0; return; }
+        if (_shakeSpeed != 0f)
+        {
+            _shakePhase = (_shakePhase + _shakeSpeed) % (2f * MathF.PI);
+            _shakeAngle = _shakeSize * MathF.Sin(_shakePhase);
+        }
+        else _shakeAngle = _shakeAngle < 0f ? _shakeSize : -_shakeSize;
+    }
+
+    /// <summary>
+    /// The camera as the shake turns it (MCamExec_SetParams adds its angle to the camera's pitch, turn or roll): the
+    /// point it looks at turned about the eye, and the way up rolled about the line of sight.
+    /// </summary>
+    private (Vector3 Target, float Roll) Shaken(Vector3 eye, Vector3 target)
+    {
+        if (_shakeAngles == 0 || _shakeAngle == 0f) return (target, 0f);
+        Vector3 sight = target - eye;
+        if ((_shakeAngles & 0x10) != 0) sight = Vector3.Transform(sight, Quaternion.CreateFromAxisAngle(Vector3.UnitY, _shakeAngle));
+        if ((_shakeAngles & 0x1) != 0 && Vector3.Cross(sight, Vector3.UnitY) is var across && across.LengthSquared() > 1e-8f)
+            sight = Vector3.Transform(sight, Quaternion.CreateFromAxisAngle(Vector3.Normalize(across), _shakeAngle));
+        return (eye + sight, (_shakeAngles & 0x100) != 0 ? _shakeAngle : 0f);
     }
 
     /// <summary>
@@ -1072,6 +1130,7 @@ public sealed class BattleSession
         if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
         if (Message != null) _messageTyped++;
         if (_camera != null && _effectCamera != null && ++_effectCameraFrames % CameraStepFrames == 0) StepEffectCamera();
+        if (_camera != null && _shakeAngles != 0 && ++_shakeFrames % CameraStepFrames == 0) StepShake();
         if (_camera != null)
         {
             if (_targetFrames > 0 && _targetElapsed < _targetFrames)
@@ -1089,7 +1148,7 @@ public sealed class BattleSession
         }
         if (_camera != null && _lensFrames > 0 && _lensElapsed < _lensFrames)
             _perspective = _lensFrom + (_lensTo - _lensFrom) * (++_lensElapsed / (float)_lensFrames);
-        if (_camera != null) View = (_eye, _target, VerticalField);
+        if (_camera != null && Shaken(_eye, _target) is var (shaken, roll)) View = (_eye, shaken, VerticalField, roll);
         if (!_active && !Busy) Withdraw();
     }
 
@@ -1189,6 +1248,7 @@ public sealed class BattleSession
         _targetFrames = _eyeFrames = 0;
         _targetPoint = _eyePoint = _targetTo = _eyeTo = CameraPoint.At(Vector3.Zero);
         _effectCamera = null;
+        _shakeAngles = 0;
         _lensFrames = 0;
         _standing.Clear();
         _leaps.Clear();
@@ -1283,6 +1343,8 @@ public sealed class BattleSession
                     context!.Set(call.Ints[0], (int)MathF.Round(length / Unit));
                 },
                 ["think/CAM_PERS(I)V"] = (_, call) => _perspective = context!.Value(call.Ints[0]) * 0.1f,
+                // MCamShake, as an effect's shake key starts it.
+                ["think/CAM_SHAKE(IIIII)V"] = (_, call) => StartShake(context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[4])),
                 // CAM_LOCK holds the camera where it is now, in the point the mode names.
                 ["think/CAM_LOCK()V"] = (_, _) => Put(CameraPoint.At(_cameraMode is 1 or -2 ? _target : _eye)),
                 ["think/CAM_MOVE_STOP()V"] = (_, _) =>

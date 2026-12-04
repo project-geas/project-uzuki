@@ -42,9 +42,11 @@ public sealed class EffectDefinition
     /// byte) and curve (low byte) of the move to the next key; three values and the kind of the point (0 fixed, 0x100
     /// the user and 0x200 the unit it reaches, plus a null point, 0x211 the reached unit's damage point, 0x20/0x21
     /// between them); three values and the kind of its offset (1 a shift, 2 a length, a rise and a turn). A lens key:
-    /// frame, a word, the field of view and the bank, in degrees. The camera steps thirty times a second.
+    /// frame, a word, the field of view and the bank, in degrees. A shake key: frame, the angles it shakes (0x1 the
+    /// pitch, 0x10 the turn, 0x100 the roll; none when negative), its size in half degrees, its period in quarter turns
+    /// (0 flips each step), the steps it holds and the steps it dies down over. The camera steps thirty times a second.
     /// </summary>
-    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens);
+    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens, IReadOnlyList<int[]> Shake);
 
     /// <summary>The cameras the effect offers, in their five places (null for an empty one); none for most effects.</summary>
     public IReadOnlyList<Camera?> Cameras { get; }
@@ -247,7 +249,7 @@ public sealed class EffectDefinition
             keys is JsonArray list ? list.Select(key => key!.AsArray().Select(value => (int)value!).ToArray()).ToList() : new List<int[]>();
         if (document["cameras"] is JsonArray offered)
             foreach (var entry in offered)
-                cameras.Add(entry is JsonObject camera ? new Camera((int)camera["weight"]!, Keys(camera["eye"]), Keys(camera["target"]), Keys(camera["lens"])) : null);
+                cameras.Add(entry is JsonObject camera ? new Camera((int)camera["weight"]!, Keys(camera["eye"]), Keys(camera["target"]), Keys(camera["lens"]), Keys(camera["shake"])) : null);
         return new EffectDefinition((string)document["name"]!, slots, pictures, models, cameras);
     }
 

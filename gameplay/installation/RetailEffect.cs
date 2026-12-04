@@ -266,9 +266,11 @@ public sealed class RetailEffect
     /// sdvProgressPrm): the chance of it in hundredths, and the keys of its eye, of the point it looks at and of its
     /// lens, each key the words the retail keeps for it — the eye's and the target's twelve (frame; path and curve;
     /// three values and the kind of the point; three values and the kind of its offset), the lens's four (frame, a
-    /// word, the field of view in degrees, the bank in degrees). Each list ends before its key at frame 0x400.
+    /// word, the field of view in degrees, the bank in degrees), the shake's six (frame, the angles it shakes, its
+    /// size, its period, the steps it holds and the steps it dies down over). Each list ends before its key at frame
+    /// 0x400.
     /// </summary>
-    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens);
+    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens, IReadOnlyList<int[]> Shake);
 
     /// <summary>
     /// The cameras the effect's record offers, five places (a place may hold none): a roll of a hundred picks the first
@@ -310,7 +312,7 @@ public sealed class RetailEffect
         for (int place = 0; place < 5 && table + 2 * place + 1 < words.Length; place++)
         {
             int at = words[table + 2 * place];
-            if (at == None || at + 3 >= words.Length) continue;
+            if (at == None || at + 4 >= words.Length) continue;
             IReadOnlyList<int[]> Keys(int track, int length)
             {
                 var keys = new List<int[]>();
@@ -324,7 +326,7 @@ public sealed class RetailEffect
                 }
                 return keys;
             }
-            cameras[place] = new Camera(words[table + 2 * place + 1], Keys(0, 12), Keys(1, 12), Keys(2, 4));
+            cameras[place] = new Camera(words[table + 2 * place + 1], Keys(0, 12), Keys(1, 12), Keys(2, 4), Keys(3, 6));
         }
         return cameras;
     }
@@ -658,6 +660,7 @@ public sealed class RetailEffect
                 ["eye"] = Keys(camera.Eye),
                 ["target"] = Keys(camera.Target),
                 ["lens"] = Keys(camera.Lens),
+                ["shake"] = Keys(camera.Shake),
             });
         return new JsonObject
         {
