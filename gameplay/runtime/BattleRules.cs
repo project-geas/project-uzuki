@@ -94,6 +94,9 @@ public sealed class BattleCombatant
     /// </summary>
     public bool Boosted { get; set; }
 
+    /// <summary>The unit whose command last reached this one (calcUP's 0x150), or null after a status's damage.</summary>
+    public BattleCombatant? StruckBy { get; set; }
+
     /// <summary>The chance, of a hundred, that an enemy boosts as a turn starts (its record's byte 0x20).</summary>
     public int BoostChance { get; set; }
 

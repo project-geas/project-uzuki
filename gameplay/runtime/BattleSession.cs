@@ -1019,7 +1019,7 @@ public sealed class BattleSession
         int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
         bool standing = target.Hp > 0;
-        Land(target, damage);
+        Land(actor, target, damage);
         Counter(actor, target, technique);
         // A Tech Attack counts its uses and the enemies it fells, as the Tech Attacks screen's Set step shows them.
         if (_state != null && actor.CharacterId > 0 && _state.Vitals(actor.CharacterId).TechAttacks.TryGetValue(technique, out var attack))
@@ -1936,7 +1936,7 @@ public sealed class BattleSession
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
-                Land(target, damage);
+                Land(actor, target, damage);
                 Counter(actor, target, technique);
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
                 actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
@@ -1955,7 +1955,7 @@ public sealed class BattleSession
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
-                Land(target, damage);
+                Land(actor, target, damage);
                 Counter(actor, target, technique);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -1981,13 +1981,13 @@ public sealed class BattleSession
                     int restored = restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85;
                     if (Holds(hurt, 0, 0x10)) restored = -restored;
                     else if (Holds(hurt, 0, 0x8)) restored /= 2;
-                    Land(hurt, -restored);
+                    Land(actor, hurt, -restored);
                     _log = $"{actor.Name} casts {named} on {hurt.Name} ({hurt.Hp - before:+#;-#;0} HP)!";
                 }
                 else
                 {
                     int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - target.EffectiveDefense / 4f) * critMult));
-                    Land(target, damage);
+                    Land(actor, target, damage);
                     _log = $"{actor.Name} casts Spell Ray on {target.Name} for {damage} Ether damage!";
                 }
                 break;
@@ -2030,14 +2030,18 @@ public sealed class BattleSession
     {
         foreach (var fallen in _enemies)
         {
-            if (fallen.Alive || !_counted.Add(fallen) || _state?.Units?.Gained(fallen.CharacterId) is not { } gain) continue;
+            // monsGainSet counts a fallen enemy only when a unit struck it (calcUP's 0x150).
+            if (fallen.Alive || !_counted.Add(fallen) || fallen.StruckBy is not { } killer || _state?.Units?.Gained(fallen.CharacterId) is not { } gain) continue;
             int times = slot == BattleEventSlotKind.PointsX2 ? _pointsTimes : 1;
             _gained = new RetailUnitTable.Gain(_gained.Experience + gain.Experience, _gained.Money + gain.Money,
                 _gained.Tech + gain.Tech * times, _gained.Ether + gain.Ether * times, _gained.Skill + gain.Skill * times);
             // monsGainSet: a roll of a hundred under the rare chance leaves the rare item; otherwise a second roll under
             // the common chance leaves the common one. An item its kind's table does not hold (itemGrpChk) is none.
             if (_state.Units.Left(fallen.CharacterId) is not { } spoils) continue;
-            var (kind, item) = Dice.Next(100) < spoils.RareChance ? (spoils.RareKind, spoils.RareItem)
+            // The rare chance rises by the share of itself the striker's skills give (calcSkill 0x1000, 0x8000), to 100.
+            int bonus = _party.Contains(killer) ? _state.Units.SkillBonus(killer.CharacterId, 0x1000, 0x8000) : 0;
+            int rare = Math.Min(100, spoils.RareChance + (bonus > 0 ? spoils.RareChance * bonus / 100 : 0));
+            var (kind, item) = Dice.Next(100) < rare ? (spoils.RareKind, spoils.RareItem)
                 : Dice.Next(100) < spoils.CommonChance ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
             if (ItemHeld(kind, item)) _spoils.Add((kind, item));
         }
@@ -2332,11 +2336,14 @@ public sealed class BattleSession
     }
 
     /// <summary>
-    /// The strike's end (scenarioBatEnd): the target takes its damage, a unit holding Safety (group 2's 0x1) lives on
+    /// The strike's end (scenarioBatEnd): <paramref name="by"/>'s command reaches the target, which takes its damage, a unit holding Safety (group 2's 0x1) lives on
     /// with 1 HP once and spends it, then it gains the status the strike set and loses the one it cured.
     /// </summary>
-    private void Land(BattleCombatant target, int damage)
+    private void Land(BattleCombatant by, BattleCombatant target, int damage)
     {
+        // The command that reached the target marks its user as the one who struck it (calcUP's 0x150, set by
+        // unitJobTypeAtk and unitCmdItemSub); what it is worth when it falls goes by that unit.
+        target.StruckBy = by;
         target.Hp = Math.Clamp(target.Hp - damage, 0, target.MaxHp);
         if (target.Hp == 0 && Holds(target, 2, 0x1)) { target.Hp = 1; ResetStatus(target, 2, 0x1); }
         if (_inflicted.Group is >= 0 and < 8) SetStatus(target, _inflicted.Group, _inflicted.Bits);
@@ -2559,6 +2566,9 @@ public sealed class BattleSession
         {
             unit.Hp = Math.Clamp(unit.Hp - hp, 0, unit.MaxHp);
             if (unit.Hp == 0 && Holds(unit, 2, 0x1)) { unit.Hp = 1; ResetStatus(unit, 2, 0x1); }
+            // A status's damage leaves no one who struck it (stat1Proc clears calcUP's 0x150): an enemy that falls so
+            // is worth nothing (monsGainSet).
+            if (hp > 0) unit.StruckBy = null;
             // unitCmdDmg's motion and the number over the unit (dmgValPut), or the recovery's for HP gained.
             if (hp > 0) ShowStatusDamage(unit, hp);
             _log += hp > 0 ? $"\n{unit.Name} loses {hp} HP." : $"\n{unit.Name} recovers {-hp} HP.";
@@ -2837,7 +2847,7 @@ public sealed class BattleSession
         int lost = Math.Min(damage, target.Hp);
         _unstruck[target] = _unstruck.GetValueOrDefault(target) + lost;
         ShowAction(enemy, technique, target, damage, landed: () => _unstruck[target] -= lost);
-        Land(target, damage);
+        Land(enemy, target, damage);
         Counter(enemy, target, technique);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
