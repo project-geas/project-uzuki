@@ -69,6 +69,9 @@ public sealed class FieldMenuSession
     private enum EtherStep { None, Pick, Menu, List, Target, Points, PointsMenu, Evolve, Transfer }
     private EtherStep _ether;
 
+    /// <summary>The frame the Ether screen's menu was opened from its pick, which its windows ease in from.</summary>
+    private int _etherIn = int.MinValue / 2;
+
     /// <summary>The Ether screen's tree, as the installation holds it (schema 62), or null to leave it out.</summary>
     public RetailEtherTree? EtherTree { get; set; }
 
@@ -714,6 +717,7 @@ public sealed class FieldMenuSession
                     ConfirmSoundRequested?.Invoke();
                     _ether = EtherStep.Menu;
                     _etherCursor = 0;
+                    _etherIn = _frame;
                     break;
                 // Use opens the member's list; Cancel goes back to the pick. Set is not built yet.
                 case EtherStep.Menu when _etherCursor == 0 && ethers.Count > 0:
@@ -1614,8 +1618,25 @@ public sealed class FieldMenuSession
 
         if (_ether == EtherStep.Menu)
         {
+            // Opened from the pick, the windows ease to their places a third of the way each 30 Hz step (longplay
+            // 1986.5 s): the chosen member's window from its place in the pick, the others beside it off to the right,
+            // the E.Pts band from 170 to the left and the menu from 320 to the right.
+            float still = MathF.Pow(2f / 3f, Math.Max(0, _frame - _etherIn) / 2);
+            int chosen = Math.Max(0, members.IndexOf(user));
+            var from = PickPlaces[Math.Min(chosen, PickPlaces.Length - 1)];
+            var moved = new Vector2(265 - from.X, 32 - from.Y) * (1f - still);
+            if (still > 0.002f)
+                for (int index = 0; index < members.Count; index++)
+                    if (index != chosen)
+                    {
+                        var (x, y) = PickPlaces[Math.Min(index, PickPlaces.Length - 1)];
+                        MemberWindow(screen, x + moved.X, y + moved.Y, members[index], "Combatant", exp: false);
+                    }
+            screen.Offset = new Vector2(-170f * still, 0f);
             PointsBand(screen, text.Points, v.EtherPoints);
-            MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+            screen.Offset = Vector2.Zero;
+            MemberWindow(screen, from.X + moved.X, from.Y + moved.Y, user, "Combatant", exp: false);
+            screen.Offset = new Vector2(320f * still, 0f);
             // The menu, between the tabs that turn to the other members.
             screen.Quad("", 240, 176, 95, 15, RetailMenuScreen.TitleColour);
             screen.Letters("Menu", 200, 176);
@@ -1629,6 +1650,7 @@ public sealed class FieldMenuSession
                 screen.Text(text.Entries[index], 211, top, edged: true);
                 if (index == _etherCursor) screen.Quad(arrow, 193, top + 2, 16, 16, white);
             }
+            screen.Offset = Vector2.Zero;
             if (members.Count > 1)
             {
                 screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
