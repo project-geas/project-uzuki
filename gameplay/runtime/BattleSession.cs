@@ -1584,6 +1584,14 @@ public sealed class BattleSession
             if (leader != 2) _party.Add(BattleRules.MakePartyMember(state, 2));
         }
 
+        // The encounter's bonus (calcCfEncount): a burnt enemy's (2) gives each member of the party a Boost, its points
+        // begun again; a stunned one's (1) begins their points again too.
+        if ((encounter.Bonus & 3) != 0)
+            foreach (var member in _party)
+            {
+                member.BoostPoints = 0;
+                if ((encounter.Bonus & 2) != 0) member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
+            }
         string enemyName = BattleRules.FormatEnemyName(encounter.Source.Model, encounter.Group);
         bool forced = (encounter.Mode & 8) != 0;
         // The encounter's group is the battle's monster set on the battle map, which is the game's location

@@ -4169,7 +4169,8 @@ public sealed class FieldMapState
             Vector3 pos = WorldPosition(actor);
             if (MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
             {
-                PendingBattle = new BattleTrigger(group, mode, actor);
+                int bonus = ((actor.Hits & EnemyBurnt) != 0 ? 2 : 0) | ((actor.Hits & EnemyElectric) != 0 ? 1 : 0) | ((actor.Hits & EnemySealed) != 0 ? 4 : 0);
+                PendingBattle = new BattleTrigger(group, mode, actor, bonus);
                 _battleOnStage = false;
                 return;
             }
@@ -4448,8 +4449,9 @@ public sealed class FieldMapState
         if (_effectFrame % 2 != 0 && (_dimming != 0 || _dimSteps > 0)) StepDimming();
         foreach (var effect in _effects.Values)
         {
-            // The battle steps its effects thirty times a second, as it steps its units' motions.
-            if (effect.Battle && _effectFrame % 2 == 0) continue;
+            // The battle steps its effects thirty times a second, as it steps its units' motions; so are the screen's
+            // effects stepped: the trap words' banner lives its 300 frames for ten seconds (longplay 1183.0 to 1193.0 s).
+            if ((effect.Battle || effect.Screen) && _effectFrame % 2 == 0) continue;
             effect.Sim.Step();
             if (effect.Screen)
             {

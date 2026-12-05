@@ -7,8 +7,11 @@ public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Es
 public enum BattleEventSlotKind { None, Critical, Boost, Skill, PointsX2 }
 public enum BattleOutcome { Victory, Escaped, Defeat }
 
-/// <summary>An initiated encounter or forced <c>JumpBattle</c> trigger.</summary>
-public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source);
+/// <summary>
+/// An initiated encounter or forced <c>JumpBattle</c> trigger, and the bonus the enemy's state gives the battle
+/// (Check_Encount's byte, which the battle reads as cfEncountGet): 2 for a burnt enemy, 1 a stunned one, 4 a sealed one.
+/// </summary>
+public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source, int Bonus = 0);
 
 /// <summary>
 /// Authoritative combatant state for field encounters (<c>xeno/Enepc</c>) and forced <c>JumpBattle</c> story fights.
