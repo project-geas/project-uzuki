@@ -196,7 +196,7 @@ public sealed class EffectSimulation
             _screenQuads.Add(new PortableScreenQuad(sprite.Picture.File,
                 new Vector2((x - width / 2f) / 2f, (y - height / 2f) / 2f), new Vector2(width / 2f, height / 2f),
                 Tint: new Vector4(sprite.Red, sprite.Green, sprite.Blue, sprite.Alpha), Blend: sprite.Blend,
-                RotationRadians: sprite.TurnDegrees * MathF.PI / 180f));
+                RotationRadians: sprite.TurnDegrees * MathF.PI / 180f, Smooth: true));
             if (_screenPictures.Add(sprite.Picture.File)) (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[sprite.Picture.File] = load(sprite.Picture.File);
         }
         if (_screenQuads.Count > 0) field.ShowScreenQuads(group, _screenQuads, fresh, Vector2.Zero);
