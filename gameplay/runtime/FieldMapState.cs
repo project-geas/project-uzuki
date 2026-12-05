@@ -2425,6 +2425,47 @@ public sealed class FieldMapState
             }
             if (_physicsFrames % 2 == 0) StepEnemy(actor, playerPos);
         }
+        if (_physicsFrames % 2 == 0) WarnOfHunt();
+    }
+
+    /// <summary>The screen's WARNING while an enemy hunts the player (effect 0x2d7), or null when none shows.</summary>
+    private object? _warning;
+
+    private const int WarningEffect = 0x2d7;
+
+    /// <summary>
+    /// Shows the screen's WARNING when an enemy whose flags hold 1 sets out after the player (the enemy's state setter,
+    /// 0x2d3828, entering its chase: one warning at a time, made without a place), and takes it away once no such enemy
+    /// has found, chases or reaches for the player (GameCfPlayerMove, as Check_EnemyFound answers 0).
+    /// </summary>
+    private void WarnOfHunt()
+    {
+        bool hunting = false, found = false;
+        foreach (var (_, actor) in _loaded)
+        {
+            if (!actor.Enemy || actor.Gone || (EnemyPresetOf(actor).Flags & 1) == 0) continue;
+            if (actor.EnemyState is EnemyState.Chase or EnemyState.Tentacle) hunting = true;
+            if (actor.EnemyState is EnemyState.Found or EnemyState.Chase or EnemyState.Tentacle) found = true;
+        }
+        if (!found && _warning != null)
+        {
+            if (_effects.Remove(_warning, out var ended)) _portableField?.ClearEffectBillboards(ended.GroupId);
+            _warning = null;
+        }
+        if (!hunting || _warning != null || _catalog?.Effect(WarningEffect) is not { } definition) return;
+        var warning = new Effect
+        {
+            Screen = true,
+            Id = WarningEffect,
+            GroupId = $"enemy_warning_{_effectCounter++}",
+            Sim = new EffectSimulation { Definition = definition },
+            Called = true,
+            Shown = true,
+        };
+        warning.Sim.Rewind();
+        warning.Sim.Shown = true;
+        _warning = new object();
+        _effects[_warning] = warning;
     }
 
     /// <summary>
@@ -4882,6 +4923,7 @@ public sealed class FieldMapState
         // The effects of the last place are the last place's: their particles go with them.
         if (_portableField != null) foreach (Effect effect in _effects.Values) _portableField.ClearEffectBillboards(effect.GroupId);
         _effects.Clear();
+        _warning = null;
         _effectModels.Clear();
         _cursors.Clear();
         _inReach.Clear();

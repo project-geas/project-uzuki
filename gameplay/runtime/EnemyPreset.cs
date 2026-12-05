@@ -15,4 +15,6 @@ namespace Wol.Games.Saga.Runtime;
 /// <param name="ChaseFrames">The most frames the enemy chases for (+0x30); 0 for no limit.</param>
 /// <param name="Stride">How far each leg of the enemy's wandering goes, in metres (+0x00).</param>
 /// <param name="Walk">How far the enemy walks a thirty-a-second frame when it wanders, in metres (+0x08).</param>
-public readonly record struct EnemyPreset(float Lose, float Speed, float Fan, float Sight, float Radius, int Kind, int Pause, int ChaseFrames, float Stride, float Walk);
+/// <param name="Flags">The enemy's flags (+0x3c, which Enemy_Init keeps at +0x37e0): 1 warns the player while it hunts
+/// them, the screen's WARNING (effect 0x2d7).</param>
+public readonly record struct EnemyPreset(float Lose, float Speed, float Fan, float Sight, float Radius, int Kind, int Pause, int ChaseFrames, float Stride, float Walk, int Flags = 0);

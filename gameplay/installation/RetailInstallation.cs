@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 96;
+    public const int Schema = 97;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -643,14 +643,14 @@ public sealed class RetailInstallation
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
                 // The enemy presets each place loads (Enemy_LoadPreset: a count, then a record of 0x50 an enemy, which the
                 // enemy's argument 0x2c picks), a line a record: Enemy_Init gives the enemy its distances, speed, sight,
-                // radius, kind of behaviour and its counts from it.
+                // radius, kind of behaviour, its counts and its flags (+0x3c) from it.
                 foreach (string set in enemySets)
                 {
                     byte[] presets = data.Read($"matumoto/{set}.dat");
                     var lines = new List<string>();
                     for (int at = 4, index = 0, count = BitConverter.ToInt32(presets, 0); index < count && at + 0x50 <= presets.Length; index++, at += 0x50)
                         lines.Add(FormattableString.Invariant(
-                            $"{BitConverter.ToSingle(presets, at + 0x04)} {BitConverter.ToSingle(presets, at + 0x0c)} {BitConverter.ToSingle(presets, at + 0x10)} {BitConverter.ToSingle(presets, at + 0x14)} {BitConverter.ToSingle(presets, at + 0x1c)} {presets[at + 0x2e]} {BitConverter.ToUInt16(presets, at + 0x24)} {BitConverter.ToInt16(presets, at + 0x30)} {BitConverter.ToSingle(presets, at)} {BitConverter.ToSingle(presets, at + 0x08)}"));
+                            $"{BitConverter.ToSingle(presets, at + 0x04)} {BitConverter.ToSingle(presets, at + 0x0c)} {BitConverter.ToSingle(presets, at + 0x10)} {BitConverter.ToSingle(presets, at + 0x14)} {BitConverter.ToSingle(presets, at + 0x1c)} {presets[at + 0x2e]} {BitConverter.ToUInt16(presets, at + 0x24)} {BitConverter.ToInt16(presets, at + 0x30)} {BitConverter.ToSingle(presets, at)} {BitConverter.ToSingle(presets, at + 0x08)} {BitConverter.ToInt32(presets, at + 0x3c)}"));
                     Directory.CreateDirectory(Path.Combine(stage, "enemies"));
                     File.WriteAllLines(Path.Combine(stage, "enemies", set + ".txt"), lines);
                     files["enemies/" + set] = $"enemies/{set}.txt";
@@ -821,6 +821,8 @@ public sealed class RetailInstallation
                         if (BitConverter.ToInt32(record, 0x24) > 0) effects.Add(BitConverter.ToInt32(record, 0x24));
                     }
                     foreach (int effect in new[] { 0x259, 0x2df, 0x2e0, 0x2e1, 0x2e4, 0x2e5, 0x2e6 }) effects.Add(effect);
+                    // The screen's WARNING while an enemy hunts the player (the enemy's state setter, 0x2d3828).
+                    effects.Add(0x2d7);
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";

@@ -161,22 +161,37 @@ public sealed class EffectDefinition
 
         /// <summary>
         /// The value the track holds at a frame: the value of the key before it and the value of the key after it,
-        /// mixed in a straight line. A track with no keys holds nothing.
+        /// mixed in a straight line. A key that jumps sends the track back to the key it names once its frame is
+        /// reached, and the track runs on from there, so the keys between them repeat every span between their frames
+        /// (the field's WARNING, ef10101, fades every 20 frames and turns about every 59). A track with no keys holds
+        /// nothing.
         /// </summary>
         /// <param name="frame">The frame the value is read at.</param>
         /// <param name="component">The number of the value of the key, for the tracks that hold three of them.</param>
         public float Value(int frame, int component = 0)
         {
             if (Keys.Count == 0) return 0;
-            int index = 0;
+            int index = 0, shift = 0;
             for (int guard = 0; guard < 64; guard++)
             {
-                int next = Keys[index].Jump >= 0 ? Keys[index].Jump : index + 1;
+                int local = frame - shift;
+                int jump = Keys[index].Jump;
+                if (jump >= 0 && jump < index)
+                {
+                    // Reached, the key starts the track over from the key it names: as many whole repeats as the
+                    // frame has run past it.
+                    int period = Keys[index].Frame - Keys[jump].Frame;
+                    if (period <= 0) return Part(Keys[index], component);
+                    shift += period * ((local - Keys[index].Frame) / period + 1);
+                    index = jump;
+                    continue;
+                }
+                int next = jump > index ? jump : index + 1;
                 if (next >= Keys.Count) return Part(Keys[index], component);
-                if (frame < Keys[next].Frame)
+                if (local < Keys[next].Frame)
                 {
                     int span = Keys[next].Frame - Keys[index].Frame;
-                    float mix = span == 0 ? 0 : (float)(frame - Keys[index].Frame) / span;
+                    float mix = span == 0 ? 0 : (float)(local - Keys[index].Frame) / span;
                     float from = Part(Keys[index], component);
                     return from + (Part(Keys[next], component) - from) * mix;
                 }
