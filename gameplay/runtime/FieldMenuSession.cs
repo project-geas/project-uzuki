@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Linq;
 using System.Collections.Generic;
+using System.Numerics;
 using Wol.Engine.Imaging;
 using Wol.Engine.UI;
+using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -38,6 +41,120 @@ public sealed class FieldMenuSession
     private int _activeLoadSlot = 1;
     private string _status = "";
     private bool _minigamesView;
+    private bool _optionsView;
+    private int _cursor;
+    private int _frame;
+    private RetailMenuBackdrop? _backdrop;
+    private RetailMenuFormation? _formation;
+    private IPortableFieldPresentation? _screenField;
+    private readonly List<PortableScreenQuad> _quads = new();
+    private readonly Dictionary<string, RasterImage> _pictures = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _given = new(StringComparer.Ordinal);
+
+    /// <summary>The retail main menu's entries and help lines (the installer's menu_entries), or empty to draw the plain panel.</summary>
+    public (string Name, string Help)[] Entries { get; set; } = Array.Empty<(string, string)>();
+
+    /// <summary>The Ether screen's words, as the installation holds them (schema 49).</summary>
+    public RetailCatalog.EtherMenuText? EtherMenu { get; set; }
+
+    /// <summary>The formation cubes' floor and marker, as the installation holds them (schema 51), or null to leave them out.</summary>
+    public RetailMenuFormation.Surface[]? FormationSurfaces { get; set; }
+
+    /// <summary>
+    /// Where the Ether screen stands: its menu (Use, Set, Use E.Pts, Cancel), the Use step's list of the member's ethers,
+    /// or the Use step choosing whom the ether is cast on; or the Use E.Pts step's list of the member's ethers with what
+    /// evolving each takes, its menu (Evolve, Transfer, Cancel), its choice of the evolution to learn on the tree, or its
+    /// choice of the member to teach the ether to.
+    /// </summary>
+    private enum EtherStep { None, Pick, Menu, List, Target, Points, PointsMenu, Evolve, Transfer }
+    private EtherStep _ether;
+
+    /// <summary>The Ether screen's tree, as the installation holds it (schema 62), or null to leave it out.</summary>
+    public RetailEtherTree? EtherTree { get; set; }
+
+    /// <summary>
+    /// The Use E.Pts step's menu cursor and evolution, the frame its list opened at, the tree's point shown at the
+    /// tree's centre and the centre itself, eased toward the chosen tile and the frame's (384, 224) a step at a time,
+    /// and the line that refused the last step.
+    /// </summary>
+    private int _pointsCursor, _evolveChoice;
+    private Vector2 _treeView, _treeCentre;
+    private int _treeFrame;
+    private string _pointsRefusal = "";
+
+    /// <summary>
+    /// Where the Tech Attacks screen stands: its menu (Set, Use T.Pts, Cancel), the Use T.Pts step's list of the
+    /// member's Tech Attacks, the rows of the chosen one's level, speed and wait, the Select window that asks whether
+    /// to take a row's step, or the line that says the step was taken, waiting for a key; or the Set step's slots, and
+    /// its list of the Tech Attacks to put in the chosen slot.
+    /// </summary>
+    private enum TechStep { None, Menu, List, Rows, Confirm, Done, Slots, Pick }
+    private TechStep _tech;
+    private int _techCursor, _techChoice, _techRow, _techSlot, _techPick;
+
+    /// <summary>Why the Tech Attack under the Set step's cursor cannot go in the slot, once the player has tried it.</summary>
+    private string _techRefusal = "";
+
+    /// <summary>Whether the Select window's cursor is on its first answer (Yes), and the frames it came in and went out at.</summary>
+    private bool _techYes;
+    private int _selectIn, _selectOut = -1;
+
+    /// <summary>The line that names the change the chosen row makes, as it was asked.</summary>
+    private string _techChange = "";
+
+    /// <summary>Whether the Characters screen is open, and its menu's cursor (Equip, Unequip, Use T.Pts).</summary>
+    /// <summary>The Save screen's steps (longplay 1876–1891 s): the card, the card's check, the files, the question, the saving and the end.</summary>
+    private enum SaveStep { None, Card, Checking, Files, Confirm, Saving, Done }
+
+    private SaveStep _save;
+    private int _saveCard, _saveCursor, _saveSince, _saveIn;
+    private bool _saveYes;
+    private readonly List<(int Slot, GameState.SaveHeader? Header, string Picture)> _saveFiles = new();
+
+    /// <summary>How many times the files have been read, which names their pictures afresh each time.</summary>
+    private int _saveReads;
+
+    /// <summary>The files a card holds at most; past them the list offers no new file.</summary>
+    public const int SaveSlots = 15;
+
+    /// <summary>The Save screen's checking and saving, in the menu's frames (0.9 s and 5 s in the longplay).</summary>
+    private const int CheckingFrames = 54, SavingFrames = 300;
+
+    /// <summary>The Save screen's words.</summary>
+    public RetailCatalog.SaveMenuText? SaveMenu { get; set; }
+
+    /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
+    public int[] SaveFaces { get; set; } = Array.Empty<int>();
+
+    /// <summary>The header of the save in a slot, or null for none.</summary>
+    public Func<int, GameState.SaveHeader?>? SaveHeaders { get; set; }
+
+    /// <summary>Whether the Save screen is open.</summary>
+    public bool SaveOpen => MenuOpen && _save != SaveStep.None;
+
+    private bool _chars, _charsPicking;
+    private int _charsCursor, _charsSince;
+
+    /// <summary>The Characters screen's words, as the installation holds them (schema 55).</summary>
+    public RetailCatalog.CharsMenuText? CharsMenu { get; set; }
+
+    /// <summary>
+    /// The member whose model the Characters screen stands at its left (MenuCharModelMain), and the frames since it came;
+    /// zero while no screen shows one.
+    /// </summary>
+    public int ModelCharacter => MenuOpen && _chars && !_charsPicking && _state != null && Members() is { Count: > 0 } members ? EtherUser(members) : 0;
+    public int ModelFrames => _frame - _charsSince;
+
+    /// <summary>The Tech Attacks screen's words, as the installation holds them (schema 52).</summary>
+    public RetailCatalog.TechMenuText? TechMenu { get; set; }
+    private int _etherMember, _etherCursor, _etherChoice, _etherTarget;
+
+    /// <summary>What each of the retail main menu's entries does here, by its place; null for one that cannot be chosen.</summary>
+    private static readonly string?[] EntryActions = { "heal", "medica", "tech", "train", "chars", null, "leader", "umn", "options" };
+    private static readonly (string Name, string Action)[] OptionEntries =
+        { ("Settings", "settings"), ("Save", "save"), ("Load", "load"), ("Mini-games", "minigames"), ("Title", "title") };
+    private static readonly (string Name, string Action)[] GameEntries =
+        { ("Casino Poker", "poker"), ("Xenocard", "xenocard"), ("A.G.W.S. Arena", "arena"), ("Casino Slots", "slots") };
 
     public FieldMenuSession(IUIOverlay? overlay = null)
     {
@@ -68,8 +185,39 @@ public sealed class FieldMenuSession
         ShopOpen = false;
         MenuOpen = true;
         _minigamesView = false;
+        _optionsView = false;
+        _cursor = 0;
+        _frame = 0;
         _status = "";
+        _ether = EtherStep.None;
+        _tech = TechStep.None;
+        _chars = false;
+        _save = SaveStep.None;
         RefreshMenu();
+    }
+
+    /// <summary>Opens the Save screen, as a save point does: the menu's backdrop with the card to choose.</summary>
+    public void OpenSave(GameState state, int placeId, string mapName = "")
+    {
+        OpenMenu(state, placeId, mapName);
+        _save = SaveStep.Card;
+        _saveCard = 0;
+        _saveIn = 0;
+    }
+
+    /// <summary>The saved files in the slots, in order, then a new file in the first free slot while one is left.</summary>
+    private void ListSaves()
+    {
+        _saveFiles.Clear();
+        _saveReads++;
+        int free = 0;
+        for (int slot = 1; slot <= SaveSlots; slot++)
+        {
+            if (SaveHeaders?.Invoke(slot) is { } header) _saveFiles.Add((slot, header, header.Picture != null ? $"save_picture_{_saveReads}_{slot}" : ""));
+            else if (free == 0) free = slot;
+        }
+        if (free > 0) _saveFiles.Add((free, null, ""));
+        _saveCursor = Math.Clamp(_saveCursor, 0, Math.Max(0, _saveFiles.Count - 1));
     }
 
     public void CloseMenu()
@@ -110,7 +258,7 @@ public sealed class FieldMenuSession
     public bool HealOrRestore()
     {
         if (_state == null) return false;
-        int targetId = _state.Leader > 0 ? _state.Leader : 1;
+        int targetId = _state.LeaderMember;
         var v = _state.Vitals(targetId);
         if (v.Hp >= v.MaxHp)
         {
@@ -142,6 +290,20 @@ public sealed class FieldMenuSession
         return true;
     }
 
+    /// <summary>
+    /// The square button: on the Characters screen's first step it makes the member the cursor stands on the party's
+    /// leader. Elsewhere it does nothing.
+    /// </summary>
+    public void Square()
+    {
+        if (!MenuOpen || !_chars || !_charsPicking || _state == null || Members() is not { Count: > 0 } members) return;
+        int member = EtherUser(members);
+        if (member == _state.LeaderMember) return;
+        _state.Leader = GameState.LeaderNumber(member);
+        ConfirmSoundRequested?.Invoke();
+        RefreshMenu();
+    }
+
     public bool SwitchLeader()
     {
         if (_state == null) return false;
@@ -154,34 +316,62 @@ public sealed class FieldMenuSession
             RefreshMenu();
             return false;
         }
-        int current = _state.Leader > 0 ? _state.Leader : members[0];
+        int current = _state.Leader > 0 ? _state.LeaderMember : members[0];
         int nextIndex = (members.IndexOf(current) + 1) % members.Count;
-        _state.Leader = members[nextIndex];
+        _state.Leader = GameState.LeaderNumber(members[nextIndex]);
         ConfirmSoundRequested?.Invoke();
-        _status = $"Leader: {_state.Vitals(_state.Leader).Name}";
+        _status = $"Leader: {_state.Vitals(members[nextIndex]).Name}";
         RefreshMenu();
         return true;
     }
 
-    public bool CastMedica()
+    /// <summary>The members the menus show, by character number: the party's first three.</summary>
+    private List<int> Members() => _state?.PartyMembers.Where(slot => slot.Character > 0).Select(slot => slot.Character).Take(3).ToList() ?? new List<int>();
+
+    /// <summary>The evolutions of the ether the Use E.Pts list's cursor is on.</summary>
+    private IReadOnlyList<int> Evolutions()
     {
-        if (_state == null) return false;
-        int leader = _state.Leader > 0 ? _state.Leader : 1;
-        var v = _state.Vitals(leader);
-        if (v.Hp >= v.MaxHp) { _status = $"{v.Name} is already at full HP."; RefreshMenu(); return false; }
-        if (v.Ep < 6) { _status = $"Need 6 EP to cast Medica (have {v.Ep} EP)."; RefreshMenu(); return false; }
-        v.Ep -= 6;
-        v.Hp = Math.Min(v.MaxHp, v.Hp + 85);
+        if (_state == null || EtherTree == null || Members() is not { Count: > 0 } members) return Array.Empty<int>();
+        var ethers = _state.Vitals(EtherUser(members)).Ethers;
+        return _etherChoice < ethers.Count ? EtherTree.Evolutions(ethers[_etherChoice]) : Array.Empty<int>();
+    }
+
+    /// <summary>The member the Ether screen is about.</summary>
+    private int EtherUser(List<int> members) => members[Math.Clamp(_etherMember, 0, members.Count - 1)];
+
+    /// <summary>
+    /// Casts ether <paramref name="ether"/> of <paramref name="user"/>'s on <paramref name="target"/>, as the Ether
+    /// screen's Use does (calcUseEtherMenu): only an ether that restores HP, on a living member short of its HP, for what
+    /// its technique takes (calcTakeEpGet), restoring the user's ether attack × the technique's power (calcDmg's kind 1).
+    /// </summary>
+    public bool CastEther(int user, int ether, int target)
+    {
+        if (_state?.Units is not { } table) return false;
+        var caster = _state.Vitals(user);
+        var healed = _state.Vitals(target);
+        int technique = table.EtherTechnique(ether), cost = table.EpCost(technique);
+        if (!table.Restores(technique) || caster.Ep < cost || healed.Hp <= 0 || healed.Hp >= healed.MaxHp) return false;
+        caster.Ep -= cost;
+        healed.Hp = Math.Min(healed.MaxHp, healed.Hp + caster.EtherAttack * table.Power(technique));
         ConfirmSoundRequested?.Invoke();
-        _status = $"{v.Name} cast Medica (+85 HP).";
-        RefreshMenu();
         return true;
+    }
+
+    /// <summary>Turns the Ether screen to the previous (−1) or next (1) member, round the party, as L1 and R1 do.</summary>
+    public void TurnMember(int step)
+    {
+        int count = Members().Count;
+        if (!MenuOpen || !(_ether is EtherStep.Pick or EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List || _chars) || count == 0) return;
+        if (_chars) _charsSince = _frame;
+        _etherMember = ((_etherMember + step) % count + count) % count;
+        _etherChoice = 0;
+        _techChoice = 0;
     }
 
     public bool SpendUpgradePoints()
     {
         if (_state == null) return false;
-        int leader = _state.Leader > 0 ? _state.Leader : 1;
+        int leader = _state.LeaderMember;
         var v = _state.Vitals(leader);
         if (v.SpendTechUpgrade()) { ConfirmSoundRequested?.Invoke(); _status = $"{v.Name} Tech Rank -> {v.TechRank} (ATK +2)!"; }
         else if (v.SpendEtherUpgrade()) { ConfirmSoundRequested?.Invoke(); _status = $"{v.Name} Max EP -> {v.MaxEp}!"; }
@@ -194,7 +384,7 @@ public sealed class FieldMenuSession
     public bool EquipUpgrade()
     {
         if (_state == null) return false;
-        int leader = _state.Leader > 0 ? _state.Leader : 1;
+        int leader = _state.LeaderMember;
         var v = _state.Vitals(leader);
         if (!_state.RemoveGold(100)) { _status = "Need 100 G for equipment upgrade."; RefreshMenu(); return false; }
         v.WeaponBonus += 4;
@@ -248,7 +438,31 @@ public sealed class FieldMenuSession
                 break;
             case "heal": HealOrRestore(); break;
             case "leader": SwitchLeader(); break;
-            case "medica": CastMedica(); break;
+            case "medica":
+                if (EtherMenu == null || Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                // The screen first asks which member (MenuEtherInfoMain, longplay 1986 s), the leader's window marked.
+                _ether = EtherStep.Pick;
+                _etherCursor = 0;
+                _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
+                break;
+            case "chars":
+                if (CharsMenu == null || Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                // The screen first asks which member (longplay 1602 s), the leader's window marked.
+                _chars = true;
+                _charsPicking = true;
+                _charsCursor = 0;
+                _charsSince = _frame;
+                _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
+                break;
+            case "tech":
+                if (TechMenu == null || Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                _tech = TechStep.Menu;
+                _techCursor = 1;
+                _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
+                break;
             case "train": SpendUpgradePoints(); break;
             case "equip": EquipUpgrade(); break;
             case "umn":
@@ -284,7 +498,14 @@ public sealed class FieldMenuSession
             case "minigames":
                 ConfirmSoundRequested?.Invoke();
                 _minigamesView = true;
+                _cursor = 0;
                 RefreshMenu();
+                break;
+            case "options":
+                ConfirmSoundRequested?.Invoke();
+                _optionsView = true;
+                _cursor = 0;
+                _status = "";
                 break;
             case "menu_back":
                 ConfirmSoundRequested?.Invoke();
@@ -311,15 +532,1246 @@ public sealed class FieldMenuSession
         }
     }
 
+    /// <summary>The list the cursor stands in: the main menu's entries, the game options or the mini-games.</summary>
+    private (string Name, string? Action)[] CurrentList()
+    {
+        if (_minigamesView) return Array.ConvertAll(GameEntries, entry => (entry.Name, (string?)entry.Action));
+        if (_optionsView) return Array.ConvertAll(OptionEntries, entry => (entry.Name, (string?)entry.Action));
+        var list = new (string, string?)[Entries.Length];
+        for (int index = 0; index < list.Length; index++) list[index] = (Entries[index].Name, index < EntryActions.Length ? EntryActions[index] : null);
+        return list;
+    }
+
+    /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
+    public void MoveCursor(int step)
+    {
+        if (_save != SaveStep.None)
+        {
+            // The card list skips the second card, which the game never uses; the question flips between its answers.
+            if (_save == SaveStep.Card) _saveCard = _saveCard == 0 ? 2 : 0;
+            else if (_save == SaveStep.Files && _saveFiles.Count > 0) _saveCursor = ((_saveCursor + step) % _saveFiles.Count + _saveFiles.Count) % _saveFiles.Count;
+            else if (_save == SaveStep.Confirm) _saveYes = !_saveYes;
+            return;
+        }
+        if (_chars && _charsPicking)
+        {
+            TurnMember(step);
+            return;
+        }
+        if (_chars)
+        {
+            int entries = CharsMenu?.Entries.Length ?? 0;
+            if (entries > 0) _charsCursor = ((_charsCursor + step) % entries + entries) % entries;
+            return;
+        }
+        if (_tech != TechStep.None && _state != null)
+        {
+            int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
+            if (_tech == TechStep.Menu) _techCursor = Wrap(_techCursor, TechMenu?.Entries.Length ?? 0);
+            else if (_tech == TechStep.List) _techChoice = Wrap(_techChoice, _state.Vitals(EtherUser(Members())).TechAttacks.Count);
+            else if (_tech == TechStep.Rows) _techRow = Wrap(_techRow, 3);
+            else if (_tech == TechStep.Confirm) _techYes = !_techYes;
+            else if (_tech == TechStep.Slots) _techSlot = Wrap(_techSlot, Slots.Length);
+            else if (_tech == TechStep.Pick) { _techPick = Wrap(_techPick, _state.Vitals(EtherUser(Members())).TechAttacks.Count); _techRefusal = ""; }
+            return;
+        }
+        if (_ether != EtherStep.None && _state != null)
+        {
+            var members = Members();
+            int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
+            if (_ether == EtherStep.Pick) { TurnMember(step); return; }
+            if (_ether == EtherStep.Menu) _etherCursor = Wrap(_etherCursor, EtherMenu?.Entries.Length ?? 0);
+            else if (_ether is EtherStep.List or EtherStep.Points) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
+            else if (_ether == EtherStep.PointsMenu) _pointsCursor = Wrap(_pointsCursor, EtherMenu?.PointEntries.Length ?? 0);
+            else if (_ether == EtherStep.Evolve) _evolveChoice = Wrap(_evolveChoice, Evolutions().Count);
+            else _etherTarget = Wrap(_etherTarget, members.Count);
+            _pointsRefusal = "";
+            return;
+        }
+        int count = CurrentList().Length;
+        if (!MenuOpen || count == 0) return;
+        _cursor = ((_cursor + step) % count + count) % count;
+        _status = "";
+    }
+
+    /// <summary>Chooses the entry under the cursor.</summary>
+    public void Choose()
+    {
+        if (MenuOpen && _save != SaveStep.None)
+        {
+            switch (_save)
+            {
+                case SaveStep.Card when _saveCard == 2:
+                    ConfirmSoundRequested?.Invoke();
+                    CloseMenu();
+                    break;
+                case SaveStep.Card:
+                    ConfirmSoundRequested?.Invoke();
+                    _save = SaveStep.Checking;
+                    _saveSince = _frame;
+                    break;
+                case SaveStep.Files when _saveFiles.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _save = SaveStep.Confirm;
+                    _saveYes = false;
+                    _saveIn = _frame;
+                    break;
+                case SaveStep.Confirm:
+                    ConfirmSoundRequested?.Invoke();
+                    if (_saveYes) { _save = SaveStep.Saving; _saveSince = _frame; }
+                    else _save = SaveStep.Files;
+                    break;
+                case SaveStep.Done:
+                    ConfirmSoundRequested?.Invoke();
+                    _save = SaveStep.Card;
+                    _saveIn = _frame;
+                    break;
+            }
+            return;
+        }
+        if (MenuOpen && _chars && _charsPicking)
+        {
+            ConfirmSoundRequested?.Invoke();
+            _charsPicking = false;
+            _charsCursor = 0;
+            _charsSince = _frame;
+            return;
+        }
+        if (MenuOpen && _tech != TechStep.None && _state != null)
+        {
+            var techs = _state.Vitals(EtherUser(Members())).TechAttacks;
+            switch (_tech)
+            {
+                // Set opens the slots; Use T.Pts opens the member's Tech Attacks; Cancel goes back to the main menu.
+                case TechStep.Menu when _techCursor == 0 && techs.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _tech = TechStep.Slots;
+                    _techSlot = 0;
+                    break;
+                case TechStep.Slots:
+                    ConfirmSoundRequested?.Invoke();
+                    _tech = TechStep.Pick;
+                    _techPick = 0;
+                    _techRefusal = "";
+                    break;
+                // A Tech Attack that fits the slot goes in it; one that does not says why.
+                case TechStep.Pick when _techPick < techs.Count:
+                {
+                    var v = _state.Vitals(EtherUser(Members()));
+                    int technique = techs.Keys.ElementAt(_techPick);
+                    _techRefusal = TechRefusal(technique, techs[technique], _techSlot);
+                    if (_techRefusal.Length > 0) break;
+                    ConfirmSoundRequested?.Invoke();
+                    v.Specials[_techSlot] = technique;
+                    _tech = TechStep.Slots;
+                    break;
+                }
+                case TechStep.Menu when _techCursor == 1 && techs.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _tech = TechStep.List;
+                    _techChoice = 0;
+                    break;
+                case TechStep.Menu when _techCursor == (TechMenu?.Entries.Length ?? 3) - 1:
+                    _tech = TechStep.None;
+                    break;
+                case TechStep.List when _techChoice < techs.Count:
+                    ConfirmSoundRequested?.Invoke();
+                    _tech = TechStep.Rows;
+                    _techRow = 0;
+                    break;
+                // A row whose step can be taken, and paid for, asks first; the others take no key.
+                case TechStep.Rows when _techChoice < techs.Count:
+                {
+                    int technique = techs.Keys.ElementAt(_techChoice);
+                    var (cost, open) = TechRows(technique, techs[technique])[_techRow];
+                    if (!open || cost > _state.Vitals(EtherUser(Members())).TechPoints) break;
+                    ConfirmSoundRequested?.Invoke();
+                    _techChange = TechChange(technique, techs[technique], _techRow);
+                    _tech = TechStep.Confirm;
+                    _techYes = true;
+                    _selectIn = _frame;
+                    break;
+                }
+                case TechStep.Confirm:
+                    _selectOut = _frame;
+                    if (_techYes && _techChoice < techs.Count && ImproveTech(EtherUser(Members()), techs.Keys.ElementAt(_techChoice), _techRow)) _tech = TechStep.Done;
+                    else _tech = TechStep.Rows;
+                    break;
+                case TechStep.Done:
+                    _tech = TechStep.List;
+                    break;
+            }
+            return;
+        }
+        if (MenuOpen && _ether != EtherStep.None && _state != null)
+        {
+            var members = Members();
+            int user = EtherUser(members);
+            var ethers = _state.Vitals(user).Ethers;
+            switch (_ether)
+            {
+                case EtherStep.Pick:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Menu;
+                    _etherCursor = 0;
+                    break;
+                // Use opens the member's list; Cancel goes back to the pick. Set is not built yet.
+                case EtherStep.Menu when _etherCursor == 0 && ethers.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.List;
+                    _etherChoice = 0;
+                    break;
+                case EtherStep.Menu when _etherCursor == (EtherMenu?.Entries.Length ?? 4) - 1:
+                    _ether = EtherStep.Pick;
+                    break;
+                // Use E.Pts opens the member's list beside its tree, which slides in from the right.
+                case EtherStep.Menu when _etherCursor == 2 && ethers.Count > 0 && EtherTree != null:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Points;
+                    _etherChoice = 0;
+                    _treeFrame = 0;
+                    _pointsRefusal = "";
+                    break;
+                case EtherStep.Points when _etherChoice < ethers.Count:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.PointsMenu;
+                    _pointsCursor = 0;
+                    break;
+                case EtherStep.PointsMenu when _pointsCursor == 2:
+                    _ether = EtherStep.Points;
+                    break;
+                // Evolving and transferring are refused for another's ether, and short of the E.Pts they take
+                // (MenuEtherListMake02: evolving the whole figure, transferring half of it).
+                case EtherStep.PointsMenu when _etherChoice < ethers.Count:
+                {
+                    int ether = ethers[_etherChoice], cost = _state.Units?.EvolveCost(ether) ?? 0;
+                    bool evolving = _pointsCursor == 0;
+                    if (cost <= 0 || RetailEtherTree.Owner(ether) != user || _state.Vitals(user).EtherPoints < (evolving ? cost : cost / 2))
+                    {
+                        _pointsRefusal = EtherMenu?.NotEnough ?? "";
+                        break;
+                    }
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = evolving ? EtherStep.Evolve : EtherStep.Transfer;
+                    _evolveChoice = 0;
+                    _etherTarget = 0;
+                    break;
+                }
+                // Evolving teaches the member the chosen evolution for the ether's whole figure; transferring teaches
+                // another member the ether itself for half of it.
+                case EtherStep.Evolve when _etherChoice < ethers.Count && Evolutions() is { Count: > 0 } evolutions:
+                {
+                    int ether = ethers[_etherChoice], evolution = evolutions[Math.Min(_evolveChoice, evolutions.Count - 1)];
+                    if (ethers.Contains(evolution)) break;
+                    var v = _state.Vitals(user);
+                    v.EtherPoints -= _state.Units?.EvolveCost(ether) ?? 0;
+                    v.Ethers.Add(evolution);
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Points;
+                    break;
+                }
+                case EtherStep.Transfer when _etherChoice < ethers.Count && _etherTarget < members.Count:
+                {
+                    int ether = ethers[_etherChoice], taught = members[_etherTarget];
+                    if (taught == user || _state.Vitals(taught).Ethers.Contains(ether)) break;
+                    _state.Vitals(user).EtherPoints -= (_state.Units?.EvolveCost(ether) ?? 0) / 2;
+                    _state.Vitals(taught).Ethers.Add(ether);
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Points;
+                    break;
+                }
+                case EtherStep.List when _etherChoice < ethers.Count:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Target;
+                    _etherTarget = 0;
+                    break;
+                case EtherStep.Target when _etherChoice < ethers.Count && _etherTarget < members.Count:
+                    CastEther(user, ethers[_etherChoice], members[_etherTarget]);
+                    break;
+            }
+            return;
+        }
+        var list = CurrentList();
+        if (!MenuOpen || _cursor >= list.Length || list[_cursor].Action is not { } action) return;
+        OnAction(action);
+    }
+
+    /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
+    public void Back()
+    {
+        if (_save is SaveStep.Card) { CloseMenu(); return; }
+        if (_save is SaveStep.Files or SaveStep.Done) { _save = SaveStep.Card; _saveIn = _frame; return; }
+        if (_save is SaveStep.Confirm) { _save = SaveStep.Files; return; }
+        if (_save is SaveStep.Checking or SaveStep.Saving) return;
+        if (_chars && _charsPicking) _chars = false;
+        else if (_chars) _charsPicking = true;
+        else if (_tech == TechStep.Pick) _tech = TechStep.Slots;
+        else if (_tech == TechStep.Slots) _tech = TechStep.Menu;
+        else if (_tech == TechStep.Confirm) { _tech = TechStep.Rows; _selectOut = _frame; }
+        else if (_tech == TechStep.Done) _tech = TechStep.List;
+        else if (_tech == TechStep.Rows) _tech = TechStep.List;
+        else if (_tech == TechStep.List) _tech = TechStep.Menu;
+        else if (_tech == TechStep.Menu) _tech = TechStep.None;
+        else if (_ether == EtherStep.Target) _ether = EtherStep.List;
+        else if (_ether is EtherStep.Evolve or EtherStep.Transfer) _ether = EtherStep.PointsMenu;
+        else if (_ether == EtherStep.PointsMenu) _ether = EtherStep.Points;
+        else if (_ether == EtherStep.Points) _ether = EtherStep.Menu;
+        else if (_ether == EtherStep.List) _ether = EtherStep.Menu;
+        else if (_ether == EtherStep.Menu) _ether = EtherStep.Pick;
+        else if (_ether == EtherStep.Pick) _ether = EtherStep.None;
+        else if (_minigamesView) { _minigamesView = false; _cursor = 3; _status = ""; }
+        else if (_optionsView) { _optionsView = false; _cursor = 8; _status = ""; }
+        else CloseMenu();
+    }
+
+    /// <summary>
+    /// Draws the open menu on <paramref name="field"/>'s screen as the retail's main menu stands (longplay 2228 s): the
+    /// menus' background over the field, each member's window down the left, the list of entries on the right with
+    /// the play time and the purse under it, and the help line along the bottom. Before the pictures are installed the
+    /// plain panel stays.
+    /// </summary>
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, RetailFontMetrics font, float near)
+    {
+        if (!MenuOpen || _state == null || Entries.Length == 0) { Withdraw(); return; }
+        if (!ReferenceEquals(field, _screenField))
+        {
+            _pictures.Clear();
+            _given.Clear();
+            foreach (string name in RetailMenuScreen.Pictures())
+            {
+                if (!installed(name)) return;
+                _pictures[name] = loadImage(name);
+            }
+            _screenField = field;
+            _overlay?.Hide();
+        }
+        _quads.Clear();
+        var screen = new RetailMenuScreen(_quads, _pictures, font);
+        // The background's bars sweep in over the field as it goes dark, then the windows slide in over them: the
+        // longplay's bars start 0.2 s after the press, the field is gone 0.3 s later and the windows come 0.75 s after
+        // the bars (2226.6 to 2227.4 s).
+        int frame = _frame++;
+        _backdrop ??= new RetailMenuBackdrop(Random.Shared);
+        IReadOnlyList<PortableScreenPolygon>? cubes = null;
+        if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
+        else if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
+        else if (_tech != TechStep.None && TechMenu != null) TechWindows(screen, TechMenu);
+        else if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
+        else if (frame >= WindowsAt)
+        {
+            MenuWindows(screen, (frame - WindowsAt) / 2);
+            // The formation cubes beside the members' windows, each member on the place of its turn in the party.
+            if (FormationSurfaces != null && _state != null)
+            {
+                var places = new List<int>();
+                foreach (var slot in _state.PartyMembers)
+                    if (slot.Character > 0 && places.Count < 3) places.Add(places.Count + 1);
+                _formation ??= new RetailMenuFormation(FormationSurfaces, _pictures);
+                cubes = _formation.Polygons(places, (frame - WindowsAt) / 2, near * 1.1f);
+            }
+        }
+        _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames), cubes, _formation?.Pictures);
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var quad in _quads)
+            if (quad.TextureName.Length > 0 && !_given.Contains(quad.TextureName) && _pictures.TryGetValue(quad.TextureName, out var image))
+                (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = image;
+        field.ShowScreenQuads("field_menu", _quads, fresh, Vector2.Zero);
+        if (fresh != null) _given.UnionWith(fresh.Keys);
+    }
+
+    /// <summary>Takes the menu's screen away once it has closed.</summary>
+    public void Withdraw()
+    {
+        if (_screenField is not { } field) return;
+        field.HideScreenQuads("field_menu");
+        if (_backdrop != null) RetailMenuBackdrop.Hide(field);
+        _backdrop = null;
+        _formation = null;
+        _screenField = null;
+    }
+
+    /// <summary>
+    /// The menu's timing in frames from the press, and where its windows slide in from: the field is dark after
+    /// <see cref="DarkFrames"/> and the windows start at <see cref="WindowsAt"/>, three steps before the longplay's
+    /// first sight of them (2227.4 s, the members' 193 to the left).
+    /// </summary>
+    /// <summary>How far the play time's and the purse's large figures lean right over their height, as the longplay's.</summary>
+    private const float FigureSlant = 1.5f;
+
+    private const int DarkFrames = 18, WindowsAt = 44, SlideFrom = 672, HelpFrom = 224;
+
+    /// <summary>The windows' fills, measured from the longplay (2228 s): the members' light grey, the list's blue-grey and its lighter column.</summary>
+    private static readonly Vector4 MemberFill = new(0.86f, 0.86f, 0.86f, 1f), ListFill = new(0.57f, 0.62f, 0.68f, 1f), ListColumn = new(0.8f, 0.77f, 0.75f, 1f);
+
+    /// <summary>The Ether screen's fills, measured from the longplay (2231 and 2233 s): its menu's, its column's and its list's grey.</summary>
+    /// <summary>The Tech Attacks screen's shades, measured from the longplay (1574 s): the slots' boxes, left and right, and their edges, and UpOK's violet.</summary>
+    private static readonly Vector4 SetListBoxLeft = new(0.67f, 0.66f, 0.69f, 1f), SetListBoxRight = new(0.58f, 0.63f, 0.69f, 1f), SetListBoxEdge = new(0.42f, 0.43f, 0.46f, 1f), UpOkColour = new(0.62f, 0.6f, 0.95f, 1f);
+
+    private static readonly Vector4 EtherColumn = new(0.86f, 0.82f, 0.85f, 1f), EtherListColumn = new(0.77f, 0.72f, 0.72f, 1f);
+
+    /// <summary>The main menu's windows in the 512-by-448 frame, placed as the longplay's (2228 s).</summary>
+    private void MenuWindows(RetailMenuScreen screen, int steps)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        // The windows slide in at 30 steps a second as the result screen's do: the members' from the left, the list's
+        // from the right and the help line from below.
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(-SlideFrom, steps), 0f);
+        int member = 0;
+        foreach (var slot in _state.PartyMembers)
+        {
+            if (slot.Character <= 0 || member >= 3) continue;
+            MemberWindow(screen, 16, 29 + 121 * member++, slot.Character, "Combatant", exp: true);
+        }
+
+        // The list, its window running off the screen's right edge.
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(SlideFrom, steps), 0f);
+        var list = CurrentList();
+        screen.Quad("", 365, 13, 147, 15, RetailMenuScreen.TitleColour);
+        screen.Letters(_minigamesView ? "Games" : _optionsView ? "Options" : "Menu", 325, 13);
+        float height = 4 + 24 * Math.Max(list.Length, 1) - 1;
+        screen.Fill(false, 317, 28, 195, height, ListFill);
+        screen.Fill(false, 318, 30, 15, height - 4, ListColumn);
+        screen.Edge(317, 28, 200, height);
+        for (int index = 0; index < list.Length; index++)
+        {
+            float top = 31 + 24 * index;
+            screen.Text(list[index].Name, 336, top, list[index].Action == null ? new Vector4(0.45f, 0.45f, 0.45f, 1f) : null, edged: true);
+            if (index != _cursor) continue;
+            // The cursor: the orange point aimed at the entry, turning through its eight frames at 15 a second.
+            screen.Quad($"menu_arrow_{_frame / 4 % 8}", 318, top + 2, 16, 16, white);
+        }
+
+        // The play time and the purse, in violet bands lightest at the top.
+        void Band(float y)
+        {
+            for (int row = 0; row < 26; row += 2)
+            {
+                float share = row / 26f;
+                screen.Quad("", 312, y + row, 200, 2, new Vector4((50 - 20 * share) / 255f, (42 - 11 * share) / 255f, (60 - 21 * share) / 255f, 1f));
+            }
+        }
+        Band(255);
+        screen.Letters("Time", 348, 259);
+        long seconds = (long)_state.PlaySeconds;
+        screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 386, 259, large: true, slant: FigureSlant);
+        Band(288);
+        screen.Letters("Money", 334, 292);
+        float end = screen.Figures(RetailMenuScreen.Pad(_state.Gold, 9), 386, 292, large: true, slant: FigureSlant);
+        screen.Letters("G", end, 292);
+
+        // The help line: what the entry under the cursor does, or what choosing it did.
+        screen.Offset = new Vector2(0f, RetailMenuScreen.Slid(HelpFrom, steps));
+        string help = _status.Length > 0 ? _status
+            : !_optionsView && !_minigamesView && _cursor < Entries.Length ? Entries[_cursor].Help
+            : _cursor < list.Length ? list[_cursor].Name : "";
+        HelpPanel(screen, help);
+    }
+
+    /// <summary>
+    /// A member's window with its title above it, its left edge at <paramref name="x"/> and its top at
+    /// <paramref name="y"/>: the portrait, the name and level, the leader's mark, HP, EP and the experience to the next
+    /// level, and with <paramref name="exp"/> the experience too (the main menu's); 238 across, 96 down with it and 80
+    /// without.
+    /// </summary>
+    private void MemberWindow(RetailMenuScreen screen, float x, float y, int character, string title, bool exp)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        var v = _state.Vitals(character);
+        float dx = x - 16, height = exp ? 96 : 80;
+        screen.Quad("", dx + 64, y - 16, 190, 16, RetailMenuScreen.TitleColour);
+        screen.Letters(title, dx + 24, y - 15);
+        screen.Fill(false, dx + 16, y, 238, height, MemberFill);
+        screen.Fill(true, dx + 17, y + 2, 15, 22); screen.Fill(true, dx + 17, y + 26, 15, 32); screen.Fill(true, dx + 17, y + 60, 15, height - 62);
+        screen.Fill(true, dx + 96, y + 2, 157, 22);
+        screen.Fill(true, dx + 96, y + 60, 62, height - 62);
+        screen.Edge(dx + 16, y, 238, height);
+        int face = RetailMenuScreen.Face(character);
+        if (face >= 0) screen.Quad($"result_face_{face}", dx + 32, y + 2, 64, height - 3, white, new Vector4(0f, 0f, 1f, (height - 3) / 93f));
+        screen.Text(v.Name, dx + 97, y + 1);
+        screen.Letters("Lv", dx + 203, y + 5);
+        screen.Figures(RetailMenuScreen.Pad(v.Level, 2), dx + 228, y + 5, large: true);
+        // The leading member's mark, left of the HP.
+        if (character == _state.LeaderMember) screen.Quad("menu_leader", dx + 100, y + 32, 36, 23, white);
+        screen.Letters("Hp", dx + 136, y + 31);
+        screen.Figures($"{RetailMenuScreen.Pad(v.Hp, 4)}/{RetailMenuScreen.Pad(v.MaxHp, 4)}", dx + 162, y + 33);
+        screen.Letters("Ep", dx + 136, y + 45);
+        screen.Figures($"{RetailMenuScreen.Pad(v.Ep, 2)}/{RetailMenuScreen.Pad(v.MaxEp, 2)}", dx + 181, y + 47);
+        screen.Letters("Nextlv", dx + 103, y + 62);
+        screen.Figures(RetailMenuScreen.Pad(v.ToNextLevel(_state.Units), 6), dx + 162, y + 64);
+        if (!exp) return;
+        screen.Letters("Exp", dx + 128, y + 77);
+        screen.Figures(RetailMenuScreen.Pad(v.Exp, 7), dx + 162, y + 79);
+    }
+
+    /// <summary>
+    /// The help panel along the bottom, with <paramref name="text"/> in it, as the longplay's (2231 s): a red band over
+    /// a light line, then a body warm grey at its left and blue-grey at its right, lighter toward its foot, with a red
+    /// bar near its left edge and the menus' grid over its right, its squares fading in from the left.
+    /// </summary>
+    /// <summary>
+    /// The help along the foot of the screen, from <paramref name="top"/> (its red band) to <paramref name="bottom"/>:
+    /// the menus' own panel stands from 380 to 436, the Save screen's where each of its steps puts it.
+    /// </summary>
+    private static Vector2 HelpPanel(RetailMenuScreen screen, string text, float top = 380, float bottom = 436)
+    {
+        static Vector4 Mix(Vector3 from, Vector3 to, float share) { var c = Vector3.Lerp(from, to, share) / 255f; return new Vector4(c, 1f); }
+        float body = bottom - top - 8;
+        for (int column = 0; column < 512; column += 16)
+        {
+            float across = column / 512f;
+            screen.Quad("", column, top, 16, 6, Mix(new Vector3(122, 64, 62), new Vector3(62, 41, 40), across));
+            screen.Quad("", column, top + 6, 16, 2, Mix(new Vector3(88, 87, 83), new Vector3(80, 77, 77), across));
+            for (int row = 0; row < body; row += 8)
+            {
+                float down = row / body;
+                screen.Quad("", column, top + 8 + row, 16, Math.Min(8, body - row), Mix(Vector3.Lerp(new Vector3(72, 65, 62), new Vector3(88, 89, 84), down), Vector3.Lerp(new Vector3(54, 61, 70), new Vector3(58, 64, 72), down), across));
+            }
+        }
+        screen.Quad("", 8, top + 6, 8, body + 2, new Vector4(124 / 255f, 66 / 255f, 61 / 255f, 1f));
+        screen.Quad("", 16, top + 6, 1, body + 2, new Vector4(70 / 255f, 40 / 255f, 40 / 255f, 1f));
+        // The grid is added faintly over the body, so its dark squares on the left vanish and its light ones on the right show.
+        screen.Quad("menu_help_grid", 128, top + 8, 384, body, new Vector4(0.12f, 0.13f, 0.15f, 1f), blend: "add");
+        return screen.Text(text, 19, top + 6, edged: true, width: 480, pitch: 25);
+    }
+
+    /// <summary>
+    /// The Ether screen in the 512-by-448 frame, placed as the longplay's (2231 to 2236 s): the title band at the top
+    /// left; on its menu the member's E.Pts under it, the member's window (Combatant) at the top right, the menu in the
+    /// middle between the L1 and R1 tabs; on its Use step each member's window (Target) down the left, the user's at the
+    /// top right and its ethers' list under it, each with what it takes; and the help panel, which on the Use step
+    /// describes the ether under the cursor.
+    /// </summary>
+    /// <summary>The sub-screens' title band, grey going blue-grey to the right under a light top edge, with its title.</summary>
+    private static void TitleBand(RetailMenuScreen screen, string title, float width = 254)
+    {
+        for (int column = 0; column < width; column += 8)
+        {
+            float share = column / width;
+            screen.Quad("", column, 9, Math.Min(8, width - column), 26, new Vector4((76 - 24 * share) / 255f, (73 - 11 * share) / 255f, (73 - 3 * share) / 255f, 1f));
+        }
+        screen.Quad("", 0, 8, width, 2, new Vector4(90 / 255f, 87 / 255f, 89 / 255f, 1f));
+        screen.Text(title, 16, 9, edged: true);
+    }
+
+    /// <summary>
+    /// The member's points under the title band, in a violet band darkening downward; the figures lean on the Tech
+    /// Attacks and Ether screens and stand upright on the Characters screen (longplay 1606 s against 1996 s).
+    /// </summary>
+    private static void PointsBand(RetailMenuScreen screen, string label, int points, float x = 0, float y = 47, float width = 254, float labelAt = 150, float rows = 26, float slant = FigureSlant)
+    {
+        for (int row = 0; row < rows; row += 2)
+        {
+            float share = row / rows;
+            screen.Quad("", x, y + row, width, 2, new Vector4((52 - 26 * share) / 255f, (40 - 9 * share) / 255f, (60 - 23 * share) / 255f, 1f));
+        }
+        float end = screen.Letters(label, labelAt, y + 5);
+        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, y + 4, large: true, slant: slant);
+    }
+
+    /// <summary>
+    /// The Characters screen, placed as the longplay's (1603 to 1606 s): the member's window (Combatant, with its Exp) at
+    /// the top right, its T.Pts, E.Pts and S.Pts in violet bands under it, the menu between the L1 and R1 tabs, its stats
+    /// along the foot over the help; the member's model stands at the left (<see cref="ModelCharacter"/>).
+    /// </summary>
+    /// <summary>
+    /// The Save screen in the 512-by-448 frame, placed as the longplay's (1876–1891 s): the title band, which names the
+    /// card once one is chosen; the card list in its Select window, sliding in from the right; the check's and the
+    /// saving's bar; the files, three at a time, 112 apart, each its number, its leader's band, its picture, its place's
+    /// two lines, its time and money and its members' faces; the question in its Select window; the help.
+    /// </summary>
+    private void SaveWindows(RetailMenuScreen screen, RetailCatalog.SaveMenuText text)
+    {
+        var white = Vector4.One;
+        // The steps that take time move on by themselves.
+        if (_save == SaveStep.Checking && _frame - _saveSince >= CheckingFrames) { ListSaves(); _save = SaveStep.Files; }
+        if (_save == SaveStep.Saving && _frame - _saveSince >= SavingFrames && _saveCursor < _saveFiles.Count)
+        {
+            SaveRequested?.Invoke(_saveFiles[_saveCursor].Slot);
+            int slot = _saveFiles[_saveCursor].Slot;
+            ListSaves();
+            _saveCursor = Math.Max(0, _saveFiles.FindIndex(file => file.Slot == slot));
+            _save = SaveStep.Done;
+        }
+        string card = _saveCard < text.Cards.Length ? text.Cards[_saveCard] : "";
+        // A card message ends with the card's name, its words after the message's own "MEMORY CARD ".
+        string Named(string message)
+        {
+            for (int overlap = Math.Min(message.Length, card.Length); overlap > 0; overlap--)
+                if (message.EndsWith(card[..overlap], StringComparison.Ordinal)) return message + card[overlap..];
+            return message + card;
+        }
+        TitleBand(screen, _save == SaveStep.Card ? text.Title : text.Title + (_saveCard < text.Suffixes.Length ? text.Suffixes[_saveCard] : ""), 334);
+
+        string help = "";
+        bool marker = false;
+        switch (_save)
+        {
+            case SaveStep.Card:
+            case SaveStep.Checking:
+            {
+                // The card list slides in a third of the way each 30 Hz step, as the Tech Attacks' question does.
+                float x = 128f + (540f - 128f) * MathF.Pow(2f / 3f, (_frame - _saveIn) / 2);
+                screen.Quad("", x + 40, 163, 203, 15, RetailMenuScreen.TitleColour);
+                screen.Letters(text.Select, x + 6, 163);
+                screen.Window(x, 178, 243, 75);
+                screen.Edge(x, 178, 243, 75);
+                for (int index = 0; index < text.Cards.Length && index < 3; index++)
+                {
+                    float top = 181 + 24 * index;
+                    screen.Text(text.Cards[index], x + 19, top, index == 1 ? new Vector4(0.39f, 0.39f, 0.39f, 1f) : null, edged: true);
+                    if (index == _saveCard) screen.Quad($"menu_arrow_{_frame / 4 % 8}", x + 2, top + 2, 16, 16, white);
+                }
+                if (_save == SaveStep.Checking)
+                {
+                    SaveBar(screen, (_frame - _saveSince) / (float)CheckingFrames);
+                    help = Named(text.Checking) + text.Notice;
+                }
+                else help = text.PickCard;
+                break;
+            }
+            case SaveStep.Files:
+            {
+                int first = Math.Clamp(_saveCursor - 1, 0, Math.Max(0, _saveFiles.Count - 3));
+                for (int row = 0; row < 3 && first + row < _saveFiles.Count; row++)
+                    SaveFile(screen, text, 52 + 112 * row, first + row, first + row == _saveCursor);
+                help = text.PickFile;
+                break;
+            }
+            default:
+            {
+                // The chosen file alone stays: where it stood in the list while the question is asked, then 48 lower than
+                // the list's first while it saves and after (longplay 1885.5 and 1889.8 s).
+                int first = Math.Clamp(_saveCursor - 1, 0, Math.Max(0, _saveFiles.Count - 3));
+                if (_saveCursor < _saveFiles.Count) SaveFile(screen, text, _save == SaveStep.Confirm ? 52 + 112 * (_saveCursor - first) : 100, _saveCursor, true);
+                bool fresh = _saveCursor < _saveFiles.Count && _saveFiles[_saveCursor].Header == null;
+                if (_save == SaveStep.Confirm)
+                {
+                    float x = 161f + (540f - 161f) * MathF.Pow(2f / 3f, (_frame - _saveIn) / 2);
+                    screen.Quad("", x + 40, 210, 165, 15, RetailMenuScreen.TitleColour);
+                    screen.Letters(text.Select, x + 6, 210);
+                    screen.Window(x, 225, 205, 97);
+                    screen.Edge(x, 225, 205, 97);
+                    screen.Quad("", x + 2, 262, 201, 1, new Vector4(0.62f, 0.62f, 0.64f, 1f));
+                    screen.Text(text.Question, x + (205 - screen.TextWidth(text.Question)) / 2, 230, edged: true);
+                    for (int answer = 0; answer < 2 && answer < text.Answers.Length; answer++)
+                    {
+                        float top = 276 + 24 * answer, left = x + (205 - screen.TextWidth(text.Answers[answer])) / 2;
+                        screen.Text(text.Answers[answer], left, top, edged: true);
+                        if (_saveYes == (answer == 0)) screen.Quad($"menu_arrow_{_frame / 4 % 8}", left - 18, top + 2, 16, 16, white);
+                    }
+                    help = fresh ? Named(text.NewData) + "." : text.Overwrite;
+                }
+                else if (_save == SaveStep.Saving)
+                {
+                    screen.Text(text.Busy, 256 - screen.TextWidth(text.Busy) / 2, 252, edged: true);
+                    SaveBar(screen, (_frame - _saveSince) / (float)SavingFrames);
+                    help = Named(text.Saving) + text.Notice;
+                }
+                else
+                {
+                    help = text.Complete;
+                    marker = true;
+                }
+                break;
+            }
+        }
+        // The panel stands where each step puts it (longplay 1876.75 to 1890.25 s): the card's question, the overwrite
+        // question and the completion from 373 to 428, the check from 347 to 426, the files' line from 399 to 430 and
+        // the saving from 331 to 410.
+        var (panelTop, panelBottom) = _save switch
+        {
+            SaveStep.Checking => (347f, 426f),
+            SaveStep.Files => (399f, 430f),
+            SaveStep.Saving => (331f, 410f),
+            _ => (373f, 428f),
+        };
+        var end = HelpPanel(screen, help, panelTop, panelBottom);
+        if (marker) screen.Quad($"menu_marker_{_frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, white);
+    }
+
+    /// <summary>The check's and the saving's bar, filled to <paramref name="share"/>.</summary>
+    private static void SaveBar(RetailMenuScreen screen, float share)
+    {
+        screen.Quad("", 124, 295, 258, 8, new Vector4(0.2f, 0.2f, 0.22f, 1f));
+        screen.Quad("", 124, 295, 258 * Math.Clamp(share, 0f, 1f), 8, new Vector4(0.5f, 0.84f, 0.73f, 1f));
+    }
+
+    /// <summary>One file of the Save screen's list at <paramref name="y"/>, the arrow at it when it is chosen.</summary>
+    private void SaveFile(RetailMenuScreen screen, RetailCatalog.SaveMenuText text, float y, int index, bool chosen)
+    {
+        var white = Vector4.One;
+        var (_, header, picture) = _saveFiles[index];
+        float after = screen.Letters(text.Number, 24, y);
+        screen.Figures(RetailMenuScreen.Pad(index + 1, 2), after + 4, y, large: true);
+        screen.Quad("", 160, y, 335, 13, RetailMenuScreen.TitleColour);
+        // The leader's name in the level's label, "Shion:Lv".
+        string label = text.LevelLabel;
+        int colon = label.IndexOf(':');
+        string name = header != null ? header.Leader : colon > 0 ? label[..colon] : "";
+        float at = screen.Letters(name + (colon >= 0 ? label[colon..] : ""), 168, y - 2);
+        if (header != null) screen.Figures(RetailMenuScreen.Pad(header.Level, 2), at + 6, y + 1);
+        else screen.Letters("--", at + 6, y - 2);
+        screen.Window(30, y + 13, 130, 95);
+        screen.Window(160, y + 13, 335, 95);
+        screen.Edge(30, y + 13, 465, 95);
+        // The field as the player saw it when saving, in the picture box.
+        if (picture.Length > 0 && header?.Picture is { } view)
+        {
+            _pictures.TryAdd(picture, view);
+            screen.Quad(picture, 31, y + 13, 128, 95, white);
+        }
+        screen.Text(header != null ? header.First : text.NewFile, 163, y + 14, edged: true);
+        if (header != null) screen.Text(header.Second, 163, y + 40, edged: true);
+        screen.Letters(text.Time, 228 - RetailMenuScreen.LettersWidth(text.Time), y + 68);
+        screen.Letters(text.Money, 228 - RetailMenuScreen.LettersWidth(text.Money), y + 84);
+        if (header != null)
+        {
+            long seconds = (long)header.Seconds;
+            screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 232, y + 66, large: true, slant: FigureSlant);
+            float end = screen.Figures(RetailMenuScreen.Pad(header.Gold, 9), 232, y + 82, large: true, slant: FigureSlant);
+            screen.Letters("G", end, y + 82);
+            // The members' faces, 20 by 24 a step of 20 apart (FileThumbnailDisp: from the entry's 0xc4 across and 0x3a down;
+            // the longplay's at 356, y + 69 at 1880 s).
+            int shown = 0;
+            foreach (int member in header.Members)
+                if (shown < 3 && member >= 1 && member <= SaveFaces.Length)
+                    screen.Quad($"menu_save_face_{SaveFaces[member - 1]}", 356 + 20 * shown++, y + 69, 20, 24, white);
+        }
+        else
+        {
+            screen.Figures("--:--:--", 232, y + 66, large: true);
+            screen.Figures("---------", 232, y + 82, large: true);
+        }
+        if (chosen) screen.Quad($"menu_arrow_{_frame / 4 % 8}", 14, y + 43, 16, 16, white);
+    }
+
+    /// <summary>Where the members' windows stand while the Characters screen picks one (the third's place is not seen in the longplay).</summary>
+    private static readonly (float X, float Y)[] PickPlaces = { (16, 66), (258, 66), (16, 172) };
+
+    private void CharsWindows(RetailMenuScreen screen, RetailCatalog.CharsMenuText text)
+    {
+        if (_state == null) return;
+        var members = Members();
+        if (members.Count == 0) return;
+        var white = Vector4.One;
+        int user = EtherUser(members);
+        var v = _state.Vitals(user);
+        TitleBand(screen, text.Title);
+        if (_charsPicking)
+        {
+            // The members' windows across the top, the arrow at the one the cursor stands on, and the square's hint.
+            screen.Quad("menu_button_1", 271, 12, 22, 24, white);
+            screen.Text(": " + text.Lead, 296, 11, edged: true);
+            for (int index = 0; index < members.Count; index++)
+            {
+                (float x, float y) = PickPlaces[Math.Min(index, PickPlaces.Length - 1)];
+                MemberWindow(screen, x, y, members[index], "Combatant", exp: false);
+                if (members[index] == user) screen.Quad($"menu_arrow_{_frame / 4 % 8}", x + 2, y + 30, 16, 16, white);
+            }
+            HelpPanel(screen, text.Pick);
+            return;
+        }
+        // The member's window stands higher here than on the other screens, its foot clear of the T.Pts band (longplay 1606 s).
+        MemberWindow(screen, 265, 26, user, "Combatant", exp: true);
+        int[] points = { v.TechPoints, v.EtherPoints, v.SkillPoints };
+        for (int band = 0; band < 3 && band < text.Points.Length; band++)
+            PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28, slant: 0f);
+        if (members.Count > 1)
+        {
+            screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
+            screen.Quad("menu_tab_r1", 476, 213, 28, 20, white);
+        }
+        screen.Quad("", 289, 212, 100, 15, RetailMenuScreen.TitleColour);
+        screen.Letters("Menu", 273, 212);
+        float height = 3 + 24 * text.Entries.Length;
+        screen.Window(264, 227, 125, height);
+        screen.Fill(false, 265, 229, 15, height - 4, EtherColumn);
+        screen.Edge(264, 227, 125, height);
+        for (int index = 0; index < text.Entries.Length; index++)
+        {
+            float top = 230 + 24 * index;
+            screen.Text(text.Entries[index], 284, top, edged: true);
+            if (index == _charsCursor) screen.Quad($"menu_arrow_{_frame / 4 % 8}", 266, top + 2, 16, 16, white);
+        }
+        // The stats in three columns, each label ending where its figures begin; their figures stand upright (longplay 1606 s).
+        screen.Window(16, 313, 478, 63);
+        screen.Edge(16, 313, 478, 63);
+        int agility = _state.Units?.Numbered(user) is { } unit ? unit.Agility : 0;
+        var stats = new (int Value, int Digits)[] { (v.Attack, 3), (v.Defense, 3), (v.EtherAttack, 3), (v.EtherDefense, 3), (v.Dexterity, 2), (v.Evasion, 2), (agility, 2) };
+        // Where each column's labels end (fitted to the longplay at 1606 s: 61, 221 and 378 are their last lit texels).
+        float[] ends = { 64, 224, 381 }, figures = { 104, 264, 424 };
+        for (int stat = 0; stat < stats.Length && stat < text.Stats.Length; stat++)
+        {
+            int column = stat / 3;
+            float top = 314 + 21 * (stat % 3);
+            screen.Letters(text.Stats[stat], ends[column] - RetailMenuScreen.LettersWidth(text.Stats[stat]), top);
+            string shown = RetailMenuScreen.Pad(stats[stat].Value, stats[stat].Digits);
+            screen.Figures(shown, figures[column] - 11 * shown.Length, top + 1, large: true);
+        }
+        HelpPanel(screen, _charsCursor < text.Help.Length ? text.Help[_charsCursor] : "");
+    }
+
+    /// <summary>
+    /// The slots' ranges, in the slots' order (HI square and triangle, then LW square-square, square-triangle,
+    /// triangle-triangle and triangle-square), and each slot's buttons (0 circle, 1 square, 2 triangle).
+    /// </summary>
+    private static readonly (bool Far, int[] Buttons)[] Slots =
+    {
+        (false, new[] { 1 }), (true, new[] { 2 }), (false, new[] { 1, 1 }), (false, new[] { 1, 2 }), (true, new[] { 2, 2 }), (false, new[] { 2, 1 }),
+    };
+
+    /// <summary>The Tech Attacks screen's windows, placed as the longplay's (1563 and 1574 s).</summary>
+    private void TechWindows(RetailMenuScreen screen, RetailCatalog.TechMenuText text)
+    {
+        if (_state == null) return;
+        var members = Members();
+        if (members.Count == 0) return;
+        var white = Vector4.One;
+        var greyed = new Vector4(0.39f, 0.39f, 0.39f, 1f);
+        int user = EtherUser(members);
+        var v = _state.Vitals(user);
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        string Label(int index) => index < text.Labels.Length ? text.Labels[index] : "";
+        string Name(int technique) => _state.TechniqueTexts is { } texts && technique >= 1 && technique <= texts.Length ? texts[technique - 1].Name.Replace("\u00a1\u00a6", " \u2022 ") : "";
+        string[] Described(int technique) => _state.TechniqueTexts is { } all && technique >= 1 && technique <= all.Length ? all[technique - 1].Description : Array.Empty<string>();
+        bool setting = _tech is TechStep.Slots or TechStep.Pick;
+        var techs = v.TechAttacks.Keys.ToList();
+
+        TitleBand(screen, _tech == TechStep.Menu ? text.Title : setting ? text.Title + "/" + (text.Entries.Length > 0 ? text.Entries[0] : "") : text.Title + text.Step);
+        PointsBand(screen, Label(0), v.TechPoints);
+        MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+
+        // The six slots: the HI two, then the LW four, each with its buttons, its range and the Tech Attack set in it;
+        // on the menu under the tabs, on the Set step 48 higher with the cursor beside the slot.
+        void SetList(string title, float top, int first, int count)
+        {
+            screen.Quad("", 88, top - 15, 190, 15, RetailMenuScreen.TitleColour);
+            screen.Letters(title, 2, top - 15);
+            screen.Window(0, top, 278, 4 + 24 * count);
+            for (int slot = first; slot < first + count; slot++)
+            {
+                float row = top + 2 + 24 * (slot - first);
+                var (far, buttons) = Slots[slot];
+                for (int button = 0; button < buttons.Length; button++) screen.Quad($"menu_button_{buttons[button]}", 14 + 24 * button, row - 2, 22, 24, white);
+                screen.Text(far ? Label(2) : Label(3), 62, row, edged: true);
+                screen.Window(110, row + 1, 165, 21, SetListBoxLeft, SetListBoxRight);
+                screen.Edge(110, row + 1, 165, 21, SetListBoxEdge);
+                if (v.Specials[slot] > 0) screen.Text(Name(v.Specials[slot]), 118, row, edged: true);
+                if (setting && slot == _techSlot) screen.Quad(arrow, 0, row + 2, 16, 16, white);
+            }
+        }
+        float lift = setting ? -48 : 0;
+        if (_tech is TechStep.Menu or TechStep.Slots or TechStep.Pick)
+        {
+            SetList("SetList/HI", 194 + lift, 0, 2);
+            SetList("SetList/LW", 262 + lift, 2, 4);
+        }
+
+        // A Tech Attack's level, speed and wait, each with the T.Pts its next step takes and UpOK where they are enough:
+        // on the Use T.Pts step beside the list, on the Set step under it.
+        void Rows(int technique, float dx, float dy, float width, bool cursor)
+        {
+            var attack = v.TechAttacks[technique];
+            screen.Quad("", 300 + dx, 131 + dy, width - 35, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Set", 272 + dx, 131 + dy);
+            screen.Letters("Lv", 340 + dx, 131 + dy);
+            screen.Letters(Label(0), 371 + dx, 131 + dy);
+            screen.Window(265 + dx, 145 + dy, width, 60);
+            screen.Edge(265 + dx, 145 + dy, width, 60);
+            var rows = TechRows(technique, attack);
+            for (int row = 0; row < 3; row++)
+            {
+                float top = 149 + dy + 18 * row;
+                string name = Label(6 - row);
+                screen.Letters(name, 330 + dx - RetailMenuScreen.LettersWidth(name), top);
+                if (row == 0) screen.Figures(RetailMenuScreen.Pad(attack.Level, 2), 340 + dx, top, large: true, slant: FigureSlant);
+                else if (row == 1) screen.Letters(attack.Speed == RetailTechTable.High ? "HI" : "LW", 340 + dx, top);
+                else { float after = screen.Letters("A", 340 + dx, top); screen.Figures(attack.Wait.ToString(System.Globalization.CultureInfo.InvariantCulture), after, top, large: true, slant: FigureSlant); }
+                var (cost, open) = rows[row];
+                if (open) screen.Figures(RetailMenuScreen.Pad(cost, 4), 371 + dx, top, large: true, slant: FigureSlant);
+                else screen.Text(Label(7), 371 + dx, top - 2, edged: true);
+                if (open && cost <= v.TechPoints) screen.Letters(Label(8), 422 + dx, top, UpOkColour);
+                if (cursor && row == _techRow) screen.Quad(arrow, 266 + dx, top, 16, 16, white);
+            }
+        }
+
+        if (_tech == TechStep.Menu)
+        {
+            if (members.Count > 1)
+            {
+                screen.Quad("menu_tab_l1", 8, 140, 28, 20, white);
+                screen.Quad("menu_tab_r1", 476, 140, 28, 20, white);
+            }
+            screen.Quad("", 330, 179, 152, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Menu", 300, 179);
+            float height = 4 + 24 * text.Entries.Length - 1;
+            screen.Window(292, 194, 190, height);
+            screen.Fill(false, 293, 196, 15, height - 4, EtherColumn);
+            screen.Edge(292, 194, 190, height);
+            for (int index = 0; index < text.Entries.Length; index++)
+            {
+                float top = 197 + 24 * index;
+                screen.Text(text.Entries[index], 310, top, edged: true);
+                if (index == _techCursor) screen.Quad(arrow, 293, top + 2, 16, 16, white);
+            }
+            var help = _techCursor < text.Help.Length ? text.Help[_techCursor] : Array.Empty<string>();
+            HelpPanel(screen, string.Join("\n", help));
+            return;
+        }
+
+        if (setting)
+        {
+            // The Set step, as the longplay's (26251 to 26252 s): under the slots, the uses and fells of the Tech Attack
+            // in the slot, or of the one under the list's cursor; at the right the member's Tech Attacks with how many
+            // slots hold each, those that cannot go in the chosen slot greyed, and under it the one under the cursor.
+            int? shown = _tech == TechStep.Pick && _techPick < techs.Count ? techs[_techPick] : v.Specials[_techSlot] > 0 ? v.Specials[_techSlot] : null;
+            screen.Window(0, 315, 283, 50);
+            screen.Edge(0, 315, 283, 50);
+            string used = "Times Used", felled = "Number Defeated";
+            screen.Text(used, 163 - screen.TextWidth(used), 318, edged: true);
+            screen.Text(felled, 166 - screen.TextWidth(felled), 342, edged: true);
+            if (shown is { } counted && v.TechAttacks.TryGetValue(counted, out var tally))
+            {
+                screen.Figures(RetailMenuScreen.Pad(tally.Used, 5), 215, 320, large: true, slant: FigureSlant);
+                screen.Figures(RetailMenuScreen.Pad(tally.Defeated, 5), 215, 344, large: true, slant: FigureSlant);
+            }
+            else
+            {
+                screen.Text("-----", 215, 318, edged: true);
+                screen.Text("-----", 215, 342, edged: true);
+            }
+
+            screen.Quad("", 330, 130, 173, 15, RetailMenuScreen.TitleColour);
+            screen.Letters(Label(1), 296, 130);
+            screen.Letters("Eqp", 468, 130);
+            screen.Window(289, 145, 214, 123);
+            screen.Edge(289, 145, 214, 123);
+            for (int index = 0; index < techs.Count && index < 5; index++)
+            {
+                float top = 150 + 24 * index;
+                Vector4? tint = _tech == TechStep.Pick && TechRefusal(techs[index], v.TechAttacks[techs[index]], _techSlot).Length > 0 ? greyed : null;
+                screen.Text(Name(techs[index]), 308, top, tint, edged: true);
+                string held = v.Specials.Count(slot => slot == techs[index]).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                screen.Text(held, 485 - screen.TextWidth(held), top, tint, edged: true);
+                if (_tech == TechStep.Pick && index == _techPick) screen.Quad(arrow, 291, top + 2, 16, 16, white);
+            }
+            if (_tech == TechStep.Pick && _techPick < techs.Count)
+            {
+                Rows(techs[_techPick], 24, 146, 214, cursor: false);
+                HelpPanel(screen, _techRefusal.Length > 0 ? _techRefusal : string.Join("\n", Described(techs[_techPick])));
+            }
+            else HelpPanel(screen, text.SlotHelp.Length > 1 ? text.SlotHelp[_techSlot < 2 ? 0 : 1] : "");
+            return;
+        }
+
+        // The member's Tech Attacks.
+        screen.Quad("", 68, 131, 161, 15, RetailMenuScreen.TitleColour);
+        screen.Letters(Label(1), 40, 131);
+        screen.Window(32, 145, 197, 194);
+        screen.Fill(false, 33, 147, 15, 190, EtherListColumn);
+        screen.Edge(32, 145, 197, 194);
+        // While the line that names a taken step waits, the list stands greyed.
+        Vector4? listTint = _tech == TechStep.Done ? greyed : null;
+        for (int index = 0; index < techs.Count && index < 8; index++)
+        {
+            float top = 148 + 24 * index;
+            screen.Text(Name(techs[index]), 50, top, listTint, edged: true);
+            if (index == _techChoice) screen.Quad(arrow, 34, top + 2, 16, 16, white);
+        }
+        if (_techChoice >= techs.Count) return;
+        int chosen = techs[_techChoice];
+        Rows(chosen, 0, 0, 237, _tech is TechStep.Rows or TechStep.Confirm);
+
+        // The help: the chosen one's description, or what the row under the cursor would do.
+        SelectWindow(screen, text);
+        if (_tech == TechStep.List) { HelpPanel(screen, string.Join("\n", Described(chosen))); return; }
+        if (_tech is TechStep.Confirm or TechStep.Done)
+        {
+            var end = HelpPanel(screen, _techChange);
+            if (_tech == TechStep.Done) screen.Quad($"menu_marker_{_frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, white);
+            return;
+        }
+        var (rowCost, rowOpen) = TechRows(chosen, v.TechAttacks[chosen])[_techRow];
+        string helpLine = !rowOpen ? Name(chosen) + text.Limit
+            : rowCost > v.TechPoints ? text.Short
+            : (text.Improvements.Length > 0 ? text.Improvements[0] : "") + "\n" + (text.Improvements.Length > _techRow + 1 ? text.Improvements[_techRow + 1] : "");
+        HelpPanel(screen, helpLine);
+    }
+
+    /// <summary>
+    /// Why a Tech Attack cannot go in slot <paramref name="slot"/>, or "" when it can: a HI slot takes only a HI speed
+    /// (MenuTecTypeCheck), and every slot only its own range (MenuTecTrgCheck).
+    /// </summary>
+    private string TechRefusal(int technique, GameState.TechAttack attack, int slot)
+    {
+        if (TechMenu is not { Refusals.Length: >= 3 } text || _state?.Units is not { } units) return "";
+        bool slow = slot < 2 && attack.Speed != RetailTechTable.High;
+        bool reach = units.Far(technique) != Slots[slot].Far;
+        return slow && reach ? string.Join("\n", text.Refusals[1]) : slow ? string.Join("\n", text.Refusals[0]) : reach ? string.Join("\n", text.Refusals[2]) : "";
+    }
+
+    /// <summary>
+    /// The line that names what a row's step changes, as the longplay's (1565 s): the row's name in capitals, the words
+    /// that join it, and what it becomes (the next level, HI, or the next wait).
+    /// </summary>
+    private string TechChange(int technique, GameState.TechAttack attack, int row)
+    {
+        if (TechMenu is not { } text) return "";
+        string name = 6 - row < text.Labels.Length ? text.Labels[6 - row].ToUpperInvariant() : "";
+        string becomes = row switch { 0 => (attack.Level + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), 1 => "HI", _ => "A" + (attack.Wait - 1) };
+        return name + text.Changed + becomes + ".";
+    }
+
+    /// <summary>
+    /// The Select window that asks whether to take a row's step, placed as the longplay's (1564.8 to 1566 s): 166 wide at
+    /// 290, 240 under its title band, with the question over a line and the answers under it. It comes in from the right,
+    /// closing a third of the way to its place each 30 Hz step, and leaves the same way.
+    /// </summary>
+    private void SelectWindow(RetailMenuScreen screen, RetailCatalog.TechMenuText text)
+    {
+        const float Place = 290f, Away = 540f;
+        float x;
+        if (_tech == TechStep.Confirm) x = Place + (Away - Place) * MathF.Pow(2f / 3f, (_frame - _selectIn) / 2);
+        else if (_selectOut >= 0 && _frame - _selectOut < 24) x = Away - (Away - Place) * MathF.Pow(2f / 3f, (_frame - _selectOut) / 2);
+        else return;
+        if (x >= 512f) return;
+        var white = Vector4.One;
+        screen.Quad("", x + 40, 225, 126, 15, RetailMenuScreen.TitleColour);
+        screen.Letters(text.Select.Length > 0 ? text.Select[0] : "", x + 6, 225);
+        screen.Window(x, 240, 166, 100);
+        screen.Edge(x, 240, 166, 100);
+        screen.Quad("", x + 2, 277, 162, 1, new Vector4(0.62f, 0.62f, 0.64f, 1f));
+        screen.Text(text.Question.Trim(), x + 36, 245, edged: true);
+        for (int answer = 1; answer < text.Select.Length && answer <= 2; answer++)
+        {
+            float top = 292 + 24 * (answer - 1);
+            screen.Text(text.Select[answer], x + 68, top, edged: true);
+            if (_tech == TechStep.Confirm && _techYes == (answer == 1)) screen.Quad($"menu_arrow_{_frame / 4 % 8}", x + 52, top + 2, 16, 16, white);
+        }
+    }
+
+    /// <summary>
+    /// Each of a Tech Attack's three steps (its level, its speed and its wait): the T.Pts the step takes, and whether
+    /// it can still be taken (MenuTecTLevLimitCheck, MenuTecSpeedLimitCheck, MenuTecWaitLimitCheck).
+    /// </summary>
+    private (int Cost, bool Open)[] TechRows(int technique, GameState.TechAttack attack)
+    {
+        var table = _state?.Techs;
+        return new[]
+        {
+            (table?.LevelCost(technique, attack.Level) ?? 0, table != null && attack.Level < attack.Limit),
+            (table?.SpeedCost(technique) ?? 0, table != null && attack.Speed != RetailTechTable.High),
+            (table?.WaitCost(technique) ?? 0, table != null && attack.Wait > 0),
+        };
+    }
+
+    /// <summary>
+    /// Takes one of a Tech Attack's steps for its T.Pts, as MenuTecTLevUp, MenuTecSpeedUp and MenuTecWaitUp do: the
+    /// level rises by one, the speed becomes HI, or the wait shortens by one.
+    /// </summary>
+    private bool ImproveTech(int character, int technique, int row)
+    {
+        if (_state == null) return false;
+        var v = _state.Vitals(character);
+        if (!v.TechAttacks.TryGetValue(technique, out var attack)) return false;
+        var (cost, open) = TechRows(technique, attack)[row];
+        if (!open || cost > v.TechPoints) return false;
+        v.TechPoints -= cost;
+        if (row == 0) attack.Level++;
+        else if (row == 1) attack.Speed = RetailTechTable.High;
+        else attack.Wait--;
+        ConfirmSoundRequested?.Invoke();
+        return true;
+    }
+
+    private void EtherWindows(RetailMenuScreen screen, RetailCatalog.EtherMenuText text)
+    {
+        if (_state == null) return;
+        var members = Members();
+        if (members.Count == 0) return;
+        var white = Vector4.One;
+        int user = EtherUser(members);
+        var v = _state.Vitals(user);
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+
+        TitleBand(screen, _ether is EtherStep.Pick or EtherStep.Menu ? text.Title : text.Title + (text.Steps.Length > 0 ? text.Steps[0] : ""));
+
+        if (_ether == EtherStep.Pick)
+        {
+            // The members' windows across the top where the Characters screen's pick stands them (longplay 1986 s, the
+            // same rows), the arrow at the one the cursor stands on; no square's hint here.
+            for (int index = 0; index < members.Count; index++)
+            {
+                (float x, float y) = PickPlaces[Math.Min(index, PickPlaces.Length - 1)];
+                MemberWindow(screen, x, y, members[index], "Combatant", exp: false);
+                if (members[index] == user) screen.Quad(arrow, x + 2, y + 30, 16, 16, white);
+            }
+            HelpPanel(screen, text.Pick);
+            return;
+        }
+
+        if (_ether == EtherStep.Menu)
+        {
+            PointsBand(screen, text.Points, v.EtherPoints);
+            MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+            // The menu, between the tabs that turn to the other members.
+            screen.Quad("", 240, 176, 95, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Menu", 200, 176);
+            float height = 4 + 24 * text.Entries.Length - 1;
+            screen.Window(192, 191, 143, height);
+            screen.Fill(false, 193, 193, 15, height - 4, EtherColumn);
+            screen.Edge(192, 191, 143, height);
+            for (int index = 0; index < text.Entries.Length; index++)
+            {
+                float top = 194 + 24 * index;
+                screen.Text(text.Entries[index], 211, top, edged: true);
+                if (index == _etherCursor) screen.Quad(arrow, 193, top + 2, 16, 16, white);
+            }
+            if (members.Count > 1)
+            {
+                screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
+                screen.Quad("menu_tab_r1", 477, 213, 28, 20, white);
+            }
+            string help = _etherCursor < text.Help.Length ? text.Help[_etherCursor] : "";
+            HelpPanel(screen, _etherCursor == 0 ? help + v.Name + text.HelpEnd : help);
+            return;
+        }
+
+        if (_ether is EtherStep.Points or EtherStep.PointsMenu or EtherStep.Evolve or EtherStep.Transfer)
+        {
+            PointsWindows(screen, text, members, user, arrow);
+            return;
+        }
+
+        for (int index = 0; index < members.Count; index++)
+        {
+            float top = 64 + 105 * index;
+            MemberWindow(screen, 16, top, members[index], "Target", exp: false);
+            if (_ether == EtherStep.Target && index == _etherTarget) screen.Quad(arrow, 17, top + 33, 16, 16, white);
+        }
+        MemberWindow(screen, 265, 32, user, "User", exp: false);
+        // The user's ethers, each with the EP it takes.
+        screen.Quad("", 313, 130, 189, 15, RetailMenuScreen.TitleColour);
+        screen.Letters("List", 281, 130);
+        screen.Letters("Ep", 466, 130);
+        screen.Window(273, 145, 229, 219);
+        screen.Fill(false, 274, 147, 15, 215, EtherListColumn);
+        screen.Edge(273, 145, 229, 219);
+        var ethers = v.Ethers;
+        string[] description = Array.Empty<string>();
+        for (int index = 0; index < ethers.Count && index < 9; index++)
+        {
+            float top = 148 + 24 * index;
+            var named = _state.EtherTexts is { } texts && ethers[index] <= texts.Length ? texts[ethers[index] - 1] : default;
+            screen.Text(named.Name ?? "", 291, top, edged: true);
+            int cost = _state.Units?.EpCost(_state.Units.EtherTechnique(ethers[index])) ?? 0;
+            screen.Figures(RetailMenuScreen.Pad(cost, 2), 464, top + 3, large: true);
+            if (index != _etherChoice) continue;
+            screen.Quad(arrow, 275, top + 2, 16, 16, white);
+            description = named.Description ?? Array.Empty<string>();
+        }
+        HelpPanel(screen, string.Join("\n", description));
+    }
+
+    /// <summary>
+    /// The Use E.Pts step in the 512-by-448 frame, placed as the longplay's (1989 to 1995 s): the member's tree behind
+    /// everything, its chosen tile eased to (384, 224) after sliding in from 768; the title band and the E.Pts band, the
+    /// member's window, the list of the member's ethers with what evolving each takes, and the menu of Evolve, Transfer
+    /// and Cancel under the list. Transfer's choice of member lists the party at the left.
+    /// </summary>
+    private void PointsWindows(RetailMenuScreen screen, RetailCatalog.EtherMenuText text, List<int> members, int user, string arrow)
+    {
+        if (_state == null || EtherTree == null) return;
+        var white = Vector4.One;
+        var v = _state.Vitals(user);
+        var ethers = v.Ethers;
+        int chosen = _etherChoice < ethers.Count ? ethers[_etherChoice] : 0;
+        int cursor = _ether == EtherStep.Evolve && Evolutions() is { Count: > 0 } evolutions ? evolutions[Math.Min(_evolveChoice, evolutions.Count - 1)] : chosen;
+
+        // The tree eases four tenths of the way to its place every 30 Hz step (EtherTreeCenterMove).
+        var place = EtherTree.Place(user, ethers, cursor) ?? Vector2.Zero;
+        if (_treeFrame == 0) { _treeView = place; _treeCentre = new Vector2(768f, 224f); }
+        if (_treeFrame++ % 2 == 0)
+        {
+            _treeView += (place - _treeView) * 0.4f;
+            _treeCentre += (new Vector2(384f, 224f) - _treeCentre) * 0.4f;
+        }
+        int Kind(int ether) => _state.Units is { } units ? units.Kind(units.EtherTechnique(ether)) : 0;
+        EtherTree.Draw(screen, user, ethers, Kind, _treeView, _treeCentre, cursor);
+
+        string title = text.Title + (text.Steps.Length > 2 ? text.Steps[2] : "");
+        if (_ether == EtherStep.Evolve && text.PointSteps.Length > 0) title += text.PointSteps[0];
+        if (_ether == EtherStep.Transfer && text.PointSteps.Length > 1) title += text.PointSteps[1];
+        TitleBand(screen, title);
+        PointsBand(screen, text.Points, v.EtherPoints);
+        MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+
+        // The list, each ether with the E.Pts evolving it takes.
+        screen.Quad("", 50, 77, 204, 15, RetailMenuScreen.TitleColour);
+        screen.Letters("List", 18, 77);
+        screen.Letters("E.Pts", 202, 77);
+        screen.Window(10, 92, 244, 173);
+        screen.Edge(10, 92, 244, 173);
+        string[] description = Array.Empty<string>();
+        for (int index = 0; index < ethers.Count && index < 7; index++)
+        {
+            float top = 95 + 24 * index;
+            var named = _state.EtherTexts is { } texts && ethers[index] <= texts.Length ? texts[ethers[index] - 1] : default;
+            screen.Text(named.Name ?? "", 28, top, edged: true);
+            int cost = _state.Units?.EvolveCost(ethers[index]) ?? 0;
+            if (cost > 0) screen.Figures(RetailMenuScreen.Pad(cost, 4), 192, top + 3, large: true);
+            if (index != _etherChoice) continue;
+            // The arrow stays on the chosen ether while its menu is open, as the longplay's (1994 s).
+            screen.Quad(arrow, 12, top + 2, 16, 16, white);
+            description = named.Description ?? Array.Empty<string>();
+        }
+
+        if (_ether == EtherStep.Transfer)
+        {
+            for (int index = 0; index < members.Count; index++)
+            {
+                float top = 280 + 105 * index;
+                if (top > 340) break;
+                MemberWindow(screen, 16, top, members[index], "Target", exp: false);
+                if (index == _etherTarget) screen.Quad(arrow, 17, top + 33, 16, 16, white);
+            }
+        }
+        else if (_ether != EtherStep.Points)
+        {
+            // The menu under the list.
+            screen.Quad("", 183, 273, 75, 15, RetailMenuScreen.TitleColour);
+            screen.Letters("Menu", 143, 273);
+            float height = 4 + 24 * text.PointEntries.Length - 1;
+            screen.Window(135, 288, 123, height);
+            screen.Fill(false, 136, 290, 15, height - 4, EtherColumn);
+            screen.Edge(135, 288, 123, height);
+            for (int index = 0; index < text.PointEntries.Length; index++)
+            {
+                float top = 291 + 24 * index;
+                screen.Text(text.PointEntries[index], 154, top, edged: true);
+                if (index == _pointsCursor && _ether == EtherStep.PointsMenu) screen.Quad(arrow, 136, top + 2, 16, 16, white);
+            }
+        }
+
+        string help = _pointsRefusal.Length > 0 ? _pointsRefusal
+            : _ether == EtherStep.Points ? string.Join("\n", description)
+            : _ether == EtherStep.PointsMenu && _pointsCursor < text.PointHelp.Length ? text.PointHelp[_pointsCursor]
+            : _ether == EtherStep.Evolve && text.PointHelp.Length > 0 ? text.PointHelp[0]
+            : text.PointHelp.Length > 1 ? text.PointHelp[1] : "";
+        HelpPanel(screen, help);
+    }
+
     private void RefreshMenu()
     {
-        if (_overlay == null || !MenuOpen || _state == null) return;
-        int leaderId = _state.Leader > 0 ? _state.Leader : 1;
+        if (_overlay == null || !MenuOpen || _state == null || _screenField != null) return;
+        int leaderId = _state.LeaderMember;
         var v = _state.Vitals(leaderId);
         string body =
             $"Place {_placeId} ({_mapName})  |  Gold: {_state.Gold} G\n" +
             $"{v.Name} Lv.{v.Level}  HP {v.Hp}/{v.MaxHp}  EP {v.Ep}/{v.MaxEp}  ATK {v.EffectiveAttack}  DEF {v.EffectiveDefense}\n" +
-            $"EXP {v.Exp}/{v.Level * 100}  |  T.Pts {v.TechPoints}  E.Pts {v.EtherPoints}  S.Pts {v.SkillPoints}";
+            $"EXP {v.Exp}  Next {v.ToNextLevel(_state.Units)}  |  T.Pts {v.TechPoints}  E.Pts {v.EtherPoints}  S.Pts {v.SkillPoints}";
         var buttons = _minigamesView
             ? new UIPanelButton[]
             {

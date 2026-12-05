@@ -2,8 +2,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Wol.Engine.Imaging;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -65,6 +67,14 @@ public sealed class GameState
     /// <summary>The flags: one bit for each number a script names.</summary>
     private readonly byte[] _flags = new byte[FlagBytes];
 
+    /// <summary>
+    /// How many item boxes the retail numbers (InitItemBox takes a serial below 0x25a): each box's opened flag is the
+    /// retail's flag 0x79ec7 plus its serial, past every flag the scripts name, so it is held apart.
+    /// </summary>
+    public const int ItemBoxCount = 0x25a;
+
+    private readonly byte[] _itemBoxes = new byte[(ItemBoxCount + 7) / 8];
+
     /// <summary>The party, as the retail keeps it: the fields in the order it holds them.</summary>
     private readonly byte[] _party = new byte[PartySize];
 
@@ -83,6 +93,9 @@ public sealed class GameState
     /// <summary>The party's currency (gold), as <c>Runtime.checkGold</c> and <c>Runtime.removeGold</c> read and spend it.</summary>
     public int Gold { get; private set; }
 
+    /// <summary>How long the game has been played, as the menu's clock shows it.</summary>
+    public double PlaySeconds { get; set; }
+
     /// <summary>Whether the field menu is locked (<c>Runtime.setMenuLock</c>).</summary>
     public bool MenuLocked { get; set; }
 
@@ -90,9 +103,33 @@ public sealed class GameState
     public bool ShootEnabled { get; set; } = true;
     public float ShootRange { get; set; } = 5f;
 
+    /// <summary>Whether the shot aims only at what stands level with the player (<c>Runtime.setShootHeightCheck</c>).</summary>
+    public bool ShootHeightCheck { get; set; }
+
     /// <summary>Return point recorded by <c>Runtime.evsSetRetPoint</c> (0x2f86e8): place id and player transform.</summary>
     public sealed record ReturnPoint(int Place, float X, float Y, float Z, float Yaw);
     public ReturnPoint? EvsReturn { get; set; }
+
+    /// <summary>Where one of a character's Tech Attacks stands: its level, its speed (1 HI, 2 LW), its wait and its highest level.</summary>
+    public sealed class TechAttack
+    {
+        public int Level { get; set; } = 1;
+        public int Speed { get; set; } = 2;
+        public int Wait { get; set; } = 2;
+        public int Limit { get; set; } = 1;
+
+        /// <summary>How many times it has been used in battle, and how many enemies it has felled.</summary>
+        public int Used { get; set; }
+        public int Defeated { get; set; }
+
+        /// <summary>The Tech Attack as tecinit starts it, or level 1, LW, wait 2 without the table.</summary>
+        public static TechAttack Starting(RetailTechTable? table, int technique)
+        {
+            if (table == null) return new TechAttack();
+            var (level, speed, wait, limit) = table.Initial(technique);
+            return new TechAttack { Level = level, Speed = speed, Wait = wait, Limit = limit };
+        }
+    }
 
     /// <summary>Live HP/EP/level/points/equipment for a playable character, persisted across battles, field recovery, and saves.</summary>
     public sealed class CharacterVitals
@@ -111,6 +148,29 @@ public sealed class GameState
         public int Ep { get; set; }
         public int Attack { get; set; }
         public int Defense { get; set; }
+        public int EtherAttack { get; set; }
+        public int EtherDefense { get; set; }
+        public int Dexterity { get; set; }
+        public int Evasion { get; set; }
+
+        /// <summary>
+        /// Where each of the eight statistics a level raises stands on its way to its level-99 mark (calcLvUp), in the
+        /// growth table's order: strength, vitality, ether attack, ether defence, dexterity, evasion, HP and EP.
+        /// </summary>
+        public int[] Growth { get; } = new int[8];
+
+        /// <summary>The ethers the character has learnt, by the ether table's numbers, in the order learnt.</summary>
+        public List<int> Ethers { get; } = new();
+
+        /// <summary>
+        /// The Tech Attacks set in the character's six slots, by technique number (zero for an empty slot), in the order
+        /// of their commands: square-circle and triangle-circle (the HI slots), then square-square, square-triangle,
+        /// triangle-triangle and triangle-square (the LW slots).
+        /// </summary>
+        public int[] Specials { get; } = new int[6];
+
+        /// <summary>The Tech Attacks the character has, by technique number, each with where it stands.</summary>
+        public SortedDictionary<int, TechAttack> TechAttacks { get; } = new();
         public string Weapon { get; set; } = "Standard";
         public int WeaponBonus { get; set; }
         public string Armor { get; set; } = "Uniform";
@@ -125,26 +185,64 @@ public sealed class GameState
 
         public void RecoverFull() { Hp = MaxHp; Ep = MaxEp; }
 
-        /// <summary>Awards EXP, T.Pts, E.Pts, and S.Pts; returns how many levels were gained.</summary>
-        public int AwardProgress(int exp, int tPts, int ePts, int sPts)
+        /// <summary>
+        /// The experience still wanted before the next level (the result screen's Next Lv): the experience every level
+        /// up to this one asks (<paramref name="units"/>' table), less what the character has, or 0 without the table.
+        /// </summary>
+        public int ToNextLevel(RetailUnitTable? units)
         {
-            Exp += Math.Max(0, exp);
-            TechPoints += Math.Max(0, tPts);
-            EtherPoints += Math.Max(0, ePts);
-            SkillPoints += Math.Max(0, sPts);
+            if (units == null) return 0;
+            long asked = 0;
+            for (int level = 1; level <= Level; level++) asked += units.LevelExperience(level);
+            return (int)Math.Max(0, asked - Exp);
+        }
+
+        /// <summary>
+        /// Awards experience and T, E and S points as calcResultSub does: experience stops at 9,999,999 and each kind of
+        /// point at 9,999. calcLvUp raises the level, to at most 99, while the experience reaches what
+        /// <paramref name="units"/>' table asks; without the table the level stays. Returns how many levels were gained.
+        /// </summary>
+        public int AwardProgress(int exp, int tPts, int ePts, int sPts, RetailUnitTable? units = null)
+        {
+            Exp = (int)Math.Min(9_999_999L, Exp + (long)Math.Max(0, exp));
+            TechPoints = Math.Min(9_999, TechPoints + Math.Max(0, tPts));
+            EtherPoints = Math.Min(9_999, EtherPoints + Math.Max(0, ePts));
+            SkillPoints = Math.Min(9_999, SkillPoints + Math.Max(0, sPts));
             int gained = 0;
-            while (Exp >= Level * 100)
+            short[]? growth = units?.Growth(CharacterId);
+            while (units != null && Level < 99 && units.LevelExperience(Level) > 0 && ToNextLevel(units) == 0)
             {
-                Exp -= Level * 100;
                 Level++;
-                MaxHp += 18;
-                MaxEp += 5;
-                Attack += 3;
-                Defense += 2;
-                RecoverFull();
                 gained++;
+                if (growth != null) Grow(growth);
             }
             return gained;
+        }
+
+        /// <summary>
+        /// Raises the statistics for the level just reached as calcLvUp does: each one's place on its way moves by
+        /// (100 × what is left to its level-99 mark ÷ (100 − the level) + 25) ÷ 50, and the statistic rises by as much,
+        /// to at most 999 (99 for dexterity, evasion and EP, 9,999 for HP).
+        /// </summary>
+        private void Grow(short[] growth)
+        {
+            for (int stat = 0; stat < 8; stat++)
+            {
+                int before = Growth[stat];
+                Growth[stat] = before + ((100 * ((ushort)growth[8 + stat] - before)) / (100 - Level) + 25) / 50;
+                int rise = Growth[stat] - before;
+                switch (stat)
+                {
+                    case 0: Attack = Math.Min(999, Attack + rise); break;
+                    case 1: Defense = Math.Min(999, Defense + rise); break;
+                    case 2: EtherAttack = Math.Min(999, EtherAttack + rise); break;
+                    case 3: EtherDefense = Math.Min(999, EtherDefense + rise); break;
+                    case 4: Dexterity = Math.Min(99, Dexterity + rise); break;
+                    case 5: Evasion = Math.Min(99, Evasion + rise); break;
+                    case 6: MaxHp = Math.Min(9_999, MaxHp + rise); break;
+                    case 7: MaxEp = Math.Min(99, MaxEp + rise); break;
+                }
+            }
         }
 
         public bool SpendTechUpgrade(int cost = 20)
@@ -178,20 +276,79 @@ public sealed class GameState
 
     private readonly Dictionary<int, CharacterVitals> _vitals = new();
 
-    /// <summary>Returns the authoritative vitals for <paramref name="characterId"/>, creating defaults if needed.</summary>
+    /// <summary>
+    /// The party's number for the character the leader names. The leader is numbered as the models are (1 Shion,
+    /// 2 KOS-MOS, 3 chaos, 4 MOMO, 5 Jr., 6 Ziggy), the party's members as the battle numbers them (see
+    /// <see cref="CharacterName"/>).
+    /// </summary>
+    public static int PartyNumber(int leader) => leader switch { 1 => 3, 2 => 2, 3 => 1, 4 => 6, 5 => 7, 6 => 5, _ => leader };
+
+    /// <summary>The leader's number for a member of the party, the other way from <see cref="PartyNumber"/>.</summary>
+    public static int LeaderNumber(int member) => member switch { 3 => 1, 2 => 2, 1 => 3, 6 => 4, 7 => 5, 5 => 6, _ => member };
+
+    /// <summary>The party's number for the character that leads the party (Shion when none is set).</summary>
+    public int LeaderMember => PartyNumber(Leader > 0 ? Leader : 1);
+
+    /// <summary>The battle's table of units the characters start from, once the installation is read.</summary>
+    public RetailUnitTable? Units { get; set; }
+
+    /// <summary>The battle's technique names, numbered from one (index 0 names technique 1).</summary>
+    public string[]? TechniqueNames { get; set; }
+
+    /// <summary>The ethers' names and descriptions, numbered from one, or null when the installation holds none.</summary>
+    public RetailCatalog.EtherText[]? EtherTexts { get; set; }
+
+    /// <summary>The Tech Attacks' tables, once the installation is read.</summary>
+    public RetailTechTable? Techs { get; set; }
+
+    /// <summary>The techniques' names and descriptions, numbered from one, or null when the installation holds none.</summary>
+    public RetailCatalog.TechniqueText[]? TechniqueTexts { get; set; }
+
+    /// <summary>
+    /// The name of the character the battle numbers <paramref name="characterId"/>, as the battle overlay names its
+    /// characters' files (<c>pcPack</c>): the party's members are numbered so.
+    /// </summary>
+    public static string CharacterName(int characterId) => characterId switch
+    {
+        1 => "chaos",
+        2 => "KOS-MOS",
+        3 => "Shion",
+        5 => "Ziggy",
+        6 => "MOMO",
+        7 => "Jr.",
+        10 => "Virgil",
+        _ => $"Ally {characterId}",
+    };
+
+    /// <summary>
+    /// Returns the authoritative vitals for <paramref name="characterId"/>, numbered as the party's members are: a
+    /// character first met starts with the battle table's statistics for its number.
+    /// </summary>
     public CharacterVitals Vitals(int characterId)
     {
         if (_vitals.TryGetValue(characterId, out var existing)) return existing;
-        var created = characterId switch
+        var created = Units?.Numbered(characterId) is { } unit
+            ? new CharacterVitals(characterId, CharacterName(characterId), unit.Hp, unit.Ep, unit.Strength, unit.Vitality)
+            {
+                EtherAttack = unit.EtherAttack,
+                EtherDefense = unit.EtherDefense,
+                Dexterity = Units.Field(characterId, 0x0c, 1),
+                Evasion = Units.Field(characterId, 0x0d, 1),
+            }
+            : new CharacterVitals(characterId, CharacterName(characterId), 190, 50, 22, 10);
+        // dataPlUnitInit: a character's growth starts from the table's first eight marks.
+        if (Units?.Growth(characterId) is { } growth)
+            for (int stat = 0; stat < 8; stat++) created.Growth[stat] = growth[stat];
+        // dataPlUnitInit: and it has learnt the ethers the table starts it with.
+        if (Units != null) created.Ethers.AddRange(Units.Ethers(characterId));
+        // dataSpecInitGet: the Tech Attacks it starts with in its slots, each at the level tecinit starts it at.
+        if (Units != null)
         {
-            1 => new CharacterVitals(1, "Shion", 190, 50, 22, 10),
-            2 => new CharacterVitals(2, "KOS-MOS", 260, 40, 28, 12),
-            3 => new CharacterVitals(3, "chaos", 185, 55, 21, 10),
-            4 => new CharacterVitals(4, "MOMO", 160, 65, 18, 9),
-            5 => new CharacterVitals(5, "Jr.", 210, 45, 24, 11),
-            6 => new CharacterVitals(6, "Ziggy", 280, 30, 26, 14),
-            _ => new CharacterVitals(characterId, $"Ally {characterId}", 190, 50, 22, 10),
-        };
+            var specials = Units.Specials(characterId);
+            for (int slot = 0; slot < created.Specials.Length; slot++) created.Specials[slot] = specials[slot];
+            foreach (int technique in specials)
+                if (technique > 0 && !created.TechAttacks.ContainsKey(technique)) created.TechAttacks[technique] = TechAttack.Starting(Techs, technique);
+        }
         _vitals[characterId] = created;
         return created;
     }
@@ -298,6 +455,7 @@ public sealed class GameState
     public void Reset()
     {
         Array.Clear(_flags);
+        Array.Clear(_itemBoxes);
         Array.Clear(_party);
         Array.Clear(_registers);
         _items.Clear();
@@ -306,10 +464,13 @@ public sealed class GameState
         _vitals.Clear();
         _location = 0;
         _mask = 0;
-        Gold = 0;
+        // A new game's purse starts at 1000 (PartyDataInit), as the longplay's tutorial result shows it.
+        Gold = 1000;
+        PlaySeconds = 0;
         MenuLocked = false;
         ShootEnabled = true;
         ShootRange = 5f;
+        ShootHeightCheck = false;
         EvsReturn = null;
         RecoveryCount = 0;
         BattleParty = 0;
@@ -318,12 +479,83 @@ public sealed class GameState
     /// <summary>The place and entrance recorded in a saved game.</summary>
     public sealed record SavePoint(int Place, int Entrance);
 
-    /// <summary>Writes the authoritative game state and current place atomically to <paramref name="path"/>.</summary>
-    public void SaveTo(string path, int place, int entrance)
+    /// <summary>
+    /// What a save's entry in the Save and Load screens shows (FileSaveDataPush): the two lines of the place it was made
+    /// in, the leader's name and level, the time played, the money and the members.
+    /// </summary>
+    public sealed record SaveHeader(string First, string Second, string Leader, int Level, double Seconds, int Gold, int[] Members, RasterImage? Picture);
+
+    /// <summary>The size of a save's picture of the field, as its entry's picture box holds it.</summary>
+    public const int PictureWidth = 128, PictureHeight = 96;
+
+    /// <summary>
+    /// <paramref name="view"/> shrunk to a save's picture, each texel the mean of the view's texels under it, the
+    /// view's own 4:3 frame kept.
+    /// </summary>
+    private static string ShrinkPicture(RasterImage view)
+    {
+        var picture = new byte[PictureWidth * PictureHeight * 3];
+        for (int y = 0; y < PictureHeight; y++)
+            for (int x = 0; x < PictureWidth; x++)
+            {
+                int left = x * view.Width / PictureWidth, right = Math.Max(left + 1, (x + 1) * view.Width / PictureWidth);
+                int top = y * view.Height / PictureHeight, bottom = Math.Max(top + 1, (y + 1) * view.Height / PictureHeight);
+                for (int channel = 0; channel < 3; channel++)
+                {
+                    int sum = 0;
+                    for (int v = top; v < bottom; v++)
+                        for (int u = left; u < right; u++) sum += view.Pixels[(v * view.Width + u) * 4 + channel];
+                    picture[(y * PictureWidth + x) * 3 + channel] = (byte)(sum / ((right - left) * (bottom - top)));
+                }
+            }
+        return Convert.ToBase64String(picture);
+    }
+
+    /// <summary>A save's picture back from its stored texels.</summary>
+    private static RasterImage? GrowPicture(string? stored)
+    {
+        if (stored == null) return null;
+        var texels = Convert.FromBase64String(stored);
+        if (texels.Length != PictureWidth * PictureHeight * 3) return null;
+        var pixels = new byte[PictureWidth * PictureHeight * 4];
+        for (int i = 0; i < PictureWidth * PictureHeight; i++)
+        {
+            pixels[i * 4] = texels[i * 3];
+            pixels[i * 4 + 1] = texels[i * 3 + 1];
+            pixels[i * 4 + 2] = texels[i * 3 + 2];
+            pixels[i * 4 + 3] = 255;
+        }
+        return new RasterImage(PictureWidth, PictureHeight, RasterFormat.Rgba8, pixels);
+    }
+
+    /// <summary>Reads the header of the save at <paramref name="path"/>, or null when there is none or it cannot be read.</summary>
+    public static SaveHeader? ReadHeader(string path)
+    {
+        try
+        {
+            if (!File.Exists(path) || JsonNode.Parse(File.ReadAllText(path)) is not JsonObject document) return null;
+            var header = document["header"] as JsonObject;
+            var lines = header?["place"] as JsonArray;
+            return new SaveHeader((string?)lines?[0] ?? "", (string?)lines?[1] ?? "", (string?)header?["leader"] ?? "", (int?)header?["level"] ?? 0,
+                (double?)document["playSeconds"] ?? 0, (int?)document["gold"] ?? 0,
+                (header?["members"] as JsonArray)?.Select(member => (int?)member ?? 0).ToArray() ?? Array.Empty<int>(),
+                GrowPicture((string?)header?["picture"]));
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes the authoritative game state and current place atomically to <paramref name="path"/>, with the header its
+    /// entry shows; <paramref name="where"/> is the place's two lines as a save names them and <paramref name="view"/> the field the player saw.
+    /// </summary>
+    public void SaveTo(string path, int place, int entrance, (string First, string Second)? where = null, RasterImage? view = null)
     {
         var items = new JsonArray();
-        foreach (var (id, count) in _items)
-            items.Add(new JsonObject { ["id"] = id, ["count"] = count });
+        foreach (var (kind, id, count) in _items)
+            items.Add(new JsonObject { ["kind"] = kind, ["id"] = id, ["count"] = count });
         var registers = new JsonArray();
         foreach (int value in _registers) registers.Add(value);
         var mails = new JsonArray();
@@ -347,6 +579,14 @@ public sealed class GameState
                 ["ep"] = v.Ep,
                 ["atk"] = v.Attack,
                 ["def"] = v.Defense,
+                ["eatk"] = v.EtherAttack,
+                ["edef"] = v.EtherDefense,
+                ["dex"] = v.Dexterity,
+                ["eva"] = v.Evasion,
+                ["growth"] = new JsonArray(v.Growth.Select(g => (JsonNode)g).ToArray()),
+                ["ethers"] = new JsonArray(v.Ethers.Select(e => (JsonNode)e).ToArray()),
+                ["specials"] = new JsonArray(v.Specials.Select(t => (JsonNode)t).ToArray()),
+                ["tech_attacks"] = new JsonArray(v.TechAttacks.Select(t => (JsonNode)new JsonArray(t.Key, t.Value.Level, t.Value.Speed, t.Value.Wait, t.Value.Limit, t.Value.Used, t.Value.Defeated)).ToArray()),
                 ["weapon"] = v.Weapon,
                 ["weapon_bonus"] = v.WeaponBonus,
                 ["armor"] = v.Armor,
@@ -360,13 +600,23 @@ public sealed class GameState
             ["location"] = _location,
             ["mask"] = _mask,
             ["gold"] = Gold,
+            ["playSeconds"] = PlaySeconds,
             ["flags"] = Convert.ToBase64String(_flags),
+            ["item_boxes"] = Convert.ToBase64String(_itemBoxes),
             ["party"] = Convert.ToBase64String(_party),
             ["registers"] = registers,
             ["items"] = items,
             ["mail_flags"] = mails,
             ["ether_tecs"] = ethers,
             ["vitals"] = vitals,
+            ["header"] = new JsonObject
+            {
+                ["place"] = new JsonArray(where?.First ?? "", where?.Second ?? ""),
+                ["leader"] = Vitals(LeaderMember).Name,
+                ["level"] = Vitals(LeaderMember).Level,
+                ["members"] = new JsonArray(PartyMembers.Where(member => member.Character > 0).Select(member => (JsonNode)member.Character).ToArray()),
+                ["picture"] = view is { Format: RasterFormat.Rgba8 } && view.Pixels.Length >= view.Width * view.Height * 4 ? ShrinkPicture(view) : null,
+            },
             ["evs_return"] = EvsReturn is { } evs ? new JsonObject
             {
                 ["place"] = evs.Place,
@@ -404,14 +654,17 @@ public sealed class GameState
 
         Reset();
         Buffer.BlockCopy(flags, 0, _flags, 0, _flags.Length);
+        if (document["item_boxes"] is JsonValue boxes && Convert.FromBase64String((string)boxes!) is { } opened && opened.Length == _itemBoxes.Length)
+            Buffer.BlockCopy(opened, 0, _itemBoxes, 0, _itemBoxes.Length);
         Buffer.BlockCopy(party, 0, _party, 0, _party.Length);
         for (int i = 0; i < _registers.Length; i++) _registers[i] = (int)registers[i]!;
         _location = (int)document["location"]!;
         _mask = (int)document["mask"]!;
         Gold = (int)document["gold"]!;
+        PlaySeconds = document["playSeconds"] is JsonValue played ? (double)played : 0;
         if (document["items"] is JsonArray savedItems)
             foreach (var entry in savedItems)
-                AddItem((int)entry!["id"]!, (int)entry["count"]!);
+                AddItem((int)entry!["id"]!, (int)entry["count"]!, entry["kind"] is JsonValue kind ? (int)kind : ItemKind);
         if (document["mail_flags"] is JsonArray savedMails)
             foreach (var id in savedMails) _mailFlags.Add((int)id!);
         if (document["ether_tecs"] is JsonArray savedEthers)
@@ -430,6 +683,30 @@ public sealed class GameState
                 if (entry["max_ep"] != null) v.MaxEp = Math.Max(0, (int)entry["max_ep"]!);
                 if (entry["atk"] != null) v.Attack = Math.Max(1, (int)entry["atk"]!);
                 if (entry["def"] != null) v.Defense = Math.Max(0, (int)entry["def"]!);
+                if (entry["eatk"] != null) v.EtherAttack = Math.Max(0, (int)entry["eatk"]!);
+                if (entry["edef"] != null) v.EtherDefense = Math.Max(0, (int)entry["edef"]!);
+                if (entry["dex"] != null) v.Dexterity = Math.Max(0, (int)entry["dex"]!);
+                if (entry["eva"] != null) v.Evasion = Math.Max(0, (int)entry["eva"]!);
+                if (entry["growth"] is JsonArray savedGrowth)
+                    for (int stat = 0; stat < Math.Min(8, savedGrowth.Count); stat++) v.Growth[stat] = (int)savedGrowth[stat]!;
+                if (entry["ethers"] is JsonArray learnt)
+                {
+                    v.Ethers.Clear();
+                    foreach (var ether in learnt) v.Ethers.Add((int)ether!);
+                }
+                if (entry["specials"] is JsonArray savedSpecials)
+                    for (int slot = 0; slot < Math.Min(v.Specials.Length, savedSpecials.Count); slot++) v.Specials[slot] = (int)savedSpecials[slot]!;
+                if (entry["tech_attacks"] is JsonArray savedTechs)
+                {
+                    v.TechAttacks.Clear();
+                    foreach (var saved in savedTechs)
+                        if (saved is JsonArray { Count: >= 5 } fields)
+                            v.TechAttacks[(int)fields[0]!] = new TechAttack
+                            {
+                                Level = (int)fields[1]!, Speed = (int)fields[2]!, Wait = (int)fields[3]!, Limit = (int)fields[4]!,
+                                Used = fields.Count > 5 ? (int)fields[5]! : 0, Defeated = fields.Count > 6 ? (int)fields[6]! : 0,
+                            };
+                }
                 if (entry["weapon"] != null) v.Weapon = (string)entry["weapon"]!;
                 if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;
                 if (entry["armor"] != null) v.Armor = (string)entry["armor"]!;
@@ -514,6 +791,15 @@ public sealed class GameState
         }
     }
 
+    /// <summary>Whether item box <paramref name="serial"/> has been opened (xglFlagsGet1(0x79ec7 + serial)).</summary>
+    public bool ItemBoxOpened(int serial) => serial >= 0 && serial < ItemBoxCount && (_itemBoxes[serial >> 3] & (1 << (serial & 7))) != 0;
+
+    /// <summary>Marks item box <paramref name="serial"/> opened, as taskItemGet does when it gives what the box holds.</summary>
+    public void OpenItemBox(int serial)
+    {
+        if (serial >= 0 && serial < ItemBoxCount) _itemBoxes[serial >> 3] |= (byte)(1 << (serial & 7));
+    }
+
     /// <summary>
     /// The party's field a script names.
     /// </summary>
@@ -543,60 +829,66 @@ public sealed class GameState
     }
 
     /// <summary>
-    /// The items the party holds, and how many of each it holds.
+    /// The items the party holds, and how many of each, by the retail's kind of item (its dataBox lists: 0 the items,
+    /// 1 the weapons, 2 the armour, 3 the accessories, 10 the event items) and the item's number within its kind.
     /// </summary>
-    private readonly List<(int Item, int Count)> _items = new();
+    private readonly List<(int Kind, int Item, int Count)> _items = new();
 
-    /// <summary>
-    /// Gives the party an item, as the retail's own setter does: the party keeps as many of it as it is given.
-    /// </summary>
-    /// <param name="item">The number the script names the item with.</param>
+    /// <summary>The retail's kind of the ordinary items (dataItmBox), which the menus and the shop deal in.</summary>
+    public const int ItemKind = 0;
+
+    /// <summary>The retail's kind of the event items (dataEvtBox), such as the Mission Key.</summary>
+    public const int EventItemKind = 10;
+
+    /// <summary>The most of one item the party holds (dataBoxInc's 99).</summary>
+    private const int MostHeld = 99;
+
+    /// <summary>Gives the party <paramref name="count"/> of an item, up to the 99 the retail holds at most.</summary>
+    /// <param name="item">The item's number within its kind.</param>
     /// <param name="count">How many of it the party is given.</param>
-    public bool AddItem(int item, int count)
+    /// <param name="kind">The item's kind.</param>
+    public bool AddItem(int item, int count, int kind = ItemKind)
     {
         if (count <= 0) return false;
         for (int index = 0; index < _items.Count; index++)
-            if (_items[index].Item == item) { _items[index] = (item, _items[index].Count + count); return true; }
-        _items.Add((item, count));
+            if (_items[index].Kind == kind && _items[index].Item == item)
+            {
+                if (_items[index].Count >= MostHeld) return false;
+                _items[index] = (kind, item, Math.Min(MostHeld, _items[index].Count + count));
+                return true;
+            }
+        _items.Add((kind, item, Math.Min(MostHeld, count)));
         return true;
     }
 
-    /// <summary>
-    /// Takes an item away from the party, as the retail's own setter does.
-    /// </summary>
-    /// <param name="item">The number the script names the item with.</param>
+    /// <summary>Takes <paramref name="count"/> of an item away from the party, if it holds that many.</summary>
+    /// <param name="item">The item's number within its kind.</param>
     /// <param name="count">How many of it the party is to lose.</param>
-    public bool RemoveItem(int item, int count)
+    /// <param name="kind">The item's kind.</param>
+    public bool RemoveItem(int item, int count, int kind = ItemKind)
     {
         for (int index = 0; index < _items.Count; index++)
-            if (_items[index].Item == item)
+            if (_items[index].Kind == kind && _items[index].Item == item)
             {
                 if (_items[index].Count < count) return false;
-                _items[index] = (item, _items[index].Count - count);
+                _items[index] = (kind, item, _items[index].Count - count);
                 if (_items[index].Count == 0) _items.RemoveAt(index);
                 return true;
             }
         return false;
     }
 
-    /// <summary>
-    /// Whether the party holds as many of an item as the script asks for.
-    /// </summary>
-    /// <param name="item">The number the script names the item with.</param>
-    /// <param name="count">How many of it the party is to hold.</param>
-    /// <summary>Returns the quantity currently carried for <paramref name="item"/>.</summary>
-    public int ItemCount(int item)
+    /// <summary>How many of an item the party holds (dataBoxChk).</summary>
+    /// <param name="item">The item's number within its kind.</param>
+    /// <param name="kind">The item's kind.</param>
+    public int ItemCount(int item, int kind = ItemKind)
     {
-        for (int index = 0; index < _items.Count; index++)
-            if (_items[index].Item == item) return _items[index].Count;
+        foreach (var (held, number, count) in _items) if (held == kind && number == item) return count;
         return 0;
     }
 
-    public bool HasItem(int item, int count)
-    {
-        foreach (var (held, number) in _items) if (held == item && number >= count) return true;
-        return false;
-    }
+    /// <summary>Whether the party holds at least <paramref name="count"/> of an item.</summary>
+    public bool HasItem(int item, int count, int kind = ItemKind) => ItemCount(item, kind) >= count;
 
     /// <summary>
     /// Binds the natives the scripts call to read and write the flags and the party. A native the caller has already

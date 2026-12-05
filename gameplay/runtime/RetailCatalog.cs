@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Wol.Engine.Audio;
@@ -46,6 +47,7 @@ public sealed class RetailCatalog : IDisposable
     {
         _verified.Clear();
         _effects.Clear();
+        _fieldSounds.Clear();
         DisposeDisc();
         try
         {
@@ -90,7 +92,10 @@ public sealed class RetailCatalog : IDisposable
                 var faces = new Dictionary<string, string>();
                 if (entry["faces"] is JsonNode held)
                     foreach (var (character, face) in held.AsObject()) faces[character] = face!.GetValue<string>();
-                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces);
+                var motions = new Dictionary<int, string>();
+                if (entry["motions"] is JsonNode packs)
+                    foreach (var (buffer, pack) in packs.AsObject()) motions[int.Parse(buffer, CultureInfo.InvariantCulture)] = pack!.GetValue<string>();
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "");
             }
             Places = loaded;
 
@@ -116,6 +121,17 @@ public sealed class RetailCatalog : IDisposable
         }
     }
 
+    /// <summary>The field set's sound <paramref name="number"/> as the game's own driver plays it; empty when it has none.</summary>
+    public byte[] FieldSound(int number)
+    {
+        string name = Installation.SystemSounds.FieldAsset(number);
+        if (!_assets.ContainsKey(name)) return Array.Empty<byte>();
+        if (!_fieldSounds.TryGetValue(number, out var wav)) _fieldSounds[number] = wav = File.ReadAllBytes(Asset(name));
+        return wav;
+    }
+
+    private readonly Dictionary<int, byte[]> _fieldSounds = new();
+
     /// <summary>Resolves an installed asset, rejecting it unless its SHA-256 digest matches the manifest.</summary>
     public string Asset(string name)
     {
@@ -135,6 +151,10 @@ public sealed class RetailCatalog : IDisposable
 
     public string? InstalledPath(string name) => _assets.ContainsKey(name) ? Asset(name) : null;
     public bool HasAsset(string name) => _assets.ContainsKey(name);
+
+    /// <summary>The small movie a screen plays, by its number; null when the installation holds none.</summary>
+    public byte[]? ScreenMovie(int number) =>
+        HasAsset(RetailInstallation.ScreenMovieAsset(number)) ? File.ReadAllBytes(Asset(RetailInstallation.ScreenMovieAsset(number))) : null;
 
     public EffectDefinition? Effect(int number)
     {
@@ -223,6 +243,384 @@ public sealed class RetailCatalog : IDisposable
     }
 
     public byte[]? Skeleton(string name) => InstalledPath($"actor/{name}/skeleton") is { } path ? File.ReadAllBytes(path) : null;
+    /// <summary>The battle's table of starting statistics, as the disc holds it, or null when it is not installed.</summary>
+    /// <summary>The enemies' names, line n − 1 naming unit n, or null when the installation holds none.</summary>
+    public string[]? EnemyNames() => InstalledPath("battle/enemies") is { } path ? File.ReadAllLines(path) : null;
+
+    /// <summary>
+    /// Where the battle's places stand, by place number: x toward the enemies and z across, as the battle overlay's
+    /// table holds them; null when the installation holds none.
+    /// </summary>
+    /// <summary>
+    /// The effect decoration <paramref name="kind"/> (0 or 1, decoEffCall's second operand, which reads the row's word
+    /// after the character plus the kind) of character <paramref name="character"/> plays, or 0: a special's charge
+    /// (scenarioBatExecPhase20, with motion 40) is kind 1, Shion's 2504 (deso04), which holds no camera, so the longplay
+    /// keeps the command view while she charges (944.3–945.27 s).
+    /// </summary>
+    /// <summary>
+    /// Whether effect <paramref name="effect"/> dims the battle while it plays (scSetAmbient): the installation lists the
+    /// effects srsAnalyzeEftNo counts so, Shion's specials and combos (7 to 14) among them but not her techniques.
+    /// </summary>
+    public bool Dims(int effect) => InstalledPath("battle/dimming") is { } path
+        && File.ReadLines(path).Contains(effect.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    public int Decoration(int character, int kind) => kind is 0 or 1 && InstalledPath("battle/decorations") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split(' ')).Where(row => row.Length == 3 && row[0] == character.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            .Select(row => int.Parse(row[kind + 1], System.Globalization.CultureInfo.InvariantCulture)).FirstOrDefault()
+        : 0;
+
+    /// <summary>
+    /// The size of each kind of object the player can break (GetPartsSize's table): the shape its distance is measured
+    /// to, 1 a circle and 2 a box, and its half width, height and half depth; empty before schema 66.
+    /// </summary>
+    public (int Shape, System.Numerics.Vector3 Size)[] BreakableSizes() => InstalledPath("breakable_sizes") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts =>
+        {
+            var size = parts[1].Split(' ').Select(word => float.Parse(word, CultureInfo.InvariantCulture)).ToArray();
+            return (int.Parse(parts[0], CultureInfo.InvariantCulture), new System.Numerics.Vector3(size[0], size[1], size[2]));
+        }).ToArray()
+        : Array.Empty<(int, System.Numerics.Vector3)>();
+
+    /// <summary>
+    /// The same table's flags a trap of each kind gives its unit (which hit the enemies it reaches) and the effect it
+    /// bursts into, as the trap set-up reads them from kind 127 on; empty before schema 86.
+    /// </summary>
+    public (int Hits, int Effect)[] BreakableTraps() => InstalledPath("breakable_sizes") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts =>
+        {
+            if (parts.Length < 3) return (0, -1);
+            var words = parts[2].Split(' ');
+            return (int.Parse(words[0], CultureInfo.InvariantCulture), int.Parse(words[1], CultureInfo.InvariantCulture));
+        }).ToArray()
+        : Array.Empty<(int, int)>();
+
+    /// <summary>
+    /// Where each part of a map kept apart stands, by its number: its place and its turn about y in degrees; empty for a
+    /// map with none, and before schema 88.
+    /// </summary>
+    public Dictionary<int, (System.Numerics.Vector3 Position, float Yaw)> MapParts(string map)
+    {
+        var parts = new Dictionary<int, (System.Numerics.Vector3, float)>();
+        if (InstalledPath($"map/{map}/parts") is not { } path) return parts;
+        foreach (var line in File.ReadAllLines(path))
+        {
+            var fields = line.Split('\t');
+            var at = fields[1].Split(' ').Select(word => float.Parse(word, CultureInfo.InvariantCulture)).ToArray();
+            parts[int.Parse(fields[0], CultureInfo.InvariantCulture)] = (new System.Numerics.Vector3(at[0], at[1], at[2]), float.Parse(fields[2], CultureInfo.InvariantCulture));
+        }
+        return parts;
+    }
+
+    /// <summary>The enemy presets of the set a place loads (<see cref="FieldPlace.Enemies"/>); empty when it has none.</summary>
+    public EnemyPreset[] EnemyPresets(string set) => set.Length > 0 && InstalledPath("enemies/" + set) is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(word => new EnemyPreset(
+            float.Parse(word[0], CultureInfo.InvariantCulture), float.Parse(word[1], CultureInfo.InvariantCulture),
+            float.Parse(word[2], CultureInfo.InvariantCulture), float.Parse(word[3], CultureInfo.InvariantCulture),
+            float.Parse(word[4], CultureInfo.InvariantCulture), int.Parse(word[5], CultureInfo.InvariantCulture),
+            int.Parse(word[6], CultureInfo.InvariantCulture), int.Parse(word[7], CultureInfo.InvariantCulture),
+            float.Parse(word[8], CultureInfo.InvariantCulture), float.Parse(word[9], CultureInfo.InvariantCulture))).ToArray()
+        : Array.Empty<EnemyPreset>();
+
+    /// <summary>
+    /// The face each character (line n − 1 for character n) shows on a save: sprite table 4's entry (menu_save_face_n), as
+    /// MenuFaceEpidGet names it; empty before schema 65.
+    /// </summary>
+    public int[] SaveFaces() => InstalledPath("menu_save_faces") is { } path
+        ? File.ReadAllLines(path).Select(line => int.Parse(line, CultureInfo.InvariantCulture)).ToArray()
+        : Array.Empty<int>();
+
+    /// <summary>
+    /// The map a number names (<c>Runtime.setLocation</c>'s MapChange2 loads it), or an empty name where the retail
+    /// has none or the installation predates schema 72.
+    /// </summary>
+    public string MapOfNumber(int number)
+    {
+        if (number < 0 || InstalledPath("map_numbers") is not { } path) return "";
+        string[] names = File.ReadAllLines(path);
+        return number < names.Length ? names[number] : "";
+    }
+
+    /// <summary>
+    /// The number the retail names a map by (its index in the table at 0x362858, which <c>command_loadmap</c> searches),
+    /// or −1 where the table has no such map or the installation predates schema 72.
+    /// </summary>
+    public int NumberOfMap(string map)
+    {
+        if (map.Length == 0 || InstalledPath("map_numbers") is not { } path) return -1;
+        return Array.IndexOf(File.ReadAllLines(path), map);
+    }
+
+    /// <summary>The field menu's entries and their help lines, as the retail lists them, or null before schema 45.</summary>
+    public (string Name, string Help)[]? MenuEntries() => InstalledPath("menu_entries") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Where(parts => parts.Length == 2).Select(parts => (parts[0], parts[1])).ToArray()
+        : null;
+
+    /// <summary>
+    /// The Ether screen's words as the retail has them: its title, the suffixes its steps add to it ("/Use"), its entries,
+    /// its points' label, each entry's help line and the end of the first one, which names the member between them.
+    /// </summary>
+    /// <summary>
+    /// The Characters screen's words: its title, its entries and each one's help, the points' labels (T.Pts, E.Pts and
+    /// S.Pts) and the stats' (Str, Vit, Eatk, Edef, Dex, Eva and Agl).
+    /// </summary>
+    /// <summary>The Characters screen's words; Pick is the help of the step that picks the member, Lead its square's hint.</summary>
+    public sealed record CharsMenuText(string Title, string[] Entries, string[] Help, string[] Points, string[] Stats, string Pick, string Lead);
+
+    public CharsMenuText? CharsMenu() => InstalledPath("menu_chars") is { } path && File.ReadAllLines(path) is { Length: >= 7 } lines
+        ? new CharsMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3].Split('\t'), lines[4].Split('\t'), lines[5], lines[6])
+        : null;
+
+    /// <summary>
+    /// The Save screen's words: its title and the cards' suffixes for it, the cards to choose from (the last is Cancel)
+    /// and their band, the helps, the question and its answers, and the list's words. The card messages end with
+    /// <see cref="Notice"/> after the card's name; <see cref="LevelLabel"/> is "Shion:Lv", whose name the leader's replaces.
+    /// </summary>
+    public sealed record SaveMenuText(string Title, string[] Suffixes, string[] Cards, string Select, string PickCard, string Checking,
+        string Notice, string PickFile, string Overwrite, string NewData, string Saving, string Complete, string Question, string[] Answers,
+        string Busy, string NewFile, string LevelLabel, string Number, string Time, string Money);
+
+    /// <summary>The Save screen's words, or null before schema 58.</summary>
+    public SaveMenuText? SaveMenu()
+    {
+        if (InstalledPath("menu_save") is not { } path || File.ReadAllLines(path) is not { Length: >= 18 } l) return null;
+        string Joined(string line) => line.Replace('\t', '\n');
+        var words = l[17].Split('\t');
+        return new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
+            l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
+    }
+
+    /// <summary>An object Unit_CreateUwamono draws: its model, and where its part 1 stands when it has one (the item box's lid's hinge).</summary>
+    public readonly record struct UwamonoModel(string Name, System.Numerics.Vector3? Hinge);
+
+    /// <summary>
+    /// The models of the objects Unit_CreateUwamono draws, in the retail's table's order (0 to 3 MU_001 to MU_004, 4
+    /// the item box, 5 the save symbol, 6 the shop symbol, 7 the second item box, 8 to 13 MU_009 to MU_014), with no
+    /// name where none.
+    /// </summary>
+    public UwamonoModel[] UwamonoModels() => _uwamonoModels ??= InstalledPath("uwamono_models") is { } path
+        ? File.ReadAllLines(path).Select(line =>
+        {
+            var fields = line.Split('\t');
+            var at = fields.Length > 1 ? fields[1].Split(' ').Select(word => float.Parse(word, CultureInfo.InvariantCulture)).ToArray() : null;
+            return new UwamonoModel(fields[0], at is { Length: 3 } ? new System.Numerics.Vector3(at[0], at[1], at[2]) : null);
+        }).ToArray()
+        : Array.Empty<UwamonoModel>();
+
+    private UwamonoModel[]? _uwamonoModels;
+
+    /// <summary>
+    /// The name of item <paramref name="number"/> of kind <paramref name="kind"/> (GetItemName: 0 items, 1 to 3 the
+    /// equipment tables, 10 event items), or "" when the installation names none.
+    /// </summary>
+    public string ItemName(int kind, int number)
+    {
+        _itemNames ??= InstalledPath("items") is { } path
+            ? File.ReadLines(path).Select(line => line.Split('\t')).Where(fields => fields.Length == 3)
+                .ToDictionary(fields => (int.Parse(fields[0], CultureInfo.InvariantCulture), int.Parse(fields[1], CultureInfo.InvariantCulture)), fields => fields[2])
+            : new Dictionary<(int, int), string>();
+        return _itemNames.GetValueOrDefault((kind, number), "");
+    }
+
+    private Dictionary<(int Kind, int Number), string>? _itemNames;
+
+    /// <summary>What an item box holds (karakama/itembox.dat's 8-byte record): the item's kind, number and count, and the gold.</summary>
+    public readonly record struct ItemBoxContents(int Kind, int Item, int Count, int Gold);
+
+    /// <summary>What item box <paramref name="serial"/> holds, as taskItemGet reads it, or null when the installation holds no such box.</summary>
+    public ItemBoxContents? ItemBox(int serial)
+    {
+        _itemBoxes ??= InstalledPath("itembox") is { } path ? File.ReadAllBytes(path) : Array.Empty<byte>();
+        int at = serial * 8;
+        if (serial < 0 || at + 8 > _itemBoxes.Length) return null;
+        return new ItemBoxContents(_itemBoxes[at], _itemBoxes[at + 1], _itemBoxes[at + 2], BitConverter.ToInt32(_itemBoxes, at + 4));
+    }
+
+    private byte[]? _itemBoxes;
+
+    /// <summary>The two lines a save shows for the place it was made in, by the place's map ("MC_VOK25"), or null.</summary>
+    public (string First, string Second)? SavePlace(string map)
+    {
+        if (map.Length == 0 || InstalledPath("save_places") is not { } path) return null;
+        foreach (string line in File.ReadLines(path))
+            if (line.Split('\t') is { Length: >= 3 } parts && parts[0] == map) return (parts[1], parts[2]);
+        return null;
+    }
+
+    /// <summary>
+    /// The Ether screen's words: its title, its steps' suffixes, its entries, its points' label, their help and the help's
+    /// end; then the Use E.Pts step's: its Evolve and Transfer suffixes, its menu's entries, their help (a line each) and
+    /// the line that refuses a step short of E.Pts; and the help of the step that first picks the member.
+    /// </summary>
+    public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd,
+        string[] PointSteps, string[] PointEntries, string[] PointHelp, string NotEnough, string Pick);
+
+    /// <summary>The Ether screen's words, or null before schema 96.</summary>
+    public EtherMenuText? EtherMenu() => InstalledPath("menu_ether") is { } path && File.ReadAllLines(path) is { Length: >= 13 } lines
+        ? new EtherMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3], lines[4].Split('\t'), lines[5],
+            lines[6].Split('\t'), lines[7].Split('\t'), new[] { lines[8], lines[9], lines[10] }.Select(help => help.Replace('\t', '\n')).ToArray(), lines[11], lines[12])
+        : null;
+
+    /// <summary>The Ether screen's tree: each character's first ethers and each ether's evolutions, or null before schema 62.</summary>
+    public RetailEtherTree? EtherTree()
+    {
+        if (InstalledPath("ether_tree") is not { } path || File.ReadAllLines(path) is not { Length: > 1 } lines) return null;
+        int[] Ethers(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
+        return new RetailEtherTree(lines[0].Split('\t').Select(Ethers).ToArray(), lines.Skip(1).Select(Ethers).ToArray());
+    }
+
+    /// <summary>The main menu's formation cube's surfaces (its floor's and its marker's), or null when none are installed.</summary>
+    public RetailMenuFormation.Surface[]? FormationSurfaces() => InstalledPath("menu_formation") is { } path
+        ? File.ReadAllLines(path).Where(line => line.Length > 0).Select(line =>
+        {
+            var fields = line.Split('\t');
+            var corners = fields.Skip(2).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            return new RetailMenuFormation.Surface(fields[0], fields[1],
+                corners.Select(c => new System.Numerics.Vector3(c[0], c[1], c[2])).ToArray(),
+                corners.Select(c => new System.Numerics.Vector3(c[3], c[4], c[5])).ToArray(),
+                corners.Select(c => new System.Numerics.Vector2(c[6], c[7])).ToArray());
+        }).ToArray()
+        : null;
+
+    public (float X, float Z)[]? BattlePlaces() => InstalledPath("battle/places") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(row => (
+            float.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture),
+            float.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture))).ToArray()
+        : null;
+
+    /// <summary>The model each battle unit is drawn with, by unit number (empty where none), or null when none is installed.</summary>
+    public string[]? BattleModels() => InstalledPath("battle/models") is { } path ? File.ReadAllLines(path) : null;
+
+    /// <summary>
+    /// The model weapon <paramref name="weapon"/> is drawn with (dataPackWpnMdlNameGet), as an actor's name under
+    /// <c>weapon/</c>, or null when the battle names no model for it or none is installed.
+    /// </summary>
+    public string? WeaponModel(int weapon)
+    {
+        if (InstalledPath("battle/weapons") is not { } path) return null;
+        foreach (string line in File.ReadAllLines(path))
+            if (line.Split(' ') is [var number, var name] && number == weapon.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                foreach (string kind in new[] { "pc", "enemy", "robo" })
+                    if (HasAsset($"actor/weapon/{kind}/{name}")) return $"weapon/{kind}/{name}";
+        return null;
+    }
+
+    /// <summary>
+    /// The monster sets of the battles fought on map <paramref name="map"/>: the AI file the battle overlay's table
+    /// names for that map (its default file for map 0); null when the table does not name the map or none is installed.
+    /// </summary>
+    /// <summary>The number of the AI file the battles on map <paramref name="map"/> use, or −1 when the table names none.</summary>
+    public int MonsterSetsFile(int map)
+    {
+        if (map == 0) return RetailMonsterSets.DefaultFile;
+        if (InstalledPath("battle/think_maps") is not { } table) return -1;
+        string[] maps = File.ReadAllLines(table);
+        for (int index = 0; index < maps.Length; index++)
+            if (maps[index] == map.ToString(System.Globalization.CultureInfo.InvariantCulture)) return index;
+        return -1;
+    }
+
+    public RetailMonsterSets? MonsterSets(int map)
+    {
+        int file = map == 0 ? RetailMonsterSets.DefaultFile : -1;
+        if (InstalledPath("battle/think_maps") is { } table)
+        {
+            string[] maps = File.ReadAllLines(table);
+            for (int index = 0; index < maps.Length; index++)
+                if (map != 0 && maps[index] == map.ToString(System.Globalization.CultureInfo.InvariantCulture)) { file = index; break; }
+        }
+        if (file < 0) return null;
+        return InstalledPath($"battle/think/{file:000}") is { } path ? new RetailMonsterSets(File.ReadAllBytes(path)) : null;
+    }
+
+    /// <summary>The battle's technique names, numbered from one, or null when the installation holds none.</summary>
+    public string[]? TechniqueNames() => InstalledPath("battle/techniques") is { } path ? File.ReadAllLines(path) : null;
+
+    /// <summary>A technique's name and the lines of its description (its targets, then its effect).</summary>
+    public readonly record struct TechniqueText(string Name, string[] Description);
+
+    /// <summary>Each technique's name and description, by technique number less one, or null when none are installed (schema 52).</summary>
+    public TechniqueText[]? TechniqueTexts() => InstalledPath("battle/technique_texts") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(fields => new TechniqueText(fields[0], fields.Skip(1).Where(field => field.Length > 0).ToArray())).ToArray()
+        : null;
+
+    /// <summary>The Tech Attacks' tables, or null when they are not installed (schema 52).</summary>
+    public RetailTechTable? TechTable() => InstalledPath("battle/tecdata") is { } data && InstalledPath("battle/tecinit") is { } init
+        ? new RetailTechTable(File.ReadAllBytes(data), File.ReadAllBytes(init))
+        : null;
+
+    /// <summary>
+    /// The Tech Attacks screen's words: its title and its Use T.Pts step's suffix, its entries, each entry's help (its
+    /// lines), its labels (T.Pts, List, Far, Near, Wait, Speed, Tech, the empty cost and UpOK), the improvement's lines
+    /// (the level that can be raised, then what each of level, speed and wait does), the lack of T.Pts, the limit's end,
+    /// the question a choice asks, the window that asks it (its title, then its answers) and the words that join a row's
+    /// name to what it changes to; then the Set step's help for the HI and LW slots, and its refusals (each one's lines):
+    /// a LW speed in a HI slot, that and the wrong range, and the wrong range alone.
+    /// </summary>
+    public sealed record TechMenuText(string Title, string Step, string[] Entries, string[][] Help, string[] Labels, string[] Improvements, string Short, string Limit, string Question, string[] Select, string Changed, string[] SlotHelp, string[][] Refusals);
+
+    public TechMenuText? TechMenu() => InstalledPath("menu_tech") is { } path && File.ReadAllLines(path) is { Length: >= 17 } lines
+        ? new TechMenuText(lines[0], lines[1], lines[2].Split('\t'), new[] { lines[3].Split('\t'), lines[4].Split('\t'), lines[5].Split('\t') },
+            lines[6].Split('\t'), lines[7].Split('\t'), lines[8], lines[9], lines[10], lines[11].Split('\t'), lines[12], lines[13].Split('\t'), new[] { lines[14].Split('\t'), lines[15].Split('\t'), lines[16].Split('\t') })
+        : null;
+
+    /// <summary>An ether's name and the lines of its description (its targets, then its effect).</summary>
+    public readonly record struct EtherText(string Name, string[] Description);
+
+    /// <summary>The ethers' names and descriptions, numbered from one, or null when the installation holds none.</summary>
+    public EtherText[]? EtherTexts() => InstalledPath("battle/ethers") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
+        : null;
+
+    public RetailUnitTable? Units() => InstalledPath("battle/units") is { } path ? new RetailUnitTable(File.ReadAllBytes(path)) : null;
+    /// <summary>The battle's motion pack for the unit whose model is <paramref name="model"/> (yamamoto/mot), or null.</summary>
+    /// <remarks>An enemy's pack is named for its whole model (fema_001); a character's for the first four letters of it (shio).</remarks>
+    public byte[]? BattleMotionPack(string model)
+    {
+        string name = model[(model.LastIndexOf('/') + 1)..];
+        string? path = InstalledPath($"battle/motion/{name}") ?? (name.Length > 4 ? InstalledPath($"battle/motion/{name[..4]}") : null);
+        return path != null ? File.ReadAllBytes(path) : null;
+    }
+
+    private readonly Dictionary<string, (RetailMotion.Pack? Pack, byte[]? Timing)> _battleMotions = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How long battle motion number <paramref name="motion"/> (from 1) of the unit whose model is <paramref name="model"/>
+    /// runs, and the frames in it at which it strikes, all at 30 frames a second; null when the installation holds no
+    /// such motion.
+    /// </summary>
+    /// <remarks>
+    /// The timing table (dataMtdRead) opens with the offset of its index: pairs of a motion number and the offset of its
+    /// cues, ended by a zero. A motion's cues are a kind, a count and that many frames, ended by a zero kind; kind 1 is a
+    /// strike (calcHitMotChk), kind 2 draws the unit's weapon (scenarioMtd, spWepDispOn) and kind 3 puts it away.
+    /// </remarks>
+    public (int Frames, int[] Hits, int[] Draws, int[] Stows)? BattleMotionTiming(string model, int motion)
+    {
+        string name = model[(model.LastIndexOf('/') + 1)..];
+        if (!_battleMotions.TryGetValue(name, out var held))
+        {
+            string? timing = InstalledPath($"battle/motion/{name}.timing") ?? (name.Length > 4 ? InstalledPath($"battle/motion/{name[..4]}.timing") : null);
+            held = (BattleMotionPack(model) is { } bytes ? new RetailMotion.Pack(bytes) : null, timing != null ? File.ReadAllBytes(timing) : null);
+            _battleMotions[name] = held;
+        }
+        if (held.Pack is not { } pack || motion < 1 || motion > pack.Count || pack.Motions[motion - 1] is not { } curve) return null;
+        var hits = new List<int>();
+        var draws = new List<int>();
+        var stows = new List<int>();
+        if (held.Timing is { Length: >= 2 } table)
+        {
+            short Half(int at) => at >= 0 && at + 2 <= table.Length ? BitConverter.ToInt16(table, at) : (short)0;
+            for (int index = Half(0) & ~1; Half(index) != 0; index += 4)
+            {
+                if (Half(index) != motion) continue;
+                for (int cue = Half(index + 2) & ~1; Half(cue) != 0; cue += 4 + 2 * Math.Max(0, (int)Half(cue + 2)))
+                    if ((Half(cue) switch { 1 => hits, 2 => draws, 3 => stows, _ => null }) is { } cues)
+                        for (int frame = 0; frame < Half(cue + 2); frame++) cues.Add(Half(cue + 4 + 2 * frame));
+                break;
+            }
+        }
+        return (curve.Frames, hits.ToArray(), draws.ToArray(), stows.ToArray());
+    }
+
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public byte[]? StageCamera(string stage, string name) => InstalledPath($"camera/{stage}/{name}") is { } path ? File.ReadAllBytes(path) : null;
     public string StageScript(string name) => File.ReadAllText(Asset($"script/{name}"));
@@ -230,6 +628,7 @@ public sealed class RetailCatalog : IDisposable
     public string Locators(string name) => File.ReadAllText(Asset($"map/{name}.locators"));
     public string Cameras(string name) => File.ReadAllText(Asset($"map/{name}.cameras"));
     public string Groups(string name) => File.ReadAllText(Asset($"map/{name}.groups"));
+    public string Lights(string name) => File.ReadAllText(Asset($"map/{name}.lights"));
 
     public void Dispose()
     {

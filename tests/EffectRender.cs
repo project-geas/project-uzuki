@@ -66,6 +66,7 @@ public partial class EffectRender : Node
             };
             field.AddChild(ground);
             var samples = new List<(string Blend, Vector2 At)>();
+            var blends = new HashSet<Node>();
             int blend = 0;
             foreach (string name in new[] { "mix", "add", "subtract" })
             {
@@ -73,10 +74,12 @@ public partial class EffectRender : Node
                 {
                     Texture = texture,
                     PixelSize = 0.1f,
-                    Position = new Vector3((blend - 1) * 1.2f, 1.6f, 0),
+                    // Below the effect, whose smoke rises over the top of the picture.
+                    Position = new Vector3((blend - 1) * 1.2f, -1.6f, 0),
                     MaterialOverride = field.PictureMaterial(texture, name),
                 };
                 field.AddChild(sprite);
+                blends.Add(sprite);
                 samples.Add((name, camera.UnprojectPosition(sprite.Position)));
                 blend++;
             }
@@ -104,7 +107,8 @@ public partial class EffectRender : Node
             while (stack.Count > 0)
             {
                 var cur = stack.Pop();
-                if (cur is Sprite3D found && found.Visible) sprites.Add(found);
+                // The samples of the blends are the scene's own, not the effect's.
+                if (cur is Sprite3D found && found.Visible && !blends.Contains(found)) sprites.Add(found);
                 foreach (Node child in cur.GetChildren()) stack.Push(child);
             }
             if (sprites.Count == 0) throw new InvalidOperationException("The effect drew no picture.");
@@ -136,7 +140,16 @@ public partial class EffectRender : Node
                     throw new InvalidOperationException($"The picture of the effect should be {picture3.Size.X * basis.X} units wide, not {width}.");
             }
 
-            drawn.SavePng(output);
+            // An HDR 2D canvas holds linear light (the pictures are measured in it); the screen receives it sRGB-encoded,
+            // so the picture is saved encoded.
+            using (var shown = (Image)drawn.Duplicate())
+            {
+                if (GetViewport().UseHdr2D)
+                    for (int y = 0; y < shown.GetHeight(); y++)
+                        for (int x = 0; x < shown.GetWidth(); x++)
+                            shown.SetPixel(x, y, shown.GetPixel(x, y).LinearToSrgb());
+                shown.SavePng(output);
+            }
 
             // The blends of the engine's vocabulary are told apart: the additive picture is brighter than the plain
             // one over the grey ground, and the subtractive one is darker.

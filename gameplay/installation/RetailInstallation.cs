@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+using Wol.Engine.Imaging;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -22,7 +23,16 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 17;
+    public const int Schema = 96;
+
+    /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
+    private const string ScreenMoviePrefix = "movie/small/mvs";
+
+    /// <summary>The asset the installation holds a screen's small movie under, by the movie's number.</summary>
+    public static string ScreenMovieAsset(int number) => $"screen_movie_{number:0000}";
+
+    /// <summary>The motions the menu's models stand in (MenuFileNameGet's kind 3, file 1: data\motion\mtn_meqp.fpk).</summary>
+    public const string MenuMotions = "mtn_meqp";
     public const string ManifestName = "manifest.json";
 
     /// <summary>
@@ -121,6 +131,18 @@ public sealed class RetailInstallation
                     files[asset] = installed;
                 }
 
+                progress("Installing the screens' movies…");
+                // The small movies the retail plays on its screens: a map unit of the screen model names one by 20000
+                // and its number (SCE01002's control room shows mvs0042, the Vector screen, on six of them).
+                foreach (string member in data.Paths)
+                {
+                    if (!member.StartsWith(ScreenMoviePrefix, StringComparison.Ordinal) || !member.EndsWith(".ipu", StringComparison.Ordinal)) continue;
+                    string asset = ScreenMovieAsset(int.Parse(member[ScreenMoviePrefix.Length..^".ipu".Length], System.Globalization.CultureInfo.InvariantCulture));
+                    string installed = asset + ".ipu";
+                    File.WriteAllBytes(Path.Combine(stage, installed), data.Read(member));
+                    files[asset] = installed;
+                }
+
                 progress("Converting the title screen…");
                 if (!_host.ConvertJpegToPng(data.Read("title.jpg"), MovieWidth, MovieHeight, Path.Combine(stage, "title_background.png")))
                     throw new InvalidDataException("The title picture does not match the retail disc.");
@@ -138,13 +160,356 @@ public sealed class RetailInstallation
                 files["system_font_metrics"] = "system_font.json";
                 _host.SavePng(systemFont.PausePicture(executable), Path.Combine(stage, "pause_picture.png"));
                 files["pause_picture"] = "pause_picture.png";
+                // The field menu's entries (12-byte rows from 0x36c2d8, a name first, ending at an empty one) and each one's
+                // help line (pointers from 0x36c298), as the main menu lists them.
+                var menuEntries = new List<string>();
+                for (uint entry = 0; entry < 16; entry++)
+                {
+                    uint name = BitConverter.ToUInt32(executable.Data(0x36c2d8 + entry * 12, 4));
+                    if (name == 0 || executable.String(name).Length == 0) break;
+                    menuEntries.Add($"{executable.String(name)}\t{executable.String(BitConverter.ToUInt32(executable.Data(0x36c298 + entry * 4, 4)))}");
+                }
+                File.WriteAllLines(Path.Combine(stage, "menu_entries.txt"), menuEntries);
+                files["menu_entries"] = "menu_entries.txt";
+                // The face each character's save shows (MenuFaceEpidGet's second table, 0x4c5218: a halfword a character from
+                // 1, sprite table 4's entry in its low byte), a line a character.
+                // The sizes of the objects the player can break (GetPartsSize's table at 0x36e000, a record of 0x30 a
+                // kind): the shape their distance is measured to (1 a circle, 2 a box) and their half width, height and
+                // half depth, a line a kind until the table ends. Then the flags a trap of the kind gives its unit and the
+                // effect it bursts into (the record's words at 0x20 and 0x24): the trap set-up (0x2c58d0) reads them from
+                // kind 127 on, its models 0x7001 to 0x7004 the kinds 127 to 130 and the rest kind 131.
+                var breakableSizes = new List<string>();
+                for (uint kind = 0; kind < 256; kind++)
+                {
+                    byte[] record = executable.Data(0x36e000 + kind * 0x30, 0x30);
+                    if (record[0] is not (1 or 2)) break;
+                    breakableSizes.Add(FormattableString.Invariant(
+                        $"{record[0]}\t{BitConverter.ToSingle(record, 0x10)} {BitConverter.ToSingle(record, 0x14)} {BitConverter.ToSingle(record, 0x18)}\t{BitConverter.ToInt32(record, 0x20)} {BitConverter.ToInt32(record, 0x24)}"));
+                }
+                File.WriteAllLines(Path.Combine(stage, "breakable_sizes.txt"), breakableSizes);
+                files["breakable_sizes"] = "breakable_sizes.txt";
+                // The maps by their numbers (a pointer to each one's name from 0x362858, a map's number its index, ending at a
+                // null pointer): Runtime.setLocation's MapChange2 loads the map its number names. A number the retail left
+                // without a map has an empty line.
+                var mapNumbers = new List<string>();
+                for (uint number = 0; number < 1024; number++)
+                {
+                    uint name = BitConverter.ToUInt32(executable.Data(0x362858 + number * 4, 4));
+                    if (name == 0) break;
+                    mapNumbers.Add(executable.String(name));
+                }
+                File.WriteAllLines(Path.Combine(stage, "map_numbers.txt"), mapNumbers);
+                files["map_numbers"] = "map_numbers.txt";
+                File.WriteAllLines(Path.Combine(stage, "menu_save_faces.txt"),
+                    Enumerable.Range(0, 12).Select(character => (BitConverter.ToUInt16(executable.Data(0x4c5218 + (uint)character * 2, 2)) & 0xff).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                files["menu_save_faces"] = "menu_save_faces.txt";
+                // The Ether screen's words, from its table at 0x36dc00: the title, the suffixes its steps add to it, its
+                // entries and its points' label (after a control byte); then its entries' help lines (pointers from
+                // 0x4c7dc8) and the "." that ends "Utilize Ether available to Shion".
+                string Pointed(uint at) => executable.String(BitConverter.ToUInt32(executable.Data(at, 4)));
+                File.WriteAllLines(Path.Combine(stage, "menu_ether.txt"), new[]
+                {
+                    Pointed(0x36dc00),
+                    string.Join('\t', Pointed(0x36dc04), Pointed(0x36dc08), Pointed(0x36dc0c)),
+                    Pointed(0x36dc18).Replace('\n', '\t'),
+                    Pointed(0x36dc28).TrimStart('\x01'),
+                    string.Join('\t', Pointed(0x4c7dc8), Pointed(0x4c7dcc), Pointed(0x4c7dd0), Pointed(0x4c7dd4)),
+                    Pointed(0x4c7dd8),
+                    // The Use E.Pts step's: the suffixes its Evolve and Transfer add to the title, its menu's entries, their
+                    // help (pointers from 0x4c7e50, a help's lines split by tabs) and the line that refuses a step short of E.Pts.
+                    string.Join('\t', Pointed(0x36dc10), Pointed(0x36dc14)),
+                    Pointed(0x36dc1c).Replace('\n', '\t'),
+                    Pointed(0x4c7e50).Replace('\n', '\t'),
+                    Pointed(0x4c7e54).Replace('\n', '\t'),
+                    Pointed(0x4c7e58).Replace('\n', '\t'),
+                    Pointed(0x4c7fa0),
+                    // The help of the step that first picks the member (MenuEtherInfoMain's table at 0x4db278).
+                    Pointed(0x4db278),
+                });
+                files["menu_ether"] = "menu_ether.txt";
+                // The ether tree (EtherTreeObjectSet): each character's first ethers, up to four bytes a character at
+                // 0x36dd90 (chaos, KOS-MOS, Shion, 4, Ziggy, MOMO, Jr.), then each ether's up to three evolutions,
+                // endou/ether/etree.bin's four bytes an ether.
+                var roots = new List<string>();
+                for (int character = 0; character < 7; character++)
+                    roots.Add(string.Join(',', executable.Data(0x36dd90u + (uint)(4 * character), 4).Where(ether => ether != 0)));
+                var etherTree = data.Read("endou/ether/etree.bin");
+                var evolutions = new List<string> { string.Join('\t', roots) };
+                for (int at = 0; at + 4 <= etherTree.Length; at += 4)
+                    evolutions.Add(string.Join(',', etherTree.Skip(at).Take(3).Where(ether => ether != 0)));
+                File.WriteAllLines(Path.Combine(stage, "ether_tree.txt"), evolutions);
+                files["ether_tree"] = "ether_tree.txt";
+                // The Tech Attacks screen's words: its title and the step's suffix, its entries, their help (pointers from
+                // 0x4c8a70, a help's lines split at its line breaks), its labels (from 0x4db440, after their control
+                // bytes), the improvements' lines (pointers from 0x4c8b98), the question a choice asks, the window that
+                // asks it (its title and answers, from 0x4db438 and 0x4db428) and the line that names the change (0x4c8bb0);
+                // then the Set step's help for the HI and LW slots and its three refusals: a LW speed in a HI slot, that
+                // and the wrong range, and the wrong range alone (from 0x4c8c20).
+                string Lines(string text) => text.TrimStart('\n').Replace('\n', '\t');
+                File.WriteAllLines(Path.Combine(stage, "menu_tech.txt"), new[]
+                {
+                    executable.String(0x4c88b0),
+                    executable.String(0x4c88a0),
+                    Lines(executable.String(0x4c8ec0)),
+                    Lines(Pointed(0x4c8a70)),
+                    Lines(Pointed(0x4c8a74)),
+                    Lines(Pointed(0x4c8a78)),
+                    string.Join('\t', new uint[] { 0x4db440, 0x4db458, 0x4db460, 0x4db468, 0x4db470, 0x4db478, 0x4db480, 0x4db488, 0x4db490 }
+                        .Select(at => executable.String(at).TrimStart('\x01'))),
+                    string.Join('\t', Pointed(0x4c8b98), Lines(Pointed(0x4c8b9c)), Lines(Pointed(0x4c8ba0)), Lines(Pointed(0x4c8ba4))),
+                    Pointed(0x4c8ba8),
+                    Pointed(0x4c8bac),
+                    executable.String(0x4c8ed8),
+                    executable.String(0x4db438) + "\t" + Lines(executable.String(0x4db428)),
+                    executable.String(0x4c8bb0),
+                    executable.String(0x4c8c20) + "\t" + executable.String(0x4c8c50),
+                    Lines(executable.String(0x4c8c88)),
+                    Lines(executable.String(0x4c8cd0)),
+                    Lines(executable.String(0x4c8d40)),
+                });
+                files["menu_tech"] = "menu_tech.txt";
+                // The Characters screen's words: its title, its entries and their help (pointers from 0x4c5920), the
+                // points' labels and the stats' labels (from 0x4dadd8, after their control bytes), then the step that picks
+                // the member (its help at 0x4c5c78) and its square button's hint (0x4c6550, after its full-width colon).
+                File.WriteAllLines(Path.Combine(stage, "menu_chars.txt"), new[]
+                {
+                    executable.String(0x4c3608),
+                    Lines(executable.String(0x4c608c)),
+                    string.Join('\t', Pointed(0x4c5920), Pointed(0x4c5924), Pointed(0x4c5928)),
+                    string.Join('\t', new uint[] { 0x4dade8, 0x4dade0, 0x4dadd8 }.Select(at => executable.String(at).TrimStart('\x01'))),
+                    string.Join('\t', new uint[] { 0x4dae38, 0x4dae30, 0x4dae28, 0x4dae20, 0x4dae18, 0x4dae10, 0x4dae08 }.Select(at => executable.String(at).TrimStart('\x01'))),
+                    executable.String(0x4c5c78),
+                    new string(executable.String(0x4c6550).SkipWhile(letter => !char.IsLetter(letter)).ToArray()),
+                });
+                files["menu_chars"] = "menu_chars.txt";
+                // The Save screen's words, a line each (a word's own lines split by tabs): its title, the cards' suffixes
+                // for the title, the card list and its band, the helps (choose a card, checking, the notice that ends
+                // the card messages, choose a file, overwrite, new data, saving, complete), the question and its answers,
+                // "Saving...", "New file", the leader's level label, and the list's "No.", "Time" and "Money".
+                {
+                    string Split(string text) => text.TrimStart('\n').Replace('\n', '\t');
+                    string Bare(uint at) => new string(executable.String(at).Where(letter => letter >= ' ').ToArray()).Trim();
+                    File.WriteAllLines(Path.Combine(stage, "menu_save.txt"), new[]
+                    {
+                        executable.String(0x4daa18),
+                        string.Join('\t', executable.String(0x4c3ad0), executable.String(0x4c3ab8)),
+                        string.Join('\t', executable.String(0x4c4858), executable.String(0x4c4870), executable.String(0x4daa58)),
+                        executable.String(0x4daa60),
+                        executable.String(0x4c3e00),
+                        executable.String(0x4c3dc0),
+                        Split(executable.String(0x4c3d58)),
+                        executable.String(0x4c3eb0),
+                        executable.String(0x4c3f38),
+                        Split(executable.String(0x4c3ef8)),
+                        executable.String(0x4c3fa0),
+                        Bare(0x4c3f88),
+                        executable.String(0x4c4848),
+                        Split(executable.String(0x4db428)),
+                        executable.String(0x4c48a8),
+                        executable.String(0x4c48c8),
+                        executable.String(0x4c48b8),
+                        string.Join('\t', executable.String(0x4daa78), Bare(0x4daa70), Bare(0x4daa68)),
+                    });
+                    files["menu_save"] = "menu_save.txt";
+                    // The places a save names (MenuSaveMapNameGet: data\endou\savemap.bin, 0x46 bytes a place, its two
+                    // lines at 0 and 0x21 and its map's number at 0x42), each kept by its map's name (MapGetName: the
+                    // number's hundreds pick a list from 0x362dd8, its rest the name in it).
+                    var savemap = data.Read("endou/savemap.bin");
+                    uint Word(uint at) => BitConverter.ToUInt32(executable.Data(at, 4));
+                    var savePlaces = new List<string>();
+                    for (int at = 0; at + 0x46 <= savemap.Length; at += 0x46)
+                    {
+                        int number = BitConverter.ToInt16(savemap, at + 0x42);
+                        string Line(int from) => System.Text.Encoding.Latin1.GetString(savemap, from, 0x21).Split('\0')[0].Replace("##", "#");
+                        uint list = 0x362dd8 + 8 * (uint)(number / 100);
+                        if (number <= 0 || number % 100 >= Word(list + 4)) continue;
+                        savePlaces.Add(string.Join('\t', executable.String(Word(Word(list) + 4 * (uint)(number % 100))), Line(at), Line(at + 0x21)));
+                    }
+                    File.WriteAllLines(Path.Combine(stage, "save_places.txt"), savePlaces);
+                    files["save_places"] = "save_places.txt";
+                }
+                // The battle's status panels, as the battle overlay draws them from its sheet.
+                byte[] battleOverlay = disc.ReadFile(BattleOverlay);
+                foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                foreach (var (name, picture) in BattleCursorPictures(new RetailSheet(data.Read(BattleCursorSheet), _host.Graphics), _host.Graphics))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                Directory.CreateDirectory(Path.Combine(stage, "battle"));
+                File.WriteAllLines(Path.Combine(stage, "battle", "techniques.txt"), TechniqueNames(battleOverlay));
+                files["battle/techniques"] = "battle/techniques.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "technique_texts.txt"), TechniqueTexts(battleOverlay));
+                files["battle/technique_texts"] = "battle/technique_texts.txt";
+                // The Tech Attacks' tables, kept as the disc holds them: each character's costs (tecdata) and the levels
+                // it starts with (tecinit).
+                foreach (string table in new[] { "tecdata", "tecinit" })
+                {
+                    File.WriteAllBytes(Path.Combine(stage, "battle", table + ".bin"), data.Read($"endou/tec/{table}.bin"));
+                    files[$"battle/{table}"] = $"battle/{table}.bin";
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "ethers.txt"), EtherNames(battleOverlay));
+                files["battle/ethers"] = "battle/ethers.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "enemies.txt"), EnemyNames(battleOverlay));
+                files["battle/enemies"] = "battle/enemies.txt";
+                // The items' names and what each item box holds: GetItemName's kinds 0 to 3 from the battle overlay's
+                // tables, the event items (kind 10) from karakama/evtitem.dat, and the boxes' contents
+                // (karakama/itembox.dat, kept as the disc holds it).
+                File.WriteAllLines(Path.Combine(stage, "items.txt"), ItemNames(battleOverlay, data.Read("karakama/evtitem.dat")));
+                files["items"] = "items.txt";
+                File.WriteAllBytes(Path.Combine(stage, "itembox.bin"), data.Read("karakama/itembox.dat"));
+                files["itembox"] = "itembox.bin";
+                // Where a battle's units stand: posTbl (0xa3dcf0, dataPosTblGet) holds 36 rows of 32 bytes, x, y, z and w as
+                // floats and the battle line as a halfword; the party stands at a row mirrored. And the character each
+                // unit is drawn with: cidChgTbl (0xa3e258, dataCidGet), a halfword for each of the 196 units, which the
+                // retail's model table names as a script's model id does (0x4501 enemy/fema/fema_001, 2 char/pc/kosmos).
+                var battlePlaces = new List<string>();
+                for (int row = 0; row < 36; row++)
+                {
+                    int at = OverlayOffset(battleOverlay, 0xa3dcf0 + row * 32);
+                    battlePlaces.Add(string.Join(' ', BitConverter.ToSingle(battleOverlay, at).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        BitConverter.ToSingle(battleOverlay, at + 8).ToString("R", System.Globalization.CultureInfo.InvariantCulture),
+                        BitConverter.ToInt16(battleOverlay, at + 16).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "places.txt"), battlePlaces);
+                files["battle/places"] = "battle/places.txt";
+                var battleNames = RetailNames.Read(executable);
+                var characters = new List<string>();
+                for (int unit = 0; unit < 196; unit++)
+                {
+                    string model = ModelOf(data, battleNames, BitConverter.ToUInt16(battleOverlay, OverlayOffset(battleOverlay, 0xa3e258 + unit * 2)));
+                    characters.Add(model.Length > 0 ? model[..^RetailNames.ModelExtension.Length] : "");
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "models.txt"), characters);
+                files["battle/models"] = "battle/models.txt";
+                // The weapons' models: the table at 0xa3ebb8 (dataPackWpnMdlNameGet) pairs a weapon's number with its
+                // model's name, a word each, up to a zero number; a line here for each, the number and then the name.
+                var weaponModels = new List<string>();
+                for (int pair = 0; ; pair++)
+                {
+                    int at = OverlayOffset(battleOverlay, 0xa3ebb8 + pair * 8);
+                    uint number = BitConverter.ToUInt32(battleOverlay, at), name = BitConverter.ToUInt32(battleOverlay, at + 4);
+                    if (number == 0) break;
+                    int text = OverlayOffset(battleOverlay, (int)name), end = text;
+                    while (end < battleOverlay.Length && battleOverlay[end] != 0) end++;
+                    weaponModels.Add($"{number} {System.Text.Encoding.ASCII.GetString(battleOverlay, text, end - text)}");
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "weapons.txt"), weaponModels);
+                files["battle/weapons"] = "battle/weapons.txt";
+
+                // The battle maps' AI files, which hold each map's monster sets: thinkMapGet (0xa1ced8) finds the file
+                // whose number is the index of the battle map in its table at 0xa3e8e8 (100 words); file 0 serves the
+                // battles of maps the table does not name.
+                Directory.CreateDirectory(Path.Combine(stage, "battle", "think"));
+                var battleMaps = new List<string>();
+                for (int index = 0; index < 100; index++)
+                {
+                    int map = BitConverter.ToInt32(battleOverlay, OverlayOffset(battleOverlay, 0xa3e8e8 + index * 4));
+                    battleMaps.Add(map.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    string member = $"yamamoto/think/think{index:000}.bin";
+                    if (index != Wol.Games.Saga.Runtime.RetailMonsterSets.DefaultFile && map == 0) continue;
+                    var think = data.Read(member);
+                    _ = new Wol.Games.Saga.Runtime.RetailMonsterSets(think);
+                    File.WriteAllBytes(Path.Combine(stage, "battle", "think", $"{index:000}.bin"), think);
+                    files[$"battle/think/{index:000}"] = $"battle/think/{index:000}.bin";
+                    // The file's code, translated: each monster set's own code and each member's, as the battle starts them.
+                    var thinkEntries = new List<(string, int)>();
+                    int setTable = BitConverter.ToUInt16(think, 0);
+                    for (int set = 0; setTable + set * 10 + 10 <= think.Length && BitConverter.ToUInt16(think, setTable + set * 10) != 0; set++)
+                    {
+                        int at = setTable + set * 10;
+                        if (BitConverter.ToUInt16(think, at + 4) is var code and > 0) thinkEntries.Add(($"set{set}", code));
+                        for (int unit = BitConverter.ToUInt16(think, at), number = 0; unit + 8 <= think.Length && BitConverter.ToUInt16(think, unit) != 0; unit += 8, number++)
+                            if (BitConverter.ToUInt16(think, unit + 4) is var ai and > 0) thinkEntries.Add(($"set{set}.member{number}", ai));
+                    }
+                    File.WriteAllText(Path.Combine(stage, "battle", "think", $"{index:000}.json"), ThinkTranslation.Translate($"think{index:000}", think, thinkEntries).ToJsonString());
+                    files[$"battle/think/{index:000}.flows"] = $"battle/think/{index:000}.json";
+                }
+                // The battle maps' cameras: a battle map's third section (at the offset in its fifth word) is a think
+                // program whose head names (its first halfword) a zero-ended list of camera sets, each a zero-ended list of (camera event,
+                // code offset) pairs, which camEventExec runs as the battle asks for each event.
+                Directory.CreateDirectory(Path.Combine(stage, "battle", "camera"));
+                for (int number = 0; number < 100; number++)
+                {
+                    string mapFile = $"yamamoto/map/map{number:000}.bin";
+                    if (!data.Contains(mapFile)) continue;
+                    byte[] map = data.Read(mapFile);
+                    if (map.Length < 0x14 || BitConverter.ToUInt32(map, 0) < 3) continue;
+                    int start = (int)BitConverter.ToUInt32(map, 0x10);
+                    if (start <= 0 || start >= map.Length) continue;
+                    byte[] camera = map[start..];
+                    var cameraEntries = new List<(string, int)>();
+                    // The program's own start, which camInitExec runs as the battle begins: the map's lights and colour.
+                    if (BitConverter.ToUInt16(camera, 2) is var init and > 0) cameraEntries.Add(("init", init));
+                    int cameraSets = BitConverter.ToUInt16(camera, 0);
+                    for (int set = 0; cameraSets + set * 2 + 2 <= camera.Length && BitConverter.ToUInt16(camera, cameraSets + set * 2) is var list and > 0; set++)
+                        for (int pair = list; pair + 4 <= camera.Length && BitConverter.ToUInt16(camera, pair) is var cameraEvent and > 0; pair += 4)
+                            cameraEntries.Add(($"set{set}.event{cameraEvent}", BitConverter.ToUInt16(camera, pair + 2)));
+                    File.WriteAllBytes(Path.Combine(stage, "battle", "camera", $"{number:000}.bin"), camera);
+                    files[$"battle/camera/{number:000}"] = $"battle/camera/{number:000}.bin";
+                    File.WriteAllText(Path.Combine(stage, "battle", "camera", $"{number:000}.json"), ThinkTranslation.Translate($"camera{number:000}", camera, cameraEntries).ToJsonString());
+                    files[$"battle/camera/{number:000}.flows"] = $"battle/camera/{number:000}.json";
+                }
+                File.WriteAllLines(Path.Combine(stage, "battle", "think_maps.txt"), battleMaps);
+                files["battle/think_maps"] = "battle/think_maps.txt";
+                // The field's radar: the panel and the two bars that frame it, as GameRadarDraw draws them.
+                foreach (var (name, picture) in RadarPictures(new RetailSheet(data.Read(RadarSheet), _host.Graphics), _host.Graphics))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                // The battle's result screen: the menu sheet's windows, lettering and portraits.
+                foreach (var (name, picture) in ResultPictures(new RetailSheet(data.Read(MenuSheet), _host.Graphics), _host.Graphics))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                // The help panel's grid, from the menus' second sheet: the executable's sprite tables (0x36cd18) cut it at 0, 208,
+                // 384 by 48, with the grey palette (CBP 0xfdb00, the sheet's byte 0x36c00).
+                var windowParts = new RetailSheet(data.Read(MenuPartsSheet), _host.Graphics).DecodePsmt8(_host.Graphics, 0, 16, 1024, 256, 0x36c00)
+                    ?? throw new InvalidDataException("The menus' second sheet does not match the retail disc.");
+                var grid = new byte[384 * 48 * 4];
+                for (int row = 0; row < 48; row++) Buffer.BlockCopy(windowParts.Pixels, ((208 + row) * 1024) * 4, grid, row * 384 * 4, 384 * 4);
+                _host.SavePng(new RasterImage(384, 48, RasterFormat.Rgba8, grid), Path.Combine(stage, "menu_help_grid.png"));
+                files["menu_help_grid"] = "menu_help_grid.png";
+                // The ether tree's pictures, from the same sheet in the light palette (CBP 0xfde00, byte 0x37800), as the
+                // sprite table 0x12 cuts them: the three tiles 38 by 48 from 0, 0, the lamp 13 by 16 at 160, 0 and the
+                // cursor's frame 46 by 56 at 114, 0.
+                var lightParts = new RetailSheet(data.Read(MenuPartsSheet), _host.Graphics).DecodePsmt8(_host.Graphics, 0, 16, 1024, 256, 0x37800)
+                    ?? throw new InvalidDataException("The menus' second sheet does not match the retail disc.");
+                foreach (var (name, x, y, width, height) in new[]
+                {
+                    ("ether_tile_0", 0, 0, 38, 48), ("ether_tile_1", 38, 0, 38, 48), ("ether_tile_2", 76, 0, 38, 48),
+                    ("ether_lamp", 160, 0, 13, 16), ("ether_cursor", 114, 0, 46, 56),
+                })
+                {
+                    var cut = new byte[width * height * 4];
+                    for (int row = 0; row < height; row++) Buffer.BlockCopy(lightParts.Pixels, ((y + row) * 1024 + x) * 4, cut, row * width * 4, width * 4);
+                    _host.SavePng(new RasterImage(width, height, RasterFormat.Rgba8, cut), Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
 
                 progress("Rendering the system sounds with the game's sound driver…");
                 byte[] libsd = disc.ReadFile("IOP/LIBSD.IRX"), ssd = disc.ReadFile("IOP/SSD.IRX");
                 byte[] bank = data.Read("sound/sed/REGIST.SWD"), sequences = data.Read("sound/sed/REGIST.SED");
                 foreach (var (number, asset) in SystemSounds.Title)
                 {
-                    File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, bank, sequences, number));
+                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, bank, sequences, number);
+                    if (wav.Length == 0) throw new InvalidDataException($"System sound {number} is silent.");
+                    File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
+                    files[asset] = asset + ".wav";
+                }
+                byte[] fieldBank = data.Read(SystemSounds.FieldSet + ".SWD"), fieldSequences = data.Read(SystemSounds.FieldSet + ".SED");
+                foreach (int number in SystemSounds.Numbers(fieldSequences))
+                {
+                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, fieldBank, fieldSequences, number);
+                    if (wav.Length == 0) continue;
+                    string asset = SystemSounds.FieldAsset(number);
+                    File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
                     files[asset] = asset + ".wav";
                 }
 
@@ -180,19 +545,27 @@ public sealed class RetailInstallation
 
                 progress("Translating the opening's scene scripts…");
                 var library = new[] { new ScriptPackage(data.Read("base.evt")), new ScriptPackage(data.Read("system.evt")) };
+                // The parts of the maps the scripts hide or show by number, by the script, which the maps keep apart.
+                var stageParts = new Dictionary<string, IReadOnlyCollection<int>>(StringComparer.Ordinal);
                 foreach (var (set, member, asset) in OpeningScenes)
                 {
                     var translation = new SceneTranslation(Path.GetFileNameWithoutExtension(member), new ScriptPackage(sets[set].Read(member)), library);
                     File.WriteAllText(Path.Combine(stage, asset + ".json"), translation.Document.ToJsonString());
                     files[asset] = asset + ".json";
+                    stageParts[Path.GetFileNameWithoutExtension(member)] = translation.StageParts;
                 }
 
                 progress("Reading the game's places…");
                 var names = RetailNames.Read(executable);
                 var places = new JsonObject();
+                var enemySets = new SortedSet<string>(StringComparer.Ordinal);
                 var maps = new SortedSet<string>(StringComparer.Ordinal);
+                // The scripts of the places that show each map: the parts they hide by number are the map's own.
+                var mapScripts = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
                 // The stage scripts the places run.
                 var scripts = new SortedSet<string>(StringComparer.Ordinal);
+                // The motion packs the places load for their actors (loadmot), installed under their own names.
+                var placeMotions = new SortedSet<string>(StringComparer.Ordinal);
                 // The models of the disc, by the file they are in.
                 var models = new SortedSet<string>(StringComparer.Ordinal);
                 // The model the retail's table names by each id a script may name it by.
@@ -247,24 +620,112 @@ public sealed class RetailInstallation
                     {
                         ["map"] = place.Map,
                         ["stage"] = place.Stage,
+                        ["enemies"] = place.Enemies,
                         ["actors"] = new JsonArray(held.Select(name => (JsonNode)name).ToArray()),
                         ["faces"] = faces,
                     };
+                    var motions = new JsonObject();
+                    foreach (var (buffer, pack) in place.Motions)
+                    {
+                        if (!data.Contains($"motion/{pack}.fpk")) continue;
+                        motions[buffer.ToString(System.Globalization.CultureInfo.InvariantCulture)] = pack;
+                        placeMotions.Add(pack);
+                    }
+                    if (motions.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["motions"] = motions;
                     if (place.Map.Length > 0) maps.Add(place.Map);
+                    if (place.Enemies.Length > 0 && data.Contains($"matumoto/{place.Enemies}.dat")) enemySets.Add(place.Enemies);
+                    if (place.Map.Length > 0 && place.Stage.Length > 0)
+                    {
+                        if (!mapScripts.TryGetValue(place.Map, out var shown)) mapScripts[place.Map] = shown = new SortedSet<string>(StringComparer.Ordinal);
+                        shown.Add(place.Stage);
+                    }
                 }
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
+                // The enemy presets each place loads (Enemy_LoadPreset: a count, then a record of 0x50 an enemy, which the
+                // enemy's argument 0x2c picks), a line a record: Enemy_Init gives the enemy its distances, speed, sight,
+                // radius, kind of behaviour and its counts from it.
+                foreach (string set in enemySets)
+                {
+                    byte[] presets = data.Read($"matumoto/{set}.dat");
+                    var lines = new List<string>();
+                    for (int at = 4, index = 0, count = BitConverter.ToInt32(presets, 0); index < count && at + 0x50 <= presets.Length; index++, at += 0x50)
+                        lines.Add(FormattableString.Invariant(
+                            $"{BitConverter.ToSingle(presets, at + 0x04)} {BitConverter.ToSingle(presets, at + 0x0c)} {BitConverter.ToSingle(presets, at + 0x10)} {BitConverter.ToSingle(presets, at + 0x14)} {BitConverter.ToSingle(presets, at + 0x1c)} {presets[at + 0x2e]} {BitConverter.ToUInt16(presets, at + 0x24)} {BitConverter.ToInt16(presets, at + 0x30)} {BitConverter.ToSingle(presets, at)} {BitConverter.ToSingle(presets, at + 0x08)}"));
+                    Directory.CreateDirectory(Path.Combine(stage, "enemies"));
+                    File.WriteAllLines(Path.Combine(stage, "enemies", set + ".txt"), lines);
+                    files["enemies/" + set] = $"enemies/{set}.txt";
+                }
                 files["places"] = "places.json";
                 File.WriteAllText(Path.Combine(stage, "models.json"), new JsonObject { ["schema"] = 1, ["models"] = registry }.ToJsonString());
                 files["models"] = "models.json";
 
-                progress("Converting the game's maps…");
+                progress("Converting the game's battle maps…");
                 var normals = RetailModel.Normals(executable);
-                foreach (string map in maps)
-                    ConvertMap(_host, data, normals, map, stage, files);
+                // The battle maps' own floors: a battle map's first section (at the offset in its third word) is the
+                // model the battle stands on, and its second (at the offset in its fourth word) the sheet it is drawn
+                // with. Each is installed as the map BMnnn.
+                for (int number = 0; number < 100; number++)
+                {
+                    string mapFile = $"yamamoto/map/map{number:000}.bin";
+                    if (!data.Contains(mapFile)) continue;
+                    byte[] battleMap = data.Read(mapFile);
+                    if (battleMap.Length < 0x14 || BitConverter.ToUInt32(battleMap, 0) < 3) continue;
+                    int model = (int)BitConverter.ToUInt32(battleMap, 0x8), sheet = (int)BitConverter.ToUInt32(battleMap, 0xc);
+                    if (model <= 0 || sheet <= model || sheet >= battleMap.Length) continue;
+                    int sheetEnd = (int)BitConverter.ToUInt32(battleMap, 0x10) is var camera && camera > sheet && camera <= battleMap.Length ? camera : battleMap.Length;
+                    WriteMapModel(_host, RetailModel.Convert(battleMap[model..sheet], normals),
+                        new RetailSheet(battleMap[sheet..sheetEnd], _host.Graphics), $"BM{number:000}", stage, files);
+                }
+
+                // The models of the objects Unit_CreateUwamono's kinds draw (the table at 0x4c9f20 that its loader reads
+                // data\obj\muobj\<name>.lex and .xtx from): the item boxes, the save and shop symbols and the rest, a
+                // line each in the table's order, empty where the disc holds none. A model of more than one part names,
+                // after a tab, where its part 1 stands: the item box's lid turns about it.
+                var uwamono = new List<string>();
+                for (uint entry = 0; entry < 14; entry++)
+                {
+                    string name = executable.String(BitConverter.ToUInt32(executable.Data(0x4c9f20 + 4 * entry, 4)));
+                    string file = name.Replace('\\', '/')["data/".Length..] + RetailNames.ModelExtension;
+                    if (!data.Contains(file)) { uwamono.Add(""); continue; }
+                    models.Add(file);
+                    string line = Asset(file);
+                    if (RetailModel.PartOrigin(ArxArchive.Extract(data.Read(file)), 1) is { } hinge)
+                        line += FormattableString.Invariant($"\t{hinge.X} {hinge.Y} {hinge.Z}");
+                    uwamono.Add(line);
+                }
+                File.WriteAllLines(Path.Combine(stage, "uwamono_models.txt"), uwamono);
+                files["uwamono_models"] = "uwamono_models.txt";
 
                 progress("Converting the game's models…");
                 foreach (string model in models)
                     ConvertActor(_host, data, normals, model, Asset(model), stage, files, faceSheets.GetValueOrDefault(model));
+                // The main menu's formation cubes (MenuTairetuLoad): the floor (endou/poly/tai00) and the marker (tai01), each a
+                // model with its own sheet. The menu draws them itself, from their triangles and pictures.
+                var formation = new System.Text.StringBuilder();
+                foreach (var (part, name) in new[] { ("tai00", "floor"), ("tai01", "marker") })
+                {
+                    var converted = RetailModel.Convert(ArxArchive.Extract(data.Read($"endou/poly/{part}.lex")), normals);
+                    var sheet = new RetailSheet(ArxArchive.Extract(data.Read($"endou/poly/{part}.xtx")), _host.Graphics);
+                    foreach (var surface in converted.Surfaces)
+                    {
+                        string picture = surface.TextureName.Length > 0 ? $"menu_formation_{name}" : "";
+                        if (picture.Length > 0)
+                        {
+                            _host.SavePng(sheet.Picture(surface.Texture), Path.Combine(stage, picture + ".png"));
+                            files[picture] = picture + ".png";
+                        }
+                        formation.Append(name).Append('\t').Append(picture);
+                        for (int vertex = 0; vertex < surface.Vertices.Count; vertex++)
+                        {
+                            var (at, normal, uv) = (surface.Vertices[vertex], surface.Normals[vertex], surface.Uv[vertex]);
+                            formation.Append('\t').Append(string.Join(' ', new[] { at.X, at.Y, at.Z, normal.X, normal.Y, normal.Z, uv.X, uv.Y }
+                                .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
+                        }
+                        formation.Append('\n');
+                    }
+                }
+                File.WriteAllText(Path.Combine(stage, "menu_formation.txt"), formation.ToString());
+                files["menu_formation"] = "menu_formation.txt";
 
                 progress("Translating the game's stage scripts…");
                 Directory.CreateDirectory(Path.Combine(stage, "script"));
@@ -282,6 +743,7 @@ public sealed class RetailInstallation
                     File.WriteAllText(Path.Combine(stage, "script", script + ".json"), translation.Document.ToJsonString());
                     files[$"script/{script}"] = $"script/{script}.json";
                     foreach (int number in translation.Effects) effects.Add(number);
+                    stageParts[script] = translation.StageParts;
                     // The motions of the script: the pack the script's characters play their motions from. The pack is
                     // packed the way the retail's own files are.
                     string pack = $"mtnpack/{script}.fpk";
@@ -295,7 +757,18 @@ public sealed class RetailInstallation
                     if (archive.Contains(volume))
                         ExtractStageCameras(ArxArchive.Extract(archive.Read(volume)), script, stage, files);
                 }
-                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf" })
+
+                progress("Converting the game's maps…");
+                // After the scripts: a map keeps apart the parts they hide or show.
+                foreach (string map in maps)
+                {
+                    var parts = new SortedSet<int>();
+                    foreach (string script in mapScripts.GetValueOrDefault(map) ?? new SortedSet<string>())
+                        if (stageParts.TryGetValue(script, out var named)) parts.UnionWith(named);
+                    ConvertMap(_host, data, normals, map, stage, files, parts);
+                }
+
+                foreach (string packName in new[] { "shion_cf", "kosmos_cf", "ziggy_cf", "momo_cf", "chaos_cf", "jr_cf", MenuMotions }.Union(placeMotions))
                 {
                     string member = $"motion/{packName}.fpk";
                     if (!data.Contains(member)) continue;
@@ -304,8 +777,89 @@ public sealed class RetailInstallation
                     files[$"motion/{packName}"] = motion;
                 }
 
+                // The battle's table: each character's starting statistics, the AGWS' and the enemies', as the battle
+                // overlay reads them. It is kept as the disc holds it and read by the game state.
+                {
+                    var table = data.Read(Wol.Games.Saga.Runtime.RetailUnitTable.Member);
+                    var units = new Wol.Games.Saga.Runtime.RetailUnitTable(table);
+                    // Each technique plays an effect of the same table the scripts name theirs from (scenarioEffCall).
+                    for (int technique = 1; technique <= units.TechniqueCount; technique++)
+                        if (units.Effect(technique) > 0) effects.Add(units.Effect(technique));
+                    // The effects a unit leaves the battle in (sefCnvDeathEffectNo): def004 to def012 and the bosses' own.
+                    for (int death = 2603; death < 2612; death++) effects.Add(death);
+                    // The effects a member's special starts with (decoEffCall): the table at 0xa3d6e0 names a character
+                    // and its two (kinds 0 and 1), three words a row until a zero; Shion's charge before Lightning Blast, kind 1, is 2504.
+                    var decorations = new List<string>();
+                    for (int row = 0; ; row++)
+                    {
+                        int at = OverlayOffset(battleOverlay, 0xa3d6e0 + row * 12);
+                        int character = BitConverter.ToInt32(battleOverlay, at);
+                        if (character == 0) break;
+                        int first = BitConverter.ToInt32(battleOverlay, at + 4), second = BitConverter.ToInt32(battleOverlay, at + 8);
+                        effects.Add(first);
+                        effects.Add(second);
+                        decorations.Add($"{character} {first} {second}");
+                    }
+                    File.WriteAllLines(Path.Combine(stage, "battle", "decorations.txt"), decorations);
+                    files["battle/decorations"] = "battle/decorations.txt";
+                    // The effects that dim the battle while they play, a number a line.
+                    File.WriteAllLines(Path.Combine(stage, "battle", "dimming.txt"),
+                        RetailEffect.Dimming(executable).Select(effect => effect.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                    files["battle/dimming"] = "battle/dimming.txt";
+                    for (int boss = 151; boss <= 186; boss++) effects.Add(Wol.Games.Saga.Runtime.BattleSession.BossDeathEffect(boss));
+                    // The field's aim cursor (DrawActiveCursol): 0x2e2 round what can be shot, 0x2e3 round the aimed one.
+                    effects.Add(0x2e2);
+                    effects.Add(0x2e3);
+                    // The bursts of the objects the player breaks (the size table's word at 0x24: the crates' kinds, which
+                    // GetPartsSize gives them, and the trap set-up's records from kind 127 on) and the puff of a trap the
+                    // script finishes with (0x259); an enemy's hits: the screen's word of a burn, a stun or a seal (0x2e5,
+                    // 0x2e4, 0x2e6) and the hit on the enemy itself (0x2e0, 0x2df, 0x2e1).
+                    for (uint kind = 0; kind < 256; kind++)
+                    {
+                        byte[] record = executable.Data(0x36e000 + kind * 0x30, 0x30);
+                        if (record[0] is not (1 or 2)) break;
+                        if (BitConverter.ToInt32(record, 0x24) > 0) effects.Add(BitConverter.ToInt32(record, 0x24));
+                    }
+                    foreach (int effect in new[] { 0x259, 0x2df, 0x2e0, 0x2e1, 0x2e4, 0x2e5, 0x2e6 }) effects.Add(effect);
+                    Directory.CreateDirectory(Path.Combine(stage, "battle"));
+                    File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
+                    files["battle/units"] = "battle/batdat.bin";
+                }
+
+                // The battle's motions (yamamoto/mot/NAME.bin): a file of parts, its count, its length and each part's
+                // offset; the motion pack is the part that opens with 'FPK', which holds the motions the battle plays
+                // on the unit whose model is NAME. Its last part, when it is not the pack, is the motions' timing table
+                // (dataMtdRead), kept beside the pack.
+                Directory.CreateDirectory(Path.Combine(stage, "battle", "motion"));
+                foreach (string member in data.Paths.Where(p => p.StartsWith("yamamoto/mot/", StringComparison.Ordinal) && p.EndsWith(".bin", StringComparison.Ordinal)).ToList())
+                {
+                    byte[] parts = data.Read(member);
+                    if (parts.Length < 8) continue;
+                    int count = BitConverter.ToInt32(parts, 0);
+                    if (count >= 2 && 8 + 4 * count <= parts.Length)
+                    {
+                        int last = BitConverter.ToInt32(parts, 4 + 4 * count), end = BitConverter.ToInt32(parts, 4);
+                        if (last >= 0 && end <= parts.Length && end - last >= 2 && parts[last] != 'F')
+                        {
+                            string name = Path.GetFileNameWithoutExtension(member);
+                            File.WriteAllBytes(Path.Combine(stage, "battle", "motion", name + ".mtd"), parts[last..end]);
+                            files[$"battle/motion/{name}.timing"] = $"battle/motion/{name}.mtd";
+                        }
+                    }
+                    for (int part = 0; part < count && 12 + 4 * part <= parts.Length; part++)
+                    {
+                        int start = BitConverter.ToInt32(parts, 8 + 4 * part);
+                        int end = part + 1 < count ? BitConverter.ToInt32(parts, 12 + 4 * part) : BitConverter.ToInt32(parts, 4);
+                        if (start < 0 || end > parts.Length || end - start < 16 || parts[start] != 'F' || parts[start + 1] != 'P' || parts[start + 2] != 'K') continue;
+                        string name = Path.GetFileNameWithoutExtension(member);
+                        File.WriteAllBytes(Path.Combine(stage, "battle", "motion", name + ".fpk"), parts[start..end]);
+                        files[$"battle/motion/{name}"] = $"battle/motion/{name}.fpk";
+                        break;
+                    }
+                }
+
                 progress("Converting the game's effects…");
-                ConvertEffects(_host, data, effects, stage, files);
+                ConvertEffects(_host, data, normals, effects, stage, files);
 
                 source = new JsonObject { ["boot"] = RetailDisc.Catalog.BootLine, ["files"] = new JsonArray() };
                 foreach (string verified in disc.VerifiedFiles) source["files"]!.AsArray().Add(verified);
@@ -406,38 +960,11 @@ public sealed class RetailInstallation
     /// <param name="map">The map's name, as the retail names it ("MC_VOK21").</param>
     /// <param name="stage">The directory the installation is written into.</param>
     /// <param name="files">The assets the installation holds, which the map's own files are added to.</param>
-    public static void ConvertMap(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string map, string stage, SortedDictionary<string, string> files)
+    /// <param name="parts">The parts of the map that scripts hide or show by number, which are kept apart.</param>
+    public static void ConvertMap(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string map, string stage, SortedDictionary<string, string> files, IReadOnlySet<int>? parts = null)
     {
-        var model = RetailModel.Convert(ArxArchive.Extract(data.Read($"map/{map}.lex")), normals);
-        var sheet = new RetailSheet(ArxArchive.Extract(data.Read($"map/{map}.xtx")), host.Graphics);
-        string directory = Path.Combine(stage, "map", map);
-        Directory.CreateDirectory(directory);
-        string file = $"map/{map}.map";
-        files[$"map/{map}"] = file;
-        // A map that needs more surfaces than a mesh holds is drawn in fewer: two of its pictures are packed side by
-        // side into one picture, and the surfaces that draw them are drawn as one.
-        var packed = new Dictionary<string, Wol.Engine.Imaging.RasterImage>(StringComparer.Ordinal);
-        var surfaces = model.Surfaces.Count > RetailModel.MaxMeshSurfaces ? RetailModel.Packed(model.Surfaces, sheet, packed) : model.Surfaces;
-        // Every picture the map is drawn with is installed beside it, one file each. A picture that does not read is
-        // left out and the surface that draws it is drawn plain.
-        var drawn = new HashSet<string>(StringComparer.Ordinal);
-        var plain = new HashSet<string>(StringComparer.Ordinal);
-        int index = 0;
-        foreach (var surface in surfaces)
-        {
-            if (surface.TextureName.Length == 0 || !drawn.Add(surface.TextureName)) continue;
-            string picture = $"map/{map}/{index++}.png";
-            try
-            {
-                if (!packed.TryGetValue(surface.TextureName, out var image)) image = sheet.Picture(surface.Texture);
-                host.SavePng(image, Path.Combine(stage, picture));
-            }
-            catch { plain.Add(surface.TextureName); continue; }
-            files[$"map/{map}/{surface.TextureName}"] = picture;
-        }
-        foreach (var surface in surfaces)
-            if (plain.Contains(surface.TextureName)) surface.TextureName = "";
-        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(map, surfaces).Write(output);
+        WriteMapModel(host, RetailModel.Convert(ArxArchive.Extract(data.Read($"map/{map}.lex")), normals, apartParts: parts),
+            new RetailSheet(ArxArchive.Extract(data.Read($"map/{map}.xtx")), host.Graphics), map, stage, files);
         // The map's collision data: the walk floor the player walks on, as the engine's walkmesh.
         string collision = $"map/{map}.id";
         if (data.Contains(collision))
@@ -464,8 +991,11 @@ public sealed class RetailInstallation
                 // entered it, giving it the group less one.
                 var floorGroups = new JsonArray();
                 foreach (var triangle in floor.Triangles) floorGroups.Add(triangle.Group);
+                // The ladder marks of the floor, one for each triangle (Ready_Ladder reads them where the player stands).
+                var floorMarks = new JsonArray();
+                foreach (var triangle in floor.Triangles) floorMarks.Add(triangle.Mark);
                 string groupFile = $"map/{map}.groups";
-                File.WriteAllText(Path.Combine(stage, groupFile), new JsonObject { ["groups"] = floorGroups }.ToJsonString());
+                File.WriteAllText(Path.Combine(stage, groupFile), new JsonObject { ["groups"] = floorGroups, ["marks"] = floorMarks }.ToJsonString());
                 files[$"map/{map}.groups"] = groupFile;
                 // The points a script places its actors at, the entrances among them.
                 var groups = new JsonArray();
@@ -508,7 +1038,68 @@ public sealed class RetailInstallation
                 string cameraFile = $"map/{map}.cameras";
                 File.WriteAllText(Path.Combine(stage, cameraFile), cameras.ToJsonString());
                 files[$"map/{map}.cameras"] = cameraFile;
+                // The light zones: the light each part of the map lights the characters standing on it with.
+                if (undu.Lights is { } lights)
+                {
+                    var lightVertices = new JsonArray();
+                    foreach (var vertex in lights.Vertices) lightVertices.Add(new JsonArray { vertex.X, vertex.Y, vertex.Z });
+                    var lightTriangles = new JsonArray();
+                    foreach (var triangle in lights.Triangles)
+                        lightTriangles.Add(new JsonObject
+                        {
+                            ["vertices"] = new JsonArray { triangle.Corners[0], triangle.Corners[1], triangle.Corners[2] },
+                            ["light"] = triangle.Light,
+                        });
+                    string lightFile = $"map/{map}.lights";
+                    File.WriteAllText(Path.Combine(stage, lightFile), new JsonObject { ["vertices"] = lightVertices, ["triangles"] = lightTriangles }.ToJsonString());
+                    files[$"map/{map}.lights"] = lightFile;
+                }
             }
+        }
+    }
+
+    /// <summary>
+    /// Writes a map's geometry into the installation as a map file of its own, and each picture it is drawn with in a
+    /// file beside it.
+    /// </summary>
+    private static void WriteMapModel(IInstallHost host, RetailModel.Model model, RetailSheet sheet, string map, string stage, SortedDictionary<string, string> files)
+    {
+        string directory = Path.Combine(stage, "map", map);
+        Directory.CreateDirectory(directory);
+        string file = $"map/{map}.map";
+        files[$"map/{map}"] = file;
+        // A map that needs more surfaces than a mesh holds is drawn in fewer: two of its pictures are packed side by
+        // side into one picture, and the surfaces that draw them are drawn as one.
+        var packed = new Dictionary<string, Wol.Engine.Imaging.RasterImage>(StringComparer.Ordinal);
+        var surfaces = model.Surfaces.Count > RetailModel.MaxMeshSurfaces ? RetailModel.Packed(model.Surfaces, sheet, packed) : model.Surfaces;
+        // Every picture the map is drawn with is installed beside it, one file each. A picture that does not read is
+        // left out and the surface that draws it is drawn plain.
+        var drawn = new HashSet<string>(StringComparer.Ordinal);
+        var plain = new HashSet<string>(StringComparer.Ordinal);
+        int index = 0;
+        foreach (var surface in surfaces)
+        {
+            if (surface.TextureName.Length == 0 || !drawn.Add(surface.TextureName)) continue;
+            string picture = $"map/{map}/{index++}.png";
+            try
+            {
+                if (!packed.TryGetValue(surface.TextureName, out var image)) image = sheet.Picture(surface.Texture);
+                host.SavePng(image, Path.Combine(stage, picture));
+            }
+            catch { plain.Add(surface.TextureName); continue; }
+            files[$"map/{map}/{surface.TextureName}"] = picture;
+        }
+        foreach (var surface in surfaces)
+            if (plain.Contains(surface.TextureName)) surface.TextureName = "";
+        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(map, surfaces).Write(output);
+        // Where the parts kept apart stand, a line each: the part, its place and its turn about y in degrees. The retail
+        // stands a unit of the map's own (an object numbered below 0x1000) where its part is (GetPartsPos).
+        if (model.PartPlaces.Count > 0)
+        {
+            string parts = $"map/{map}/parts.txt";
+            File.WriteAllLines(Path.Combine(stage, parts), model.PartPlaces.Select(place => FormattableString.Invariant(
+                $"{place.Key}\t{place.Value.Position.X} {place.Value.Position.Y} {place.Value.Position.Z}\t{place.Value.Yaw * 180f / MathF.PI}")));
+            files[$"map/{map}/parts"] = parts;
         }
     }
 
@@ -524,10 +1115,7 @@ public sealed class RetailInstallation
     /// <param name="files">The assets the installation holds, which the character's own files are added to.</param>
     public static void ConvertActor(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, string model, string asset, string stage, SortedDictionary<string, string> files, string? fallbackSheet = null)
     {
-        var converted = RetailModel.Convert(ArxArchive.Extract(data.Read(model)), normals, apart: true);
         Directory.CreateDirectory(Path.Combine(stage, "actor", asset));
-        string file = $"actor/{asset}.model";
-        files[$"actor/{asset}"] = file;
         // The character's skeleton: the joints its motions move and its vertices follow. A character with no skeleton
         // on the disc is drawn as it lies.
         string skeleton = model[..model.LastIndexOf('.')] + ".jnt";
@@ -547,18 +1135,53 @@ public sealed class RetailInstallation
             string stripped = model[..^"_face.lex".Length] + ".xtx";
             if (data.Contains(stripped)) sheet = stripped;
         }
-        if (!data.Contains(sheet))
+        ConvertActor(host, ArxArchive.Extract(data.Read(model)), data.Contains(sheet) ? ArxArchive.Extract(data.Read(sheet)) : null, normals, asset, stage, files);
+    }
+
+    /// <summary>
+    /// Converts a model (its .lex, as an archive of the disc unpacks it) and its texture sheet (its .xtx, or null for a
+    /// model drawn plain) into the installation's actor <paramref name="asset"/>: its surfaces, and a picture for each
+    /// texture window they are drawn with.
+    /// </summary>
+    public static void ConvertActor(IInstallHost host, byte[] lex, byte[]? sheet, System.Numerics.Vector3[] normals, string asset, string stage, SortedDictionary<string, string> files)
+    {
+        var converted = RetailModel.Convert(lex, normals, apart: true);
+        Directory.CreateDirectory(Path.Combine(stage, "actor", asset));
+        string file = $"actor/{asset}.model";
+        files[$"actor/{asset}"] = file;
+        if (sheet == null)
         {
             foreach (var surface in converted.Surfaces) surface.TextureName = "";
-            using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, converted.Surfaces, converted.Samples).Write(output);
+            using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, converted.Surfaces, converted.Samples) { Bounds = converted.Bounds }.Write(output);
             return;
         }
-        var pictures = new RetailSheet(ArxArchive.Extract(data.Read(sheet)), host.Graphics);
+        var pictures = new RetailSheet(sheet, host.Graphics);
         // A character whose groups need more surfaces than a mesh holds is drawn in fewer: a group is drawn in one
         // surface, and the windows it is drawn with are packed side by side into one picture. Every group of it can
         // still be shown or hidden on its own.
         var packed = new Dictionary<string, Wol.Engine.Imaging.RasterImage>(StringComparer.Ordinal);
         var surfaces = converted.Surfaces.Count > RetailModel.MaxMeshSurfaces ? RetailModel.Packed(converted.Surfaces, pictures, packed) : converted.Surfaces;
+        // A surface with a reflection is drawn from a picture holding its own window and, beside it, the window it
+        // reflects, as the retail's sheet holds both: its coordinates move into its own window's place, and the
+        // reflection's place goes with it.
+        foreach (var surface in surfaces)
+        {
+            if (surface.Reflection == null || surface.TextureName.Length == 0) continue;
+            string name = surface.TextureName + "+reflection";
+            Wol.Engine.Imaging.RasterImage both;
+            RetailSheet.WindowPlace[] places;
+            try { both = pictures.Packed(new[] { surface.Texture, surface.Reflection }, out places); }
+            catch (Exception error) when (error is InvalidDataException or NotSupportedException) { continue; }
+            float width = both.Width, height = both.Height;
+            for (int vertex = 0; vertex < surface.Uv.Count; vertex++)
+            {
+                var coordinate = surface.Uv[vertex];
+                surface.Uv[vertex] = new System.Numerics.Vector2((places[0].X + coordinate.X * places[0].Width) / width, (places[0].Y + coordinate.Y * places[0].Height) / height);
+            }
+            surface.ReflectionWindow = new System.Numerics.Vector4(places[1].X / width, places[1].Width / width, places[1].Y / height, places[1].Height / height);
+            surface.TextureName = name;
+            packed[name] = both;
+        }
         var drawn = new HashSet<string>(StringComparer.Ordinal);
         var plain = new HashSet<string>(StringComparer.Ordinal);
         int index = 0;
@@ -576,7 +1199,7 @@ public sealed class RetailInstallation
         }
         foreach (var surface in surfaces)
             if (plain.Contains(surface.TextureName)) surface.TextureName = "";
-        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, surfaces, converted.Samples).Write(output);
+        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, surfaces, converted.Samples) { Bounds = converted.Bounds }.Write(output);
     }
 
     /// <summary>
@@ -588,20 +1211,51 @@ public sealed class RetailInstallation
     /// <param name="numbers">The numbers of the effects the scripts name.</param>
     /// <param name="stage">The directory the installation is written into.</param>
     /// <param name="files">The assets the installation holds, which the effects' own files are added to.</param>
-    public static void ConvertEffects(IInstallHost host, RetailArchive data, IEnumerable<int> numbers, string stage, SortedDictionary<string, string> files)
+    public static void ConvertEffects(IInstallHost host, RetailArchive data, System.Numerics.Vector3[] normals, IEnumerable<int> numbers, string stage, SortedDictionary<string, string> files)
     {
         byte[] table = data.Read("simajiri/seffect.esp");
         var names = new JsonObject();
+        // The banks of pictures the battle loads (sresDataMapping): the first list is the common bank, the second the
+        // default bank, and a character's own effects wear the bank they are packed in, which the battle loads into
+        // the list of the member who uses them. The bank of every packed effect is found by the scripts it holds.
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string bank in data.Paths.Where(path => path.StartsWith("simajiri/esp/", StringComparison.Ordinal)).Order(StringComparer.Ordinal))
+        {
+            byte[] packed = data.Read(bank);
+            for (int at = 0; at + 0x40 <= packed.Length;)
+            {
+                int size = BitConverter.ToInt32(packed, at), kind = BitConverter.ToInt16(packed, at + 8);
+                if (kind == 10) owners.TryAdd(System.Text.Encoding.Latin1.GetString(packed, at + 20, 44).Split('\0')[0], bank);
+                if (kind is 1 or 2) at += 0x40;
+                else if (kind == 0 || size == 0) break;
+                else at += size;
+            }
+        }
+        byte[] defaults = data.Read("simajiri/esp/default.esp");
+        // The field's own bank (sresLoadCfMemory: esp/cf_def.esp, list 15), which the save point's glow wears.
+        byte[] fieldBank = data.Read("simajiri/esp/cf_def.esp");
         foreach (int number in numbers)
         {
             if (number < 0 || (number + 1) * 16 > table.Length) continue;
             string name = System.Text.Encoding.Latin1.GetString(table, number * 16, 16).TrimEnd('\0');
             if (name.Length == 0) continue;
             names[number.ToString(System.Globalization.CultureInfo.InvariantCulture)] = name;
-            // The file of the effect: the disc holds it beside the other effects, under the name of the table.
-            string member = $"simajiri/esd/{name}.esd";
+            // The file of the effect: the disc holds it beside the other effects, under the name of the table. A run
+            // of effects can share the first one's file, each the record of its place in the run (srsGetEffect2Idx):
+            // 2600 to 2611 (def001), 2612 to 2620 (exef001), 2626 to 2629, 2630 to 2636 and 2651 to 2660.
+            int variant = 0;
+            foreach (var (first, count) in new[] { (0xa28, 12), (0xa34, 9), (0xa42, 4), (0xa46, 7), (0xa5b, 10) })
+                if (number >= first && number < first + count) variant = number - first;
+            string source = variant == 0 ? name : System.Text.Encoding.Latin1.GetString(table, (number - variant) * 16, 16).TrimEnd('\0');
+            string member = $"simajiri/esd/{source}.esd";
             if (!data.Contains(member)) continue;
-            var effect = RetailEffect.Read(data.Read(member), name);
+            var banks = new Dictionary<int, byte[]> { [RetailEffect.CommonList] = defaults, [RetailEffect.FieldList] = fieldBank };
+            if (owners.TryGetValue(source + ".esd", out var owner)) banks[RetailEffect.OwnList] = data.Read(owner);
+            var effect = RetailEffect.Read(data.Read(member), name, banks, variant);
+            // The models its particles are drawn as, each an actor of the installation (a bank's once for all its effects).
+            foreach (var model in effect.Models)
+                if (!files.ContainsKey($"actor/{model.Asset}"))
+                    ConvertActor(host, model.Lex, model.Sheet, normals, model.Asset, stage, files);
             Directory.CreateDirectory(Path.Combine(stage, "effect", name));
             foreach (var picture in effect.Pictures)
             {
@@ -678,4 +1332,390 @@ public sealed class RetailInstallation
         foreach (string directory in Directory.GetDirectories(content))
             if (Path.GetFullPath(directory) != active) Directory.Delete(directory, true);
     }
+    /// <summary>The field radar's sheet: one 128-wide rectangle of 8-bit texels and their palettes.</summary>
+    public const string RadarSheet = "yajima/cf_rader00.xtx";
+
+    /// <summary>
+    /// The radar's pictures from its sheet, read as GameRadarDraw (0x252fc8) reads them: the sheet's texels are 8-bit
+    /// (a 1024-wide buffer), coloured by the palette at the sheet's byte 0x33800 (CT32 block 24 of page 25, the
+    /// 16-by-16 block at 96, 112 of the uploaded rectangle) for the panel and the next one, at 0x33c00, for the bars. The panel is texels 0..128 by 0..128; the bar on the
+    /// panel's left is texels 128..136 and the one on its right 136..144, each 144 lines tall.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> RadarPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        // The panel's palette (TEX0's CBP 0x3b38) and the bars' (0x3b3c), the next one in the sheet.
+        const int Side = 144, PanelClut = 0x33800, BarClut = 0x33c00;
+        var panel = sheet.DecodePsmt8(layout, 0, 16, Side, Side, PanelClut) ?? throw new InvalidDataException("The radar's sheet does not match the retail disc.");
+        var bars = sheet.DecodePsmt8(layout, 0, 16, Side, Side, BarClut) ?? throw new InvalidDataException("The radar's sheet does not match the retail disc.");
+        RasterImage Cut(RasterImage all, int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Side + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        yield return ("radar_panel", Cut(panel, 0, 0, 128, 128));
+        yield return ("radar_bar_left", Cut(bars, 128, 0, 8, Side));
+        yield return ("radar_bar_right", Cut(bars, 136, 0, 8, Side));
+    }
+
+    /// <summary>The menus' sheet: windows, lettering, digits, buttons and the party's portraits.</summary>
+    public const string MenuSheet = "endou/menu01.xtx";
+
+    /// <summary>The menus' second sheet, of window parts.</summary>
+    public const string MenuPartsSheet = "endou/menu02.xtx";
+
+    /// <summary>
+    /// The pictures of the battle's result screen (tskSeisanStatus), cut from the menus' sheet as the menus draw it. The
+    /// sheet is one rectangle that endPrintWinTexLoad uploads at block 0x3c00, read as 8-bit texels 1024 by 256 in a
+    /// buffer 16 wide (endPrintInfoSet's TEX0 0x2000000629343c00). Each sprite table at 0x36cd18 names its palette with
+    /// the word beside it, the block shifted up six: 0xfde00 (byte 0x37800 of the sheet) is the light one and 0xfdb00
+    /// (0x36c00) the grey one the lettering is drawn in. The window's striped fill is 128 by 128 at 0, 0; the letters,
+    /// capitals 16 tall at y 0 and small capitals 11 tall at y 16, run from texel 253; the signs + − ( ) are 11 by 16
+    /// from 88, 211, the large digits 11 by 16 from 88, 227 and the small 10 by 13 from 88, 243 with the colon after
+    /// them; the circle button is 22 by 24 at 0, 208. The portraits are 64 by 93 from 512 across, coloured by the
+    /// palette at byte 0x38c00.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> ResultPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        const int Width = 1024, Height = 256;
+        RasterImage Decode(int clut) => sheet.DecodePsmt8(layout, 0, 16, Width, Height, clut) ?? throw new InvalidDataException("The menus' sheet does not match the retail disc.");
+        var light = Decode(0x37800);
+        var grey = Decode(0x36c00);
+        var faces = Decode(0x38c00);
+        var icons = Decode(0x3bc00);
+        RasterImage Cut(RasterImage all, int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Width + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        yield return ("result_fill_light", Cut(light, 0, 0, 128, 128));
+        yield return ("result_fill_dark", Cut(grey, 0, 0, 128, 128));
+        yield return ("result_letters", Cut(grey, 253, 0, 259, 27));
+        yield return ("result_digits", Cut(grey, 88, 211, 124, 45));
+        yield return ("result_circle", Cut(light, 0, 208, 22, 24));
+        for (int face = 0; face < 6; face++) yield return ($"result_face_{face}", Cut(faces, 512 + 64 * face, 0, 64, 93));
+        // The saves' faces, sprite table 4 (0x36ca10, palette 0xfef00: the sheet's byte 0x3bc00): ten 20 by 24, four from
+        // 896, 0 then 976, 0 and 996, 0, and four from 896, 24 then 976, 24.
+        var icon = new (int X, int Y)[] { (896, 0), (916, 0), (936, 0), (956, 0), (896, 24), (916, 24), (936, 24), (976, 24), (976, 0), (996, 0) };
+        for (int entry = 0; entry < icon.Length; entry++) yield return ($"menu_save_face_{entry}", Cut(icons, icon[entry].X, icon[entry].Y, 20, 24));
+        // The field menu's cursor, an orange point aimed right in eight frames 16 apart from 0, 192, and the mark beside
+        // the leading member's HP, 36 by 23 at 208, 231.
+        for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
+        yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
+        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 28 by 20.
+        yield return ("menu_tab_l1", Cut(light, 161, 60, 28, 20));
+        yield return ("menu_tab_r1", Cut(light, 160, 20, 28, 20));
+        // The controller's buttons, 22 by 24 from 0, 208: circle, square, triangle and cross.
+        for (int button = 0; button < 4; button++) yield return ($"menu_button_{button}", Cut(light, 22 * button, 208, 22, 24));
+        // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.
+        for (int frame = 0; frame < 4; frame++) yield return ($"menu_marker_{frame}", Cut(light, 16 * frame, 176, 16, 16));
+    }
+
+    /// <summary>The battle overlay's status sheet.</summary>
+    public const string BattleHudSheet = "yamamoto/stat/stat.xtx";
+
+    /// <summary>The battle overlay's target cursor sheet.</summary>
+    public const string BattleCursorSheet = "yamamoto/stat/cur.xtx";
+
+    /// <summary>The frames of the target cursor's turn.</summary>
+    public const int BattleCursorFrames = 6;
+
+    /// <summary>
+    /// The target cursor's frames, as objDispCurSubEn draws them: the sheet's 8-bit texels at block 0x3800 in a
+    /// 1024-wide buffer (curEnvMake's TEX0), with the palette at block 0x3820 (the sheet's byte 0x2000; the green one
+    /// at 0x2800 marks a party member), six cells 37 by 51, three to a row.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> BattleCursorPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        const int Width = 1024, Height = 128, CellWidth = 37, CellHeight = 51;
+        var all = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2000) ?? throw new InvalidDataException("The battle's cursor sheet does not match the retail disc.");
+        for (int frame = 0; frame < BattleCursorFrames; frame++)
+        {
+            var pixels = new byte[CellWidth * CellHeight * 4];
+            for (int row = 0; row < CellHeight; row++)
+                Buffer.BlockCopy(all.Pixels, ((frame / 3 * CellHeight + row) * Width + frame % 3 * CellWidth) * 4, pixels, row * CellWidth * 4, CellWidth * 4);
+            yield return ($"battle_cursor_{frame}", new RasterImage(CellWidth, CellHeight, RasterFormat.Rgba8, pixels));
+        }
+        // The floor marker under the target (curPutSub): the same texels and palette, its quad's ST from 0.7795 to 1 of
+        // the 128-texel page across and down (the table at 0xa3d850), texels 100 to 127.
+        const int MarkerFrom = 100, MarkerSide = 128 - MarkerFrom;
+        var marker = new byte[MarkerSide * MarkerSide * 4];
+        for (int row = 0; row < MarkerSide; row++)
+            Buffer.BlockCopy(all.Pixels, ((MarkerFrom + row) * Width + MarkerFrom) * 4, marker, row * MarkerSide * 4, MarkerSide * 4);
+        yield return (BattleMarkerPicture, new RasterImage(MarkerSide, MarkerSide, RasterFormat.Rgba8, marker));
+    }
+
+    /// <summary>The floor marker's picture, as the installer saves it.</summary>
+    public const string BattleMarkerPicture = "battle_marker";
+
+    /// <summary>The number of portraits the status sheet holds, six to a row.</summary>
+    public const int BattleHudFaces = 12;
+
+    /// <summary>
+    /// The pictures of the battle's status panels, cut from the status sheet as the battle overlay (OV01) draws them.
+    /// The sheet's texels are 8-bit, read in a 1024-wide buffer from the sheet's start (the overlay's texture slot 0,
+    /// block 0x3800, where the sheet is loaded). menuStatEnvMake colours the labels, digits and gauges with the palette
+    /// at slot 3 (block 0x3ae4: the sheet's byte 0x2e400); menuFaceEnvMake draws the portraits from slot 8 (block 0x3840,
+    /// 256 texels in) with the palette at slot 9 (block 0x3af0: byte 0x2f000). The rectangles are menuPlStatPut's,
+    /// menuNumPut's and menuApBarPut's: labels 18 by 12 at row 174, digits 12 by 16 at row 144 and 10 by 13 at row 160,
+    /// the slash at 122, 144, the AP arrows 24 by 16 at 0 and 24 of row 240, the boost gauge 60 by 16 at 48, 240,
+    /// portraits 40 by 80, six to a row, and the active member's glow, texels 200..256 by 160..241 of the portraits.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> BattleHudPictures(RetailSheet sheet, IPs2GraphicsLayout layout, byte[] overlay)
+    {
+        const int Width = 1024, Height = 256, StatClut = 0x2e400, FaceClut = 0x2f000, Faces = 256;
+        var stat = sheet.DecodePsmt8(layout, 0, 16, Width, Height, StatClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        var face = sheet.DecodePsmt8(layout, 0, 16, Width, Height, FaceClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        RasterImage Cut(RasterImage all, int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Width + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        string[] labels = { "hp", "ep", "ap", "bg" };
+        for (int index = 0; index < labels.Length; index++) yield return ($"battle_label_{labels[index]}", Cut(stat, index * 18, 174, 18, 12));
+        for (int digit = 0; digit < 10; digit++)
+        {
+            yield return ($"battle_digit_{digit}", Cut(stat, digit * 12, 144, 12, 16));
+            yield return ($"battle_small_{digit}", Cut(stat, digit * 10, 160, 10, 13));
+        }
+        yield return ("battle_slash", Cut(stat, 122, 144, 8, 16));
+        yield return ("battle_ap_on", Cut(stat, 0, 240, 24, 16));
+        yield return ("battle_ap_off", Cut(stat, 24, 240, 24, 16));
+        yield return ("battle_boost", Cut(stat, 48, 240, 60, 16));
+        for (int index = 0; index < BattleHudFaces; index++) yield return ($"battle_face_{index}", Cut(face, Faces + index % 6 * 40, index / 6 * 80, 40, 80));
+        yield return ("battle_glow", Cut(face, Faces + 200, 160, 56, 81));
+
+        // The critical banner (menuCritObjDraw, with menuStatIconEnvMake's palette at slot 1: block 0x3ae0, the sheet's
+        // byte 0x2e000): its plate, 132 by 24 at 124, 0, and the words HI-CRITICAL, 97 by 16 at 155, 25.
+        var icons = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2e000) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        yield return ("battle_crit_plate", Cut(icons, 124, 0, 132, 24));
+        yield return ("battle_crit_hi", Cut(icons, 155, 25, 97, 16));
+        // Its other form names the points slot's multiplier: POINT, 65 by 16 at 177, 42, and ×2, ×4 or ×10, 24 by 16 each
+        // from 177, 59.
+        yield return ("battle_points", Cut(icons, 177, 42, 65, 16));
+        for (int times = 1; times <= 3; times++) yield return ($"battle_points_{times}", Cut(icons, 177 + 24 * (times - 1), 59, 24, 16));
+
+        // The damage figures (dmgNumPut, dmgMsgPut, in menuStatEnvMake's colours): digits 15 by 22 from row 106, and the
+        // labels from 0xa46a70: CRIT 43 by 14 at 132, 209 and MISS at 132, 237.
+        for (int digit = 0; digit < 10; digit++) yield return ($"battle_damage_{digit}", Cut(stat, digit * 15, 106, 15, 22));
+        yield return ("battle_damage_crit", Cut(stat, 132, 209, 43, 14));
+        yield return ("battle_damage_miss", Cut(stat, 132, 237, 43, 14));
+
+        // The command list (menuKeyGuideDisp): keyGideDisp's button plates, 24 by 24 from its table at 0xa3f720 (the
+        // square, triangle, cross and circle lit at row 192 and dim at 216); menuGuideFrameDisp's bar, one 56-by-11
+        // quarter at 132, 196 that it draws four times, mirrored across and down; and the strip at 76, 175 that names
+        // L1 and R1 under the list.
+        int[] plates = { 24, 48, 72, 0 };
+        for (int key = 0; key < 8; key++) yield return ($"battle_key_{key + 1}", Cut(stat, plates[key % 4], key < 4 ? 192 : 216, 24, 24));
+        var quarter = Cut(stat, 132, 196, 56, 11);
+        var bar = new byte[112 * 22 * 4];
+        for (int y = 0; y < 22; y++)
+            for (int x = 0; x < 112; x++)
+                Buffer.BlockCopy(quarter.Pixels, ((y < 11 ? y : 21 - y) * 56 + (x < 56 ? x : 111 - x)) * 4, bar, (y * 112 + x) * 4, 4);
+        yield return ("battle_bar", new RasterImage(112, 22, RasterFormat.Rgba8, bar));
+        yield return ("battle_guide", Cut(stat, 76, 175, 178, 11));
+        // The acting member's marker (menuActCurPut, in menuStatEnvMake's colours): eight 16-by-16 frames along row 128.
+        for (int frame = 0; frame < 8; frame++) yield return ($"battle_turn_{frame}", Cut(stat, frame * 16, 128, 16, 16));
+
+        // The battle map (menuMapDisp): the sheet's second rectangle lands at block 0x38c0, the overlay's texture slot
+        // 4, which is texel 768 of the 1024-wide buffer; menuMapDisp's menuATBEnvPalSet(0) colours it with the palette at
+        // slot 5 (block 0x3af4: the sheet's byte 0x2f400). The frame
+        // is one quarter, texels 1..64 across and down, drawn four times: mirrored across 63 further on, and mirrored
+        // down 76 below the top, leaving a 12-pixel band between the halves. The markers over and under the map are
+        // 12-by-10 halves at 0, 64 and 0, 75, drawn twice mirrored across.
+        const int Map = 768, MapClut = 0x2f400;
+        var atlas = sheet.DecodePsmt8(layout, 0, 16, Width, Height, MapClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        var map = new byte[127 * 140 * 4];
+        for (int y = 0; y < 140; y++)
+        {
+            if (y >= 64 && y < 76) continue;
+            // A quarter's sprite spans texels 1 to 64 over 64 pixels, which the GS samples at the pixels' middles: the
+            // 63 texels from 1 are spread over the 64 rows and columns, and texel 64 is never reached.
+            int v = 1 + (y < 64 ? y : 139 - y) * 63 / 64;
+            for (int x = 0; x < 127; x++)
+            {
+                int u = 1 + (x < 64 ? x : 126 - x) * 63 / 64;
+                Buffer.BlockCopy(atlas.Pixels, (Math.Min(v, 63) * Width + Map + Math.Min(u, 63)) * 4, map, (y * 127 + x) * 4, 4);
+            }
+        }
+        // menuMapDisp blends the map by its texels' alpha (ALPHA 0x44) on the PS2's encoded colours, where a texel of
+        // alpha a lets 1 - a of the floor through; the battle draws it so (the display blend), and its texels keep it.
+        yield return ("battle_map", new RasterImage(127, 140, RasterFormat.Rgba8, map));
+        foreach (var (name, top) in new[] { ("battle_map_over", 64), ("battle_map_under", 75) })
+        {
+            var marker = new byte[24 * 10 * 4];
+            for (int y = 0; y < 10; y++)
+                for (int x = 0; x < 24; x++)
+                    Buffer.BlockCopy(atlas.Pixels, ((top + y) * Width + Map + (x < 12 ? x : 23 - x)) * 4, marker, (y * 24 + x) * 4, 4);
+            yield return (name, new RasterImage(24, 10, RasterFormat.Rgba8, marker));
+        }
+        // The event slot's drum (menuEventTimerDisp): its frame, 24 by 78 at texels 128, 50 of the map's slot, and each
+        // slot's face, 18 by 45 from the tables at 0xa468c0 and 0xa468d0, coloured by menuATBEnvMake's palette slot 7
+        // (the status palette).
+        yield return ("battle_slot_frame", Cut(stat, Map + 128, 50, 24, 78));
+        int[] faceU = { 154, 174, 174, 154 }, faceV = { 48, 48, 1, 1 };
+        for (int slot = 0; slot < 4; slot++) yield return ($"battle_slot_{slot}", Cut(stat, Map + faceU[slot], faceV[slot], 18, 45));
+
+        // The units on the map (menuMapItemDispSub): a 16-by-16 triangle at texels 192, 62 of the map's slot, which
+        // menuATBEnvPalSet(1) colours with the palette at slot 7 (the status palette, byte 0x2e400).
+        yield return ("battle_map_unit", Cut(stat, Map + 192, 62, 16, 16));
+        // The target's sign beside its HP over the map (menuTgtLineDisp): 16 by 16 at texels 240, 48 of the map's slot,
+        // or 224, 48 or 240, 32 for the targets whose flags name another kind.
+        yield return ("battle_map_kind_0", Cut(stat, Map + 240, 48, 16, 16));
+        yield return ("battle_map_kind_1", Cut(stat, Map + 224, 48, 16, 16));
+        yield return ("battle_map_kind_2", Cut(stat, Map + 240, 32, 16, 16));
+        // The attack order over the map (menuStockObjDraw), in the same slot and palette: a character's face is the 20 by 24
+        // cell faceUVGet finds three to a row from texel 64, 21 apart and 25 down; an enemy's is its kind's, at 234 (M),
+        // 213 (G) or 192 (B) of the top row. The acting slot's frame is 28 by 33 at 216, 64; the others' 25 by 29 at 192, 32.
+        for (int id = 0; id < 12; id++) yield return ($"battle_order_face_{id}", Cut(stat, Map + 64 + id % 3 * 21, id / 3 * 25, 20, 24));
+        yield return ("battle_order_kind_0", Cut(stat, Map + 234, 0, 20, 24));
+        yield return ("battle_order_kind_1", Cut(stat, Map + 213, 0, 20, 24));
+        yield return ("battle_order_kind_2", Cut(stat, Map + 192, 0, 20, 24));
+        yield return ("battle_order_glow", Cut(stat, Map + 216, 64, 28, 33));
+        yield return ("battle_order_frame", Cut(stat, Map + 192, 32, 25, 29));
+
+        // menuFontPut's letters: the character its table (at 0xa46af8, pointed to from 0xa3f7d8) holds at index i is the
+        // 10-by-18 cell i of a 25-wide grid from texel 512 (menuFontEnvMake's slot 11, block 0x3880), coloured with the
+        // palette at slot 12 (block 0x3ad0: the sheet's byte 0x2d000).
+        const int FontClut = 0x2d000;
+        var font = sheet.DecodePsmt8(layout, 0, 16, Width, Height, FontClut) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        int table = OverlayOffset(overlay, BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa3f7d8)));
+        var seen = new HashSet<int>();
+        for (int index = 0; index < 0xe6; index++)
+        {
+            int code = overlay[table + index];
+            if (code <= 0x20 || code >= 0x7f || !seen.Add(code)) continue;
+            yield return ($"battle_glyph_{code}", Cut(font, 512 + index % 25 * 10, index / 25 * 18, 10, 18));
+        }
+    }
+
+    /// <summary>The battle overlay: an ELF on the disc's root that holds the battle's code and its tables.</summary>
+    public const string BattleOverlay = "OV01.OVL";
+
+    /// <summary>Where the battle overlay's address <paramref name="address"/> lies in its file, by its program headers.</summary>
+    public static int OverlayOffset(byte[] overlay, int address)
+    {
+        if (overlay.Length < 0x34 || BitConverter.ToUInt32(overlay, 0) != 0x464c457f) throw new InvalidDataException("The battle overlay is not an ELF.");
+        int headers = BitConverter.ToInt32(overlay, 0x1c), size = BitConverter.ToUInt16(overlay, 0x2a), count = BitConverter.ToUInt16(overlay, 0x2c);
+        for (int index = 0; index < count; index++)
+        {
+            int at = headers + index * size;
+            int offset = BitConverter.ToInt32(overlay, at + 4), start = BitConverter.ToInt32(overlay, at + 8), length = BitConverter.ToInt32(overlay, at + 16);
+            if (address >= start && address < start + length) return offset + address - start;
+        }
+        throw new InvalidDataException("The battle overlay does not hold the address it is read at.");
+    }
+
+    /// <summary>
+    /// The enemies' names, line n − 1 naming unit n: the battle overlay's dataEnemyNameGet names units from 33 on by the
+    /// pointers at 0xa41c54 (one word each, from unit 0); lower numbers are the party's and their lines are empty.
+    /// Units from 187 on are not named there.
+    /// </summary>
+    public static IEnumerable<string> EnemyNames(byte[] overlay)
+    {
+        for (int unit = 1; unit < 187; unit++)
+        {
+            if (unit < 33) { yield return ""; continue; }
+            int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa41c54 + unit * 4));
+            if (pointer == 0) { yield return ""; continue; }
+            int at = OverlayOffset(overlay, pointer);
+            yield return System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at);
+        }
+    }
+
+    /// <summary>
+    /// The techniques' names, numbered from one as the battle's table numbers them: the battle overlay's
+    /// menuKeyGuideHelp names technique t below 45 from dataNrmNameGet (12-byte entries from 0xa41848) and the next 54
+    /// from dataSpcNameGet (from 0xa41a58); each entry's first word points to the name.
+    /// </summary>
+    /// <summary>
+    /// The ethers' names and descriptions, numbered from one as the battle's table numbers them: the battle overlay's
+    /// ethNameTbl (0xa3f7e8, 79 entries of 12 bytes before itmNameTbl) points to each name, then to its description, whose
+    /// two lines (the targets, then the effect: "One enemy/ally", "HP recovery/Low") the help panel shows. Each line
+    /// here is the name and the description's lines, tab-separated.
+    /// </summary>
+    public static IEnumerable<string> EtherNames(byte[] overlay)
+    {
+        string Text(int pointer)
+        {
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
+        }
+        for (int ether = 0; ether < 79; ether++)
+        {
+            int entry = OverlayOffset(overlay, 0xa3f7e8 + 12 * ether);
+            yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+        }
+    }
+
+    /// <summary>
+    /// The items' names, a line each: the kind, the number and the name, tab-separated, as GetItemName names them. Kinds
+    /// 0 to 3 are the battle overlay's tables of 12-byte entries whose first word points to the name (dataItmNameGet
+    /// from 0xa3fba0, dataWepNameGet from 0xa40a98, dataBltNameGet from 0xa40ff0, dataAccNameGet from 0xa40228), each
+    /// running to a null name or to the next table; kind 10 is evtitem.dat's, 0x80 bytes an item, the name first.
+    /// </summary>
+    public static IEnumerable<string> ItemNames(byte[] overlay, byte[] eventItems)
+    {
+        int[] starts = { 0xa3fba0, 0xa40228, 0xa40a98, 0xa40ff0 };
+        foreach (var (kind, first) in new[] { (0, 0xa3fba0), (1, 0xa40a98), (2, 0xa40ff0), (3, 0xa40228) })
+        {
+            int end = starts.Where(start => start > first).DefaultIfEmpty(int.MaxValue).Min();
+            for (int number = 1; first + 12 * (number - 1) < end; number++)
+            {
+                int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, first + 12 * (number - 1)));
+                if (pointer == 0) break;
+                int at = OverlayOffset(overlay, pointer);
+                yield return $"{kind}\t{number}\t{System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at)}";
+            }
+        }
+        for (int number = 1; number * 0x80 <= eventItems.Length; number++)
+        {
+            int at = (number - 1) * 0x80, end = Array.IndexOf(eventItems, (byte)0, at, 0x80);
+            if (end > at) yield return $"10\t{number}\t{System.Text.Encoding.Latin1.GetString(eventItems, at, end - at)}";
+        }
+    }
+
+    /// <summary>
+    /// Each technique's name and the two lines that describe it (the Tech Attacks' own, from 45), a line a technique:
+    /// the name and the lines tab-separated, from the same table as <see cref="TechniqueNames"/>, whose second word
+    /// points at the description.
+    /// </summary>
+    public static IEnumerable<string> TechniqueTexts(byte[] overlay)
+    {
+        string Text(int pointer)
+        {
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
+        }
+        foreach (var (table, first, last) in new[] { (0xa41848, 1, 44), (0xa41a58, 45, 98) })
+            for (int technique = first; technique <= last; technique++)
+            {
+                int entry = OverlayOffset(overlay, table + 12 * (technique - first));
+                yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+            }
+    }
+
+    public static IEnumerable<string> TechniqueNames(byte[] overlay)
+    {
+        string Name(int entry)
+        {
+            int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, entry));
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
+        }
+        for (int technique = 1; technique <= 44; technique++) yield return Name(0xa41848 + 12 * (technique - 1));
+        for (int technique = 45; technique <= 98; technique++) yield return Name(0xa41a58 + 12 * (technique - 45));
+    }
+
 }

@@ -104,13 +104,16 @@ public partial class StateContracts : Node
             state.SetRegister(5, 77);
             state.SetLocation(210);
             state.PartyMembers[0].Character = 1;
+            // A new game's purse holds 1000 (PartyDataInit).
+            if (state.Gold != 1000) throw new InvalidOperationException($"A new game's purse should hold 1000, not {state.Gold}.");
             state.AddGold(1250);
             state.AddItem(10, 3);
             state.ExecMail(7);
             state.UnlockEtherTec(12);
             var shion = state.Vitals(1);
+            // Without the disc's experience table the points come but the level stays.
             int gained = shion.AwardProgress(150, 25, 25, 25);
-            if (gained != 1 || shion.Level != 2 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
+            if (gained != 0 || shion.Level != 1 || shion.Exp != 150 || shion.TechPoints != 25 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
                 throw new InvalidOperationException("CharacterVitals level-up or T/E/S point upgrade failed.");
             shion.Weapon = "Mk.2 Frame"; shion.WeaponBonus = 8;
             shion.Armor = "Mk.2 Vest"; shion.ArmorBonus = 6;
@@ -122,9 +125,9 @@ public partial class StateContracts : Node
                 var point = restored.LoadFrom(savePath) ?? throw new InvalidOperationException("LoadFrom returned null for existing save.");
                 var restoredShion = restored.Vitals(1);
                 if (point.Place != 210 || point.Entrance != 2 || restored.Flag(42, 1) != 1 || restored.Register(5) != 77
-                    || restored.Location != 210 || restored.PartyMembers[0].Character != 1 || restored.Gold != 1250
+                    || restored.Location != 210 || restored.PartyMembers[0].Character != 1 || restored.Gold != 2250
                     || !restored.HasItem(10, 3) || restored.ItemCount(10) != 3 || !restored.HasMail(7) || !restored.HasEtherTec(12)
-                    || restoredShion.Level != 2 || restoredShion.TechRank != 2 || restoredShion.WeaponBonus != 8 || restoredShion.ArmorBonus != 6)
+                    || restoredShion.Exp != 150 || restoredShion.TechRank != 2 || restoredShion.WeaponBonus != 8 || restoredShion.ArmorBonus != 6)
                     throw new InvalidOperationException("Loaded game state did not match saved state.");
             }
             finally

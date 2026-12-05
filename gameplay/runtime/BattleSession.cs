@@ -2,8 +2,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
+using System.Text.Json;
 using Wol.Engine.Imaging;
 using Wol.Engine.UI;
+using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -18,26 +21,1569 @@ public sealed class BattleSession
     private readonly IUIOverlay? _overlay;
     private readonly List<BattleCombatant> _party = new();
     private readonly List<BattleCombatant> _enemies = new();
+    /// <summary>The battle places (posTbl): each place's distance toward the enemies and its depth across.</summary>
+    private (float X, float Z)[]? _places;
     private BattleTrigger _encounter;
     private GameState? _state;
     private int _placeId;
-    private int _turnIndex;
+    /// <summary>The battle's action stock (actStockMake): the turns to take, in order, and how many are taken.</summary>
+    private readonly List<BattleCombatant> _stock = new();
+    private int _stockAt;
     private int _targetIndex;
-    private int _slotTick;
+    /// <summary>
+    /// The event slot (menuTimeGet): 1 raises the critical chance, 2 is the boost slot, 3 multiplies the points of a
+    /// kill. menuStatDispCreate leaves it at no slot; each action moves it on (menuTimeNext), 0 to 3 and round again,
+    /// and draws the points multiplier anew (menuTimeSet: ×2 when rnd(100) falls under 61, ×4 under 96, else ×10).
+    /// </summary>
+    private int _eventSlot = -1, _pointsTimes = 2;
+
+    /// <summary>
+    /// What the fallen enemies are worth so far (monsGainSet, 0xa57b90): each kill adds its unit's experience and money,
+    /// and its T, E and S points, which the points slot multiplies.
+    /// </summary>
+    private RetailUnitTable.Gain _gained;
+    private readonly HashSet<BattleCombatant> _counted = new();
+
+    /// <summary>What each party member took from the last battle won, in party order (calcResult), for the result screen.</summary>
+    public IReadOnlyList<(int Character, RetailUnitTable.Gain Gain, int Levels)> Rewards => _rewards;
+    private readonly List<(int Character, RetailUnitTable.Gain Gain, int Levels)> _rewards = new();
+
+    /// <summary>The money the last battle won brought (calcResult's money).</summary>
+    public int RewardMoney { get; private set; }
+
+    /// <summary>
+    /// The result screen (SeisanMain) a won battle opens once its last action has played: 1 is the party's page, 2 the
+    /// items' page, 0 none. The battle stays busy while it shows, so the field waits for it.
+    /// </summary>
+    public int ResultPage => _resultPage;
+
+    /// <summary>Whether the won battle's party is taking its victory pose, before the result screen.</summary>
+    public bool Victorious => _victory && _resultPage == 0;
+    private int _resultPage, _resultFrames, _battleFrames, _clearFrames;
+    private bool _resultPending, _victory;
+
+    /// <summary>A member's line on the result screen: what it stands at after the battle and what it took.</summary>
+    private readonly record struct ResultRow(int Character, int Level, int Hp, int MaxHp, int Ep, int MaxEp, int Next, int Experience, int Tech, int Ether, int Skill, RetailUnitTable.Gain Gain);
+    private readonly List<ResultRow> _resultRows = new();
+    /// <summary>The menus' background behind the result screen, while it shows.</summary>
+    private RetailMenuBackdrop? _resultBackdrop;
+
+    /// <summary>The event slot drum's turn (0xa5a2ec), which menuATBObj moves toward the slot's quarter turn.</summary>
+    private float _drumAngle = 3 * MathF.PI / 2;
+
+    /// <summary>
+    /// The event slot the drum turns to: the slot moves on when a member's command is chosen, but the drum turns to it
+    /// when the next turn's camera starts, as the longplay's does at 927 s.
+    /// </summary>
+    private int _slotShown = -1;
+
+    /// <summary>
+    /// The coming turns the attack order shows: the stock as it stood when the shown turn's camera began. A turn's
+    /// commands are settled before they have played, so the stock may already have moved on; the longplay's shows
+    /// Shion alone through her combo, the last of its stock, while the next is made.
+    /// </summary>
+    private List<BattleCombatant>? _orderShown;
     private bool _active;
     private string _header = "";
     private string _log = "";
 
-    public BattleSession(IUIOverlay? overlay = null)
+    private readonly RetailCatalog? _catalog;
+
+    /// <summary>
+    /// The battle's dice: the think programs' RRRND, which also chooses the cameras' close shots, and the rolls of
+    /// damage, critical strikes and waiting.
+    /// </summary>
+    public Random Dice { get; set; } = Random.Shared;
+
+    public BattleSession(IUIOverlay? overlay = null, RetailCatalog? catalog = null)
     {
+        _catalog = catalog;
+        _places = catalog?.BattlePlaces();
         _overlay = overlay;
         if (_overlay != null) _overlay.ActionPressed += OnAction;
     }
 
     public bool Active => _active;
+
+    /// <summary>
+    /// A running think program of the battle (ThinkTranslation): its image, whose head is a data area the program
+    /// reads and writes, its context's registers, and its flows. An operand is read as the overlay's cmdNum reads it: a
+    /// number, a register, or (bit 14) the image's halfword a register points at; values are 15-bit.
+    /// </summary>
+    private sealed class ThinkContext
+    {
+        private readonly byte[] _image;
+        private readonly short[] _registers = new short[64];
+        public SceneScript Script { get; }
+
+        public ThinkContext(byte[] image, string flows, Dictionary<string, Action<SceneScript, NativeCall>?> natives, BattleSession battle)
+        {
+            _image = image;
+            natives[Installation.ThinkTranslation.ValueCall] = (_, call) => call.Int = Value(call.Ints[0]);
+            natives["think/RSET(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[1]));
+            natives["think/RINC(I)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) + 1);
+            natives["think/RDEC(I)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) - 1);
+            natives["think/RADD(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) + Value(call.Ints[1]));
+            natives["think/RSUB(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) - Value(call.Ints[1]));
+            natives["think/RMUL(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) * Value(call.Ints[1]));
+            natives["think/RDIV(II)V"] = (_, call) => { int b = Value(call.Ints[1]); if (b != 0) Set(call.Ints[0], Value(call.Ints[0]) / b); };
+            natives["think/RMOD(II)V"] = (_, call) => { int b = Value(call.Ints[1]); if (b != 0) Set(call.Ints[0], Value(call.Ints[0]) % b); };
+            natives["think/R_AND(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) & Value(call.Ints[1]));
+            natives["think/R_OR(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) | Value(call.Ints[1]));
+            natives["think/R_XOR(II)V"] = (_, call) => Set(call.Ints[0], Value(call.Ints[0]) ^ Value(call.Ints[1]));
+            natives["think/R_NOT(I)V"] = (_, call) => Set(call.Ints[0], ~Value(call.Ints[0]));
+            natives["think/R_NEG(I)V"] = (_, call) => Set(call.Ints[0], -Value(call.Ints[0]));
+            // RRRND rolls from zero to its bound inclusive (the overlay's rnd: xglSRand() % (bound + 1)), so a program
+            // that counts down its table before rolling can pick its last entry.
+            natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], battle.Dice.Next(Math.Max(0, Value(call.Ints[1])) + 1));
+            using var document = JsonDocument.Parse(flows);
+            Script = new SceneScript(document.RootElement, natives);
+        }
+
+        public int Value(int raw)
+        {
+            if ((raw & 0x8000) == 0) return ((raw & 0x7fff) ^ 0x4000) - 0x4000;
+            int register = _registers[(raw & 0x3fff) % _registers.Length];
+            if ((raw & 0x4000) == 0) return register;
+            int at = register & ~1;
+            if (at < 0 || at + 2 > _image.Length) return 0;
+            int word = BitConverter.ToInt16(_image, at) & 0x7fff;
+            return (word ^ 0x4000) - 0x4000;
+        }
+
+        /// <summary>The image's halfword at byte <paramref name="at"/>, where the program keeps its tables.</summary>
+        public int Half(int at) => at >= 0 && at + 2 <= _image.Length ? BitConverter.ToInt16(_image, at) : 0;
+
+        public void PutHalf(int at, int value)
+        {
+            if (at >= 0 && at + 2 <= _image.Length) BitConverter.TryWriteBytes(_image.AsSpan(at), (short)value);
+        }
+
+        public void Set(int raw, int value)
+        {
+            int index = (raw & 0x3fff) % _registers.Length;
+            if ((raw & 0x4000) != 0)
+            {
+                int at = _registers[index] & ~1;
+                if (at >= 0 && at + 2 <= _image.Length) BitConverter.TryWriteBytes(_image.AsSpan(at), (short)(value & 0x7fff));
+                return;
+            }
+            _registers[index] = (short)(((value & 0x7fff) ^ 0x4000) - 0x4000);
+        }
+    }
+
+    /// <summary>
+    /// The light the battle's units stand in and the colour of its map. The battle starts from the studio's defaults
+    /// (entryPhase00: xglLightSetDefault, its ambient raised to half, parallel lights 0.8, 0.5 and dark), and its map's
+    /// camera program then sets its own as it starts (camInitExec runs the code its head's second halfword names):
+    /// LIGHT_AMB the ambient, LIGHT_COL and LIGHT_DIR a parallel light's colour and way (xglLightDirection, normalised),
+    /// MAP_MULSET the map's colour (mapMulSet), all in hundredths. Battle map 3 (the Drone G1 arena) lights its units
+    /// a dark violet (ambient 0.19, 0.15, 0.32), as the longplay shows its drones and KOS-MOS (1922–1946 s).
+    /// </summary>
+    /// <param name="Ambient">The ambient light.</param>
+    /// <param name="Colours">The three parallel lights' colours.</param>
+    /// <param name="Directions">The three parallel lights' ways, in the retail's battle space (x toward the enemies' side mirrored).</param>
+    /// <param name="MapColour">The colour that multiplies the map's.</param>
+    public sealed record BattleLight(Vector3 Ambient, Vector3[] Colours, Vector3[] Directions, Vector3 MapColour)
+    {
+        /// <summary>The studio's defaults, as entryPhase00 leaves them before the map's program runs.</summary>
+        public static BattleLight Default => new(new Vector3(0.5f), new[] { new Vector3(0.8f), new Vector3(0.5f), Vector3.Zero },
+            new[] { new Vector3(0.494f, 0.249f, 0.833f), new Vector3(0.676f, 0.708f, -0.207f), Vector3.UnitZ }, Vector3.One);
+    }
+
+    /// <summary>The battle's light, as its map's camera program has set it.</summary>
+    public BattleLight Light { get; private set; } = BattleLight.Default;
+
+    /// <summary>
+    /// The battle's camera, as the battle map's camera program sets it: the point it looks at and the point it looks from,
+    /// in the battle's own space (x toward the enemies, y up, in field units), each moving toward a destination over a
+    /// number of frames.
+    /// </summary>
+    private ThinkContext? _camera;
+    /// <summary>Which point CAM_SET_POS sets: 1 the target, 0 the eye, −2 the target's destination, −1 the eye's.</summary>
+    private int _cameraMode;
+    private Vector3 _target, _eye, _targetFrom, _eyeFrom;
+    /// <summary>
+    /// Where each camera point stands and where it is moving to, as the program placed them: worked out afresh every
+    /// frame (MCamExec_SetParams_Base), so a point placed on a unit follows it as its motion carries it.
+    /// </summary>
+    private CameraPoint _targetPoint, _eyePoint, _targetTo, _eyeTo;
+    private int _targetFrames, _targetElapsed, _eyeFrames, _eyeElapsed;
+    /// <summary>
+    /// How each point's move goes (CAM_MOVE's first two operands, MCamMove_Coord's path and curve): the point the move
+    /// swings round, or null for a straight line, and the curve its share of the way follows.
+    /// </summary>
+    private Vector3? _targetAround, _eyeAround;
+    private int _targetCurve, _eyeCurve;
+
+    /// <summary>
+    /// Our frames to one step of the battle's camera (MCamExec), which moves at 30 steps a second: map 1's opening
+    /// swing, 100 steps, runs from 878.0 s to 881.3 s of the longplay.
+    /// </summary>
+    private const int CameraStepFrames = 2;
+    private bool _cameraPass;
+
+    /// <summary>
+    /// The battle camera's eye and target in battle space, and its vertical field of view in degrees; null while the
+    /// battle map's program has set none.
+    /// </summary>
+    public (Vector3 Eye, Vector3 Target, float Field, float Roll)? View { get; private set; }
+
+    /// <summary>
+    /// The camera's angle of view as CAM_PERS sets it (cmdCamPers keeps a tenth of its operand; MCamSet reads 0 as
+    /// 40 degrees). The angle spans the view upright, about its centre: the longplay's command view on map 1
+    /// (883.6 s) puts its five units within a few pixels of a centred 40-degree upright view.
+    /// </summary>
+    private float _perspective;
+    private float VerticalField => _perspective > 0 ? _perspective : 40f;
+
+    /// <summary>
+    /// The battle's own script: the monster set's code, which the tutorial battles use to show their messages.
+    /// </summary>
+    private ThinkContext? _setProgram;
+
+    /// <summary>The battle's message window (battleMsgPut: the executable's window at MSGPOS, 312 wide).</summary>
+    public FieldWindow? Message { get; private set; }
+    private int _messageX = 20, _messageY = 120, _messageFrames;
+
+    /// <summary>The frames the message has been showing: eMessage types it a letter (or space) every two frames.</summary>
+    private int _messageTyped;
+
+    /// <summary>
+    /// Starts a camera event of the battle map's program (camEventExec): its code for that event, in set 0, with the
+    /// registers camEventExec fills first: r16 the acting unit's number, r18 the technique (or the event's own value),
+    /// r19 the other unit's number, r25 and r26 how many of the party and of the enemies live, r27 the camera flag.
+    /// </summary>
+    public void CameraEvent(int number, BattleCombatant? source = null, int technique = 0, BattleCombatant? other = null)
+    {
+        if (_camera == null) return;
+        _camera.Set(0x8010, source != null ? UnitNumber(source) : 0);
+        _camera.Set(0x8012, technique);
+        _camera.Set(0x8013, other != null ? UnitNumber(other) : 0);
+        _camera.Set(0x8019, _party.Count(p => p.Alive));
+        _camera.Set(0x801a, _enemies.Count(e => e.Alive));
+        _camera.Set(0x801b, 0);
+        _camera.Script.InvokeHandler($"set0.event{number}", null);
+    }
+
+    /// <summary>
+    /// A unit's parameter as UNITPARA_GET reads it (cmdUnitparaSub, its table at 0xa464a0): parameters 0 to 19 and 25
+    /// are fields of the unit's 52-byte record (0 to 5 its halfwords from 0, 6 to 9 the bytes from 0x0c, 10 and 11 the
+    /// halfwords at 0x10 and 0x12, 12 to 15 the bytes from 0x14, 16 to 19 the halfwords from 0x18, 25 the byte at
+    /// 0x20); 20 and 21 are the halfwords after it, its HP and EP as they stand, and 22 the unit's character number.
+    /// </summary>
+    private int UnitParameter(int number, int parameter)
+    {
+        if (UnitOf(number) is not { } unit) return 0;
+        (int offset, int size) = parameter switch
+        {
+            >= 0 and <= 5 => (2 * parameter, 2),
+            >= 6 and <= 9 => (0x0c + parameter - 6, 1),
+            10 or 11 => (0x10 + 2 * (parameter - 10), 2),
+            >= 12 and <= 15 => (0x14 + parameter - 12, 1),
+            >= 16 and <= 19 => (0x18 + 2 * (parameter - 16), 2),
+            25 => (0x20, 1),
+            _ => (-1, 0),
+        };
+        var grown = _party.Contains(unit) && _state != null && unit.CharacterId > 0 ? _state.Vitals(unit.CharacterId) : null;
+        return parameter switch
+        {
+            0 when grown != null => grown.MaxHp,
+            1 when grown != null => grown.MaxEp,
+            2 when grown != null => grown.Attack,
+            3 when grown != null => grown.Defense,
+            4 when grown != null => grown.EtherAttack,
+            5 when grown != null => grown.EtherDefense,
+            6 when grown != null => grown.Dexterity,
+            7 when grown != null => grown.Evasion,
+            12 when grown != null => grown.Level,
+            20 => unit.Hp,
+            21 => unit.Ep,
+            22 => unit.CharacterId,
+            _ when offset >= 0 => _state?.Units?.Field(unit.CharacterId, offset, size) ?? 0,
+            _ => 0,
+        };
+    }
+
+    /// <summary>A unit's number in the battle's unit table (unitNoGet): the party's from 0, the enemies' from 3.</summary>
+    private int UnitNumber(BattleCombatant unit) => _party.IndexOf(unit) is >= 0 and var member ? member : 3 + _enemies.IndexOf(unit);
+
+    private BattleCombatant? UnitOf(int number) =>
+        number < 3 ? (number >= 0 && number < _party.Count ? _party[number] : null) : number - 3 < _enemies.Count ? _enemies[number - 3] : null;
+
+    /// <summary>
+    /// Where the camera finds a unit (MCamGetActorCoord): at its place in battle space, the party's rows mirrored, or at
+    /// a null point of its model as its motion poses it (its second operand, when not zero, counts them from 1), else at
+    /// about a body's middle; and the angle it turns offsets by, a half-turn from the way the unit faces (the party
+    /// faces the enemies along x, the enemies the party). An offset turned about 180 degrees then looks at the unit's
+    /// face: Shion's Firecracker close-up (945 s) and KOS-MOS's victory (970.7 s), which she turns away from.
+    /// </summary>
+    private (Vector3 At, float Angle) UnitBase(int number, int joint)
+    {
+        if (UnitOf(number) is not { } unit || _places == null || Math.Abs(unit.Place) >= _places.Length) return (Vector3.Zero, 0f);
+        var (x, z) = _places[Math.Abs(unit.Place)];
+        bool party = _party.Contains(unit);
+        var at = new Vector3(party ? -x : x, joint != 0 ? 0.9f : 0f, z);
+        // A unit that has moved to its target stands there until it goes back (unitCmdMoveCha, unitCmdMovePos).
+        if (_standing.TryGetValue(unit, out var moved)) at = at with { X = moved.X, Z = moved.Z };
+        if (joint != 0 && UnitJoint?.Invoke(UnitIndex(unit), joint - 1) is { } posed) at = posed;
+        return (at, party ? -MathF.PI / 2 : MathF.PI / 2);
+    }
+
+    /// <summary>Where a unit's null point stands in battle space (by the unit's index among the party and then the enemies), as the field poses it.</summary>
+    public Func<int, int, Vector3?>? UnitJoint { get; set; }
+
+    /// <summary>An offset turned by <paramref name="angle"/> about the upright (MMathCalcOffsetXYZ).</summary>
+    private static Vector3 Turned(Vector3 offset, float angle) =>
+        new(offset.X * MathF.Cos(angle) + offset.Z * MathF.Sin(angle), offset.Y, -offset.X * MathF.Sin(angle) + offset.Z * MathF.Cos(angle));
+
+    /// <summary>
+    /// A camera point as the program places it (MCamCalcCoord): its base, a fixed point or a unit (a joint of it) or the
+    /// way between two units, and then either an offset turned with the base or a length from the base, raised by one
+    /// angle and turned by the other (radians, back from the base's own angle).
+    /// </summary>
+    private readonly record struct CameraPoint(Vector3 Fixed, int First, int FirstJoint, int Second, int SecondJoint, float Share,
+        Vector3 Offset, float Length, float Rise, float Turn, bool Angled)
+    {
+        public static CameraPoint At(Vector3 point) => new(point, -1, 0, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false);
+    }
+
+    /// <summary>Where a camera point's base stands now, with the angle its offsets turn by.</summary>
+    private (Vector3 At, float Angle) Base(in CameraPoint point)
+    {
+        if (point.First < 0) return (point.Fixed, 0f);
+        var first = UnitBase(point.First, point.FirstJoint);
+        if (point.Second < 0) return first;
+        var second = UnitBase(point.Second, point.SecondJoint);
+        // MCamCalcBaseCoord blends from the first unit toward the second by the share, and turns along the line from the
+        // second to the first (MMathVectorInterpolation, MMathCalcDir): event 2's a1bea, its offset turned 207 from it,
+        // looks past Knuckle's target back at Shion beside it (941.3 s), as the longplay's does.
+        var along = first.At - second.At;
+        return (Vector3.Lerp(first.At, second.At, point.Share), MathF.Atan2(along.X, along.Z));
+    }
+
+    /// <summary>Where a camera point stands now.</summary>
+    private Vector3 Place(in CameraPoint point)
+    {
+        var (at, angle) = Base(point);
+        // Battle space is the retail's mirrored across its z axis, so a shift turned with the base crosses to the other
+        // side: Lightning Blast's wide shot (c_so07, from Shion's point 3 shifted −300 across) then looks past her far
+        // shoulder away from KOS-MOS, as the longplay's does at 947.6 s.
+        if (!point.Angled) return at + Turned(point.Offset with { X = -point.Offset.X }, angle);
+        float turn = angle - point.Turn;
+        return at + point.Length * new Vector3(MathF.Sin(turn) * MathF.Cos(point.Rise), MathF.Sin(point.Rise), MathF.Cos(turn) * MathF.Cos(point.Rise));
+    }
+
+    /// <summary>
+    /// The camera events an action plays, one after another over the frames (scenarioCam, camEventTurnStartSet): the
+    /// battle's own state has already changed; these only show it.
+    /// </summary>
+    private readonly Queue<(int Event, BattleCombatant? Source, int Technique, BattleCombatant? Other, int Frames, Action? Start)> _shows = new();
+
+    /// <summary>
+    /// The motions the units are to play, by their number among the party and then the enemies, as unitMotSet names
+    /// them: number n is the n-th motion of the unit's battle pack; 1 is its stand, 4 a hit. A motion may name one its
+    /// weapons play with it from the same pack (unitCmdBtst gives Shion's case 47 beside her entry, 35), or 0.
+    /// </summary>
+    private readonly List<(int Unit, int Motion, bool Loop, int Weapon, string? Pack)> _motions = new();
+
+    /// <summary>
+    /// The units that have come onto or left the field, by their number, not yet handed over: a member is unseen until
+    /// its entry, and a fallen enemy leaves.
+    /// </summary>
+    private readonly List<(int Unit, bool Shown)> _shown = new();
+
+    /// <summary>Hands over the units that have come onto or left the field since the last call.</summary>
+    public IReadOnlyList<(int Unit, bool Shown)> TakeShown()
+    {
+        var taken = _shown.ToArray();
+        _shown.Clear();
+        return taken;
+    }
+
+    /// <summary>The size class of battle unit <paramref name="number"/> (its parameter 13), by which an effect finds its middle.</summary>
+    public int UnitSize(int number) => UnitParameter(number, 13);
+
+    /// <summary>
+    /// The effect a unit leaves the battle in (sefCnvDeathEffectNo): a boss (151 to 186) has its own; any other unit
+    /// takes def004 and on, three for each kind its flags (parameter 18) name, 0x2000 before 0x1000, and one of the
+    /// three by its size (sefGetSizeOffset: sizes 0 and 1 the first, 2 the second, 3 and 4 the third).
+    /// </summary>
+    private int DeathEffect(BattleCombatant unit)
+    {
+        if (unit.CharacterId is >= 151 and <= 186) return BossDeathEffect(unit.CharacterId);
+        int number = UnitNumber(unit), flags = UnitParameter(number, 18), size = UnitParameter(number, 13);
+        int kind = (flags & 0x2000) != 0 ? 1 : (flags & 0x1000) != 0 ? 2 : 0;
+        return 2603 + 3 * kind + (size is 2 ? 1 : size is 3 or 4 ? 2 : 0);
+    }
+
+    /// <summary>A boss's death effect, from the table at 0x410af0: three apart from 2683, but 184 to 186 share others'.</summary>
+    public static int BossDeathEffect(int boss) => boss switch { 184 => 2689, 185 => 2692, 186 => 2740, _ => 2683 + 3 * (boss - 151) };
+
+    /// <summary>
+    /// The effects the battle has started since last asked (scenarioEffCall): each effect's number, the unit that
+    /// uses it and the unit it reaches, numbered among the party and then the enemies, and the size class of the unit
+    /// it reaches, by which it finds that unit's middle.
+    /// </summary>
+    public IReadOnlyList<(int Effect, int Source, int Target, int Size)> TakeEffects()
+    {
+        var taken = _effectsStarted.Select(started => (started.Effect, started.Source, started.Target,
+            UnitSize(started.Target < _party.Count ? started.Target : 3 + started.Target - _party.Count))).ToArray();
+        _effectsStarted.Clear();
+        return taken;
+    }
+
+    private readonly List<(int Effect, int Source, int Target)> _effectsStarted = new();
+
+    /// <summary>
+    /// Starts an effect (scenarioEffCall, decoEffCall) by its number, the unit that uses it and the unit it reaches,
+    /// numbered among the party and then the enemies; an effect that holds a camera takes the battle's camera with it
+    /// (sefCreateScheduler2's sdvSelectCamera, which the battle turns on in sefInitEffectBattle).
+    /// </summary>
+    private void StartEffect(int effect, int source, int target)
+    {
+        _effectsStarted.Add((effect, source, target));
+        if (_catalog?.Effect(effect)?.Cameras is not { Count: > 0 } cameras) return;
+        // In a battle with a boss among its enemies (sefSetupEnemy's sefIsBossID: monsters 151 to 186) an effect takes
+        // its fifth camera when it holds one; otherwise a roll of a hundred takes the first of the other four places
+        // whose running share it falls under.
+        EffectDefinition.Camera? chosen = null;
+        int roll = Dice.Next(100);
+        if (_enemies.Any(enemy => enemy.CharacterId is >= 151 and <= 186) && cameras.Count > 4 && cameras[4] != null) chosen = cameras[4];
+        else
+        {
+            int share = 0;
+            for (int place = 0; place < Math.Min(4, cameras.Count); place++)
+            {
+                share += cameras[place]?.Weight ?? 0;
+                if (cameras[place] != null && roll < share) { chosen = cameras[place]; break; }
+            }
+        }
+        if (chosen == null) return;
+        // The camera finds units by the battle's numbering (the party's three places, then the enemies').
+        int Number(int index) => index < _party.Count ? index : 3 + index - _party.Count;
+        _effectCamera = (chosen, Number(source), Number(target));
+        _effectCameraKeys = new int[4];
+        _effectCameraStep = 0;
+        _effectCameraFrames = 0;
+        StepEffectCamera();
+    }
+
+    /// <summary>The camera an effect drives, with the unit that uses the effect and the unit it reaches; null when none does.</summary>
+    private (EffectDefinition.Camera Camera, int Source, int Target)? _effectCamera;
+    /// <summary>The next key of the effect camera's eye, target, lens and shake, the camera steps it has run and our frames.</summary>
+    private int[] _effectCameraKeys = new int[4];
+    private int _effectCameraStep, _effectCameraFrames;
+    /// <summary>The lens's move toward its next key's field of view.</summary>
+    private float _lensFrom, _lensTo;
+    private int _lensFrames, _lensElapsed;
+
+    /// <summary>
+    /// One step of an effect's camera (sdvScheduleCamera, sdvProgressKey, sdvProgressPrm): each track that reaches its
+    /// next key puts its point there when it is the first key, the last or a key with no time to its next, and moves it
+    /// toward the next key over the steps between them, along the path and curve the key names (MCamSet, MCamMove).
+    /// </summary>
+    private void StepEffectCamera()
+    {
+        if (_effectCamera is not { } running) return;
+        var (camera, source, target) = running;
+        var tracks = new[] { camera.Eye, camera.Target, camera.Lens, camera.Shake };
+        bool done = true;
+        for (int track = 0; track < 4; track++)
+        {
+            var keys = tracks[track];
+            int index = _effectCameraKeys[track];
+            if (index < keys.Count) done = false;
+            if (index >= keys.Count || _effectCameraStep < keys[index][0]) continue;
+            _effectCameraKeys[track] = index + 1;
+            int[] key = keys[index];
+            int[]? next = index + 1 < keys.Count ? keys[index + 1] : null;
+            int steps = next != null ? next[0] - key[0] : 0;
+            bool put = index == 0 || next == null || steps <= 0;
+            if (track == 3)
+            {
+                if (key[1] >= 0) StartShake(key[1], key[2], key[3], key[4], key[5]);
+                continue;
+            }
+            if (track == 2)
+            {
+                // The lens: its field of view (degrees); the bank the battle camera leaves level, as CAM_BANK.
+                if (put) { _perspective = key[2]; _lensFrames = 0; }
+                if (next != null && steps > 0) { _lensFrom = _perspective; _lensTo = next[2]; _lensFrames = CameraStepFrames * steps; _lensElapsed = 0; }
+                continue;
+            }
+            bool eye = track == 0;
+            if (put)
+            {
+                var point = EffectCameraPoint(key, source, target);
+                if (eye) { _eyePoint = point; _eye = Place(point); _eyeFrames = 0; }
+                else { _targetPoint = point; _target = Place(point); _targetFrames = 0; }
+            }
+            if (next == null || steps <= 0) continue;
+            var to = EffectCameraPoint(next, source, target);
+            bool swing = (sbyte)(key[1] >> 8) == 1;
+            int curve = key[1] & 0xff;
+            if (eye) { _eyeTo = to; _eyeFrom = _eye; _eyeFrames = CameraStepFrames * steps; _eyeElapsed = 0; _eyeAround = swing ? _target : null; _eyeCurve = curve; }
+            else { _targetTo = to; _targetFrom = _target; _targetFrames = CameraStepFrames * steps; _targetElapsed = 0; _targetAround = swing ? _eye : null; _targetCurve = curve; }
+        }
+        _effectCameraStep++;
+        if (done) _effectCamera = null;
+    }
+
+    /// <summary>The angles the camera shakes (0x1 the pitch, 0x10 the turn, 0x100 the roll), its size and how far it
+    /// dies down each step (radians), the angle it adds now, its phase and the phase it gains each step, and the steps it
+    /// holds and then dies down over; none while the angles are 0.</summary>
+    private int _shakeAngles, _shakeHold, _shakeFading, _shakeFrames;
+    private float _shakeSize, _shakeFade, _shakeAngle, _shakePhase, _shakeSpeed;
+
+    /// <summary>
+    /// Starts the camera shaking (MCamShake): by half the size in degrees, a quarter turn of its phase in the period's
+    /// steps (each step flips it when the period is 0), held for its steps and then dying down evenly over the rest. A
+    /// size of 0 stops it.
+    /// </summary>
+    private void StartShake(int angles, int size, int period, int hold, int fading)
+    {
+        if (size == 0) { _shakeAngles = 0; return; }
+        _shakeAngles = angles;
+        _shakeSize = size * MathF.PI / 180f * 0.5f;
+        _shakeAngle = _shakePhase = 0f;
+        _shakeSpeed = period != 0 ? MathF.PI / 2f / period : 0f;
+        _shakeHold = hold;
+        _shakeFading = fading;
+        _shakeFade = fading != 0 ? _shakeSize / fading : 0f;
+        _shakeFrames = 0;
+    }
+
+    /// <summary>One camera step of the shake (MCamShakeProc): it swings while it holds, then dies down, then stops.</summary>
+    private void StepShake()
+    {
+        if (_shakeAngles == 0) return;
+        if (_shakeHold > 0) _shakeHold--;
+        else if (_shakeFading > 0) { _shakeFading--; _shakeSize -= _shakeFade; }
+        else { _shakeAngle = 0f; _shakeAngles = 0; return; }
+        if (_shakeSpeed != 0f)
+        {
+            _shakePhase = (_shakePhase + _shakeSpeed) % (2f * MathF.PI);
+            _shakeAngle = _shakeSize * MathF.Sin(_shakePhase);
+        }
+        else _shakeAngle = _shakeAngle < 0f ? _shakeSize : -_shakeSize;
+    }
+
+    /// <summary>
+    /// The camera as the shake turns it (MCamExec_SetParams adds its angle to the camera's pitch, turn or roll): the
+    /// point it looks at turned about the eye, and the way up rolled about the line of sight.
+    /// </summary>
+    private (Vector3 Target, float Roll) Shaken(Vector3 eye, Vector3 target)
+    {
+        if (_shakeAngles == 0 || _shakeAngle == 0f) return (target, 0f);
+        Vector3 sight = target - eye;
+        if ((_shakeAngles & 0x10) != 0) sight = Vector3.Transform(sight, Quaternion.CreateFromAxisAngle(Vector3.UnitY, _shakeAngle));
+        if ((_shakeAngles & 0x1) != 0 && Vector3.Cross(sight, Vector3.UnitY) is var across && across.LengthSquared() > 1e-8f)
+            sight = Vector3.Transform(sight, Quaternion.CreateFromAxisAngle(Vector3.Normalize(across), _shakeAngle));
+        return (eye + sight, (_shakeAngles & 0x100) != 0 ? _shakeAngle : 0f);
+    }
+
+    /// <summary>
+    /// The camera point an effect camera's key names (sdvSetCameraParam, sdvSetCameraOffset): a fixed point in
+    /// hundredths, measured as the camera program's are; the user or the unit it reaches (0x100, 0x200), at a null point
+    /// of it (plus 1 to 16), or the reached unit's damage point (0x211: null 16 for a small unit, else 15); or the way
+    /// between the two (0x20, 0x21), halfway, at their null 15. Then a shift in hundredths turned with the base (offset
+    /// kind 1), or a length in hundredths raised and turned by degrees (kind 2).
+    /// </summary>
+    private CameraPoint EffectCameraPoint(int[] key, int source, int target)
+    {
+        const float Unit = 0.01f;
+        int kind = key[7];
+        var point = kind switch
+        {
+            >= 0x100 and <= 0x110 => new CameraPoint(Vector3.Zero, source, kind - 0x100, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false),
+            >= 0x200 and <= 0x210 => new CameraPoint(Vector3.Zero, target, kind - 0x200, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false),
+            0x211 => new CameraPoint(Vector3.Zero, target, UnitSize(target) < 2 ? 16 : 15, -1, 0, 0f, Vector3.Zero, 0f, 0f, 0f, false),
+            0x20 or 0x21 => new CameraPoint(Vector3.Zero, source, 15, target, 15, 0.5f, Vector3.Zero, 0f, 0f, 0f, false),
+            _ => CameraPoint.At(new Vector3(-key[4], key[5], key[6]) * Unit),
+        };
+        return key[11] switch
+        {
+            1 => point with { Offset = new Vector3(key[8], key[9], key[10]) * Unit },
+            2 => point with { Length = key[8] * Unit, Rise = key[9] * MathF.PI / 180f, Turn = key[10] * MathF.PI / 180f, Angled = true },
+            _ => point,
+        };
+    }
+
+    public IReadOnlyList<(int Unit, int Motion, bool Loop, int Weapon, string? Pack)> TakeMotions()
+    {
+        var taken = _motions.ToArray();
+        _motions.Clear();
+        return taken;
+    }
+
+    /// <summary>
+    /// The units to turn, by their number, each toward the unit it acts on (unitCmdTurn) or, with -1, back to the way
+    /// its place faces: the longplay's Shion turns from the camera to aim her case at Drone F (924.9 s).
+    /// </summary>
+    private readonly List<(int Unit, int Toward)> _turns = new();
+
+    /// <summary>Where each unit moving off its place stands in battle space, by its number, as it moves.</summary>
+    private readonly List<(int Unit, Vector3 At)> _moves = new();
+
+    /// <summary>Hands over where the moving units stand now, oldest first.</summary>
+    public IReadOnlyList<(int Unit, Vector3 At)> TakeMoves()
+    {
+        var taken = _moves.ToArray();
+        _moves.Clear();
+        return taken;
+    }
+
+    /// <summary>The units standing off their places, where they stand (on the floor).</summary>
+    private readonly Dictionary<BattleCombatant, Vector3> _standing = new();
+
+    /// <summary>
+    /// The moves under way (unitCmdJump, unitCmdHover): the unit, where it leaves from and arrives, its frames before it
+    /// leaves, the frames its way takes and the frames gone, whether it hovers rather than leaps, and whether it is
+    /// going home.
+    /// </summary>
+    private readonly List<Leap> _leaps = new();
+    private sealed class Leap
+    {
+        public required BattleCombatant Unit;
+        public Vector3 From, To;
+        public int Before, Flight, Elapsed;
+        public bool Hovers, Home;
+    }
+
+    /// <summary>
+    /// The frames a leaping unit stands before it leaves its place (unitCmdJump's first stages, its take-off motion 13):
+    /// the longplay's Shion is off the floor 8 frames after Knuckle is chosen (940.63 s to 940.77 s), and lands, her
+    /// flight over, 12 frames on (940.97 s).
+    /// </summary>
+    private const int LeapBefore = 8, LeapLanding = 2;
+
+    /// <summary>The frames a hovering unit turns before it moves (unitCmdHover's turn, unitCmdTurnSub's 5 camera steps).</summary>
+    private const int HoverBefore = 5 * CameraStepFrames;
+
+    /// <summary>The fall of a leap each camera step squared (unitCmdVASet's 0x3ca76c8b), the floor it covers each step, in metres.</summary>
+    private const float LeapGravity = 0.020437f, LeapStride = 0.4f;
+
+    /// <summary>
+    /// How a unit closes on its target (unitCmdMoveCha by its parameter 9): kinds 0 and 1 leap (unitCmdMoveChaJump),
+    /// kind 3 hovers (unitCmdMoveChaHover); the others (running, warping and the rest) are not taken yet, and stay.
+    /// </summary>
+    private bool Moves(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) is 0 or 1 or 3;
+    private bool Hovers(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) == 3;
+
+    /// <summary>
+    /// Sends <paramref name="unit"/> from where it stands to <paramref name="to"/> (unitCmdMoveCha and, home,
+    /// unitCmdMovePos), and gives the frames until it has arrived. A leaping unit runs up the first 0.8 m (1 m for a
+    /// large unit) and flies the rest at 0.4 m a camera step, rising and falling as a thrown body does; a hovering one
+    /// turns, then glides the whole way at 0.4 m a camera step (unitCmdVASet, kinds 5 and 6).
+    /// </summary>
+    private int StartLeap(BattleCombatant unit, Vector3 to, bool home)
+    {
+        var from = UnitBase(UnitNumber(unit), 0).At with { Y = 0f };
+        to.Y = 0f;
+        bool hovers = Hovers(unit);
+        int flight = LeapFlight(unit, from, to);
+        _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = hovers ? HoverBefore : LeapBefore, Flight = flight, Hovers = hovers, Home = home });
+        // unitCmdHover leaves in motion 13 (18 going home); unitCmdJump takes off in 13 either way.
+        Play(unit, hovers && home ? 18 : 13);
+        return LeapFrames(unit, from, to);
+    }
+
+    /// <summary>The frames <paramref name="unit"/> takes from <paramref name="from"/> to <paramref name="to"/>, from its start to its arrival.</summary>
+    private int LeapFrames(BattleCombatant unit, Vector3 from, Vector3 to) =>
+        (Hovers(unit) ? HoverBefore : LeapBefore) + LeapFlight(unit, from, to) + (Hovers(unit) ? 0 : LeapLanding);
+
+    /// <summary>The frames of <paramref name="unit"/>'s way from <paramref name="from"/> to <paramref name="to"/>, after its run-up.</summary>
+    private int LeapFlight(BattleCombatant unit, Vector3 from, Vector3 to)
+    {
+        float length = MathF.Sqrt((to.X - from.X) * (to.X - from.X) + (to.Z - from.Z) * (to.Z - from.Z));
+        if (Hovers(unit)) return CameraStepFrames * Math.Max(1, (int)(length / LeapStride));
+        float runUp = Math.Min(length, UnitParameter(UnitNumber(unit), 13) < 2 ? 0.8f : 1f);
+        return CameraStepFrames * Math.Max(1, (int)MathF.Ceiling((length - runUp) / LeapStride));
+    }
+
+    /// <summary>
+    /// Steps the moves. A leaping unit leaves in its jump motion (15), turns to falling (16) halfway (unitCmdJump, when
+    /// its count of steps is half gone), and lands in motion 17; a hovering one glides in motion 15 (20 going home)
+    /// along its spline, easing off at either end (control points an eighth, a half and seven eighths of the way). Home,
+    /// either stands again (unitCmdMoveNext's unitMotStandSet).
+    /// </summary>
+    private void StepLeaps()
+    {
+        for (int at = _leaps.Count - 1; at >= 0; at--)
+        {
+            var leap = _leaps[at];
+            int index = UnitIndex(leap.Unit), frame = ++leap.Elapsed - leap.Before;
+            if (frame < 0 || index < 0) continue;
+            if (frame == 0) Play(leap.Unit, leap.Hovers && leap.Home ? 20 : 15);
+            if (!leap.Hovers && frame == leap.Flight / 2) Play(leap.Unit, 16);
+            float share = Math.Min(1f, frame / (float)leap.Flight);
+            float steps = leap.Flight / (float)CameraStepFrames, step = share * steps;
+            float way = leap.Hovers ? share * share * (3f - 2f * share) * 0.5f + share * 0.5f : share;
+            var spot = Vector3.Lerp(leap.From, leap.To, way);
+            _standing[leap.Unit] = spot;
+            _moves.Add((index, leap.Hovers ? spot : spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
+            if (frame < leap.Flight) continue;
+            if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = leap.To;
+            if (leap.Home) Play(leap.Unit, 1, loop: true); else if (!leap.Hovers) Play(leap.Unit, 17);
+            _leaps.RemoveAt(at);
+        }
+    }
+
+    /// <summary>
+    /// Where <paramref name="actor"/> lands to strike <paramref name="target"/> at close quarters (unitCmdDstSet): the
+    /// target's own place, short along x by the two units' reach (unitColiGet: the mover's unit word at 0x10 and the
+    /// target's at 0x12, in hundredths).
+    /// </summary>
+    private Vector3 Closing(BattleCombatant actor, BattleCombatant target)
+    {
+        int user = UnitNumber(actor), reached = UnitNumber(target);
+        var from = UnitBase(user, 0).At;
+        var to = UnitBase(reached, 0).At;
+        float reach = (UnitParameter(user, 10) + UnitParameter(reached, 11)) * 0.01f;
+        return to with { X = to.X - reach * MathF.Sign(to.X - from.X), Y = 0f };
+    }
+
+    /// <summary>Hands over the turns the units are to make, oldest first.</summary>
+    public IReadOnlyList<(int Unit, int Toward)> TakeTurns()
+    {
+        var taken = _turns.ToArray();
+        _turns.Clear();
+        return taken;
+    }
+
+    private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0, string? pack = null)
+    {
+        int index = UnitIndex(unit);
+        if (index >= 0 && motion > 0) _motions.Add((index, motion, loop, weapon, pack));
+    }
+
+    /// <summary>
+    /// The members' packs of special motions in the order their numbers run from 195 (the overlay's list of them, from
+    /// chao_sp1), each with how many it has: Shion's Lightning Blast, 210, plays from shio_sp1.
+    /// </summary>
+    private static readonly (string Model, int Count)[] SpecialPacks = { ("chao", 8), ("kosm", 7), ("shio", 8), ("shit", 8), ("zigg", 7), ("momo", 8), ("jr", 7) };
+
+    /// <summary>The name of special pack <paramref name="number"/> (<see cref="RetailUnitTable.MotionPack"/>), or null.</summary>
+    private static string? SpecialPack(int number)
+    {
+        int index = number - 195;
+        foreach (var (model, count) in SpecialPacks)
+        {
+            if (index >= 0 && index < count) return $"{model}_sp{index + 1}";
+            index -= count;
+        }
+        return null;
+    }
+
+    /// <summary>The unit's number among the party and then the enemies, or -1.</summary>
+    private int UnitIndex(BattleCombatant unit) =>
+        _party.IndexOf(unit) is >= 0 and var member ? member : _enemies.IndexOf(unit) is >= 0 and var enemy ? _party.Count + enemy : -1;
+    private int _showFrames;
+
+    /// <summary>Where the HI-CRITICAL banner stands across while it shows (menuCritObj moves it from 576 to 376, y 310).</summary>
+    private float? _bannerX;
+    private const float BannerFrom = 576f, BannerTo = 376f, BannerY = 310f;
+
+    /// <summary>What the banner names: 0 HI-CRITICAL, 1 to 3 the points multiplier ×2, ×4 or ×10.</summary>
+    private int _bannerKind;
+
+    /// <summary>The battle map's half-height (menuMapDisp's 0xa5a2f8): 64 open, 20 folded.</summary>
+    private int _mapHeight = MapOpen;
+    private const int MapOpen = 64, MapFolded = 20;
+
+    /// <summary>
+    /// Where the party's status panels and the battle map stand down the screen. menuStatDispCreate places the panels
+    /// at -88 (0xa46774) and the map at 608, below the screen; after a wait each moves an eighth of the way to its
+    /// place (16 and 300) a frame (objHatoVec 8) and stops within half a pixel. The longplay's panels begin to come
+    /// down 66 frames after the battle first shows (879.15 s).
+    /// </summary>
+    private float _panelTop = PanelFrom, _mapTop = MapFrom;
+    private int _panelWait;
+    private const float PanelFrom = -88f, PanelTo = 16f, MapFrom = 608f, MapTo = 300f;
+    private const int PanelWaitFrames = 66;
+
+    /// <summary>Whether the battle is still showing an action, while which it takes no command.</summary>
+    public bool Busy => _entryFrames > 0 || _showFrames > 0 || _shows.Count > 0 || _resultPending || _resultPage > 0;
+
+    /// <summary>
+    /// The frames the units take to enter (entryPhase25 to entryPhase45: each is loaded and plays its entry), during
+    /// which only the camera's program runs and the status panels, map and slot drum show. The longplay's battle
+    /// opens at 878.0 s and its set program first speaks at 882.77 s.
+    /// </summary>
+    private int _entryFrames;
+
+    /// <summary>
+    /// The party members still to enter or in their entry: the frames until each comes onto the field and begins its
+    /// entry motion, and that motion's length.
+    /// </summary>
+    private readonly Dictionary<BattleCombatant, (int Arrives, int Frames)> _entering = new();
+
+    /// <summary>
+    /// The motion a member enters in and the one its weapons play with it (unitCmdBtst: 35 and 47, one-based in the
+    /// member's pack; Shion's case swings open on 47).
+    /// </summary>
+    private const int EntryMotion = 35, EntryWeaponMotion = 47;
+
+    /// <summary>The weapon motion that stops a unit's weapons' motions and puts them back in its hand (unitWpnMotSet 0xff).</summary>
+    public const int WeaponsAtRest = 0xff;
+
+    /// <summary>
+    /// When the members enter (entryPhase26 loads each one's unit file in turn and gives it its entry command). The
+    /// battle first shows in the swirl at 878.02 s of the longplay. Shion's case swings its barrels out (frame 38 of
+    /// her entry) at 880.05 s, so she begins 46 frames into the battle. KOS-MOS, loaded next, begins hers at 880.0 s.
+    /// </summary>
+    private const int FirstEntryFrames = 46, EntryLoadFrames = 74;
+
+    /// <summary>
+    /// The frames before an entry's last at which the member goes over to standing: the stand motion blends in over
+    /// 0.267 s (unitMotSetEx, 0x3e888889). The longplay's Shion lowers her case at 881.48 s, that much before her
+    /// entry's last frame.
+    /// </summary>
+    private const int EntryBlendFrames = 16;
+
+    /// <summary>The set program's handler for the battle's set, started when the units have entered.</summary>
+    private string _setHandler = "";
+    private const int EntryFrames = 286;
+
+    /// <summary>
+    /// The frames from the set program's start to the first turn's camera (camEventTurnStartSet, from battleCtrl):
+    /// the longplay cuts to it at 883.17 s.
+    /// </summary>
+    private const int FirstTurnFrames = 24;
+
+    /// <summary>
+    /// Shows <paramref name="actor"/> using <paramref name="technique"/> on <paramref name="target"/>: the technique's
+    /// camera (event 2, or 3 for a special technique), then the one after it (event 1). How long each holds is not yet
+    /// the retail's, which follows the action's motions.
+    /// </summary>
+    /// <summary>
+    /// The damage figures showing (objDmgNum): the struck unit's number, the damage, whether it was critical and the
+    /// figure's ticks left. A figure lasts 31 of the battle objects' ticks, which run 30 a second, and bounces by the
+    /// table at 0xa469c0 as it goes.
+    /// </summary>
+    private readonly List<(int Unit, int Value, bool Critical, int Ticks)> _figures = new();
+
+    /// <summary>The member whose technique is playing, whose next step the command list offers.</summary>
+    private BattleCombatant? _comboMember;
+
+    /// <summary>
+    /// The unit whose turn the screen shows: the battle's own turn has moved on when an action is chosen, but the
+    /// status panels keep the acting member's glow and the order its place until the next turn's camera starts, as
+    /// the longplay's do while Shion's Firecracker plays.
+    /// </summary>
+    private BattleCombatant? _turnShown;
+
+    /// <summary>
+    /// The motion a special's user charges in, and the frames the charge lasts before its own motion: the retail waits
+    /// for the charge motion to end (scenarioBatExecPhase20 polls the model's 0x1000 flag), and motion 40's 30 frames
+    /// take 60 battle steps; the longplay cuts to Lightning Blast's close-up between 284.9 and 286.9 (945.3 s).
+    /// </summary>
+    private const int SpecialChargeMotion = 40, SpecialChargeFrames = 60;
+
+    /// <summary>
+    /// The frames between a combo's technique ending and the next one's motion, or a special's charge: from the
+    /// longplay's command (940.633 s), Shion leaps to Drone M and Knuckle strikes at 60 frames, Power Kick at about 147
+    /// and Lightning Blast's ring rises at 225, its close-up at 282.
+    /// </summary>
+    private const int FollowLeadFrames = 8;
+
+    /// <summary>The frames a technique's user stands between its choosing and its motion.</summary>
+    private const int TechniqueLeadFrames = 20;
+
+    /// <summary>The AP a command key's technique costs (keyCmdApGet).</summary>
+    private const int TechniqueAp = 2;
+
+    /// <summary>The AP a unit gains as its turn starts (calcTurnStart), and the most it holds (calcAp).</summary>
+    private const int TurnAp = 4, MostAp = 6;
+
+    /// <summary>The member whose turn has started but whose turn camera has not, and the AP the panels hold back until it does.</summary>
+    private (BattleCombatant Member, int Ap)? _apUnshown;
+
+    /// <summary>
+    /// The keys the acting member has pressed this turn, numbered as their glyphs are (1 the square, 2 the triangle, 4 the
+    /// circle), and the member whose turn stays open for its next key while its technique plays (keyCmdGet): the
+    /// longplay's Shion presses square, square, circle for Knuckle, Power Kick and Lightning Blast (939.9–944.6 s).
+    /// </summary>
+    private readonly List<int> _comboKeys = new();
+    private BattleCombatant? _comboOpen;
+    /// <summary>
+    /// The unit a member's command struck: its combo's keys go on striking it even once it has fallen, as the longplay's
+    /// Lightning Blast still strikes the Drone M its Knuckle and Power Kick felled (944.6–949 s).
+    /// </summary>
+    private BattleCombatant? _comboTarget;
+
+    /// <summary>
+    /// The technique a member's combo last played, which the end of its turn hands camera event 1 (0x8012): the camera
+    /// program locks the shot for a technique from 45 on, so the longplay's camera holds on Drone M after Lightning
+    /// Blast (60) as Shion steps back (950.5 s), where a lower one would follow her home.
+    /// </summary>
+    private int _comboTechnique;
+
+    /// <summary>Whether a member's turn waits for the next key of its combo.</summary>
+    public bool ComboOpen => _comboOpen != null;
+
+    /// <summary>
+    /// The technique the keys <paramref name="keys"/> name for <paramref name="member"/> (keyCmdTblCha, keyCmd2tid): one
+    /// key its first two slots, two its next four (square-square, square-triangle, triangle-triangle, triangle-square),
+    /// and a circle after one or two keys its special; zero when they name none.
+    /// </summary>
+    private int ComboTechnique(BattleCombatant member, IReadOnlyList<int> keys)
+    {
+        if (_state?.Units is not { } units || keys.Count is < 1 or > 3) return 0;
+        bool circle = keys[^1] == 4;
+        if (keys.Take(keys.Count - 1).Any(key => key == 4) || circle && keys.Count == 1 || !circle && keys.Count == 3) return 0;
+        int first = keys[0] == 1 ? 0 : 1;
+        if (!circle)
+            return units.Techniques(member.CharacterId)[keys.Count == 1 ? first : first == 0 ? (keys[1] == 1 ? 2 : 3) : (keys[1] == 2 ? 4 : 5)];
+        int slot = keys.Count == 2 ? first : 2 + (first == 0 ? (keys[1] == 1 ? 0 : 1) : (keys[1] == 2 ? 2 : 3));
+        // The member's own slots, as the Tech Attacks screen sets them.
+        return _state.Vitals(member.CharacterId).Specials[slot];
+    }
+
+    /// <summary>Whether a key may yet carry <paramref name="member"/>'s combo on after the keys it has pressed.</summary>
+    private bool ComboGoesOn(BattleCombatant member) =>
+        _party.Contains(member) && member.Alive && member.Ap >= TechniqueAp && _enemies.Any(e => e.Alive) && _comboKeys.Count is 1 or 2
+        && _comboKeys[^1] != 4 && new[] { 1, 2, 4 }.Any(key => ComboTechnique(member, _comboKeys.Append(key).ToList()) > 0);
+
+    /// <summary>
+    /// Carries the open combo on with key <paramref name="key"/> (1 the square, 2 the triangle, 4 the circle): its
+    /// technique plays after the one playing, for its AP (keyCmdApGet, 2 a key).
+    /// </summary>
+    public void Combo(int key)
+    {
+        if (_comboOpen is not { } actor || !_active) return;
+        int technique = ComboTechnique(actor, _comboKeys.Append(key).ToList());
+        if (technique == 0 || actor.Ap < TechniqueAp || (_comboTarget ?? CurrentTarget()) is not { } target) return;
+        _comboKeys.Add(key);
+        actor.Ap -= TechniqueAp;
+        var slot = CurrentEventSlot;
+        int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
+        ShowAction(actor, technique, target, damage, lead: false, returns: false);
+        bool standing = target.Hp > 0;
+        target.Hp = Math.Max(0, target.Hp - damage);
+        // A Tech Attack counts its uses and the enemies it fells, as the Tech Attacks screen's Set step shows them.
+        if (_state != null && actor.CharacterId > 0 && _state.Vitals(actor.CharacterId).TechAttacks.TryGetValue(technique, out var attack))
+        {
+            attack.Used++;
+            if (standing && target.Hp == 0) attack.Defeated++;
+        }
+        GainBoost(actor, technique, slot);
+        _log = $"{actor.Name} follows on {target.Name} for {damage} damage!";
+        Settle(actor, slot, extraTurn: false);
+    }
+
+    /// <summary>Ends the open combo: the member's turn ends with the techniques it has played.</summary>
+    public void EndCombo()
+    {
+        if (_comboOpen is not { } actor) return;
+        _comboOpen = null;
+        _comboKeys.Clear();
+        ShowReturn(actor, _comboTechnique);
+        ShowFalls();
+        if (!_active) return;
+        FinishTurn(actor, extraTurn: false);
+    }
+    private static readonly int[] FigureBounce = { 0, 8, 14, 8, 0, -8, -14, -3, 0, 3, 6, 5, 0, -3, -5, -3, 0, 3, 4, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    /// <remarks>
+    /// A combo's later techniques follow the one before as it ends, without the first one's lead (<paramref name="lead"/>),
+    /// and a member stands back only when its turn ends (<see cref="ShowReturn"/>), not between them
+    /// (<paramref name="returns"/>): the longplay's Lightning Blast bursts 486 frames after the combo's Knuckle is chosen.
+    /// </remarks>
+    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true)
+    {
+        _comboTechnique = technique;
+        int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
+        int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
+        // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
+        string? pack = technique > 0 && _state?.Units is { } packs ? SpecialPack(packs.MotionPack(technique)) : null;
+        bool critical = Critical;
+        // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)
+        // at each of the motion's strike frames, or when it ends if it names none (scenarioBatExecPhase40), and the
+        // action ends with the user's motion (scenarioSrcEndChk). The battle steps 60 times a second, the motions 30.
+        string[]? models = _catalog?.BattleModels();
+        var timing = models != null && actor.CharacterId > 0 && actor.CharacterId < models.Length ? _catalog!.BattleMotionTiming(pack ?? models[actor.CharacterId], motion) : null;
+        int length = timing is { } known ? Math.Max(2, known.Frames * 2) : 90;
+        int[] hits = timing is { Hits.Length: > 0 } struck ? struck.Hits.Select(frame => Math.Clamp(frame * 2, 1, length)).Order().ToArray() : new[] { timing != null ? length : 40 };
+        int at = hits[0];
+        // The technique's effect (scenarioEffCall) bursts on the unit it reaches as the first strike lands: the
+        // longplay's Firecracker flashes and bursts on its Drone with the damage, 0.9 s into Shion's motion.
+        int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
+        // A special's action goes on until its effect has run out (scenarioSrcEndChk's sefIsFinishEffect), not only its
+        // motion: the longplay's Shion leaves Drone M at 950.4 s, as c_so07's 153 frames end, not as the motion's 140 do.
+        if (pack != null && effect > 0 && _catalog?.Effect(effect) is { } running) length = Math.Max(length, running.Frames * 2);
+        // The technique's camera starts and the list offers the next step as it is chosen (scenarioBatExecPhase10); its
+        // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
+        // changes (924.3 s), 50 of them its motion's.
+        var keys = _comboKeys.ToArray();
+        // The list offers the next step as the technique is chosen; its camera starts with its motion, a lead later
+        // (the longplay's combo cuts to Knuckle 42 frames after the list changes, 940.6 s).
+        // A technique at close quarters first takes its user to the target, once a turn (unitCmdListSet's flag 0x100):
+        // it leaps or hovers there while the command view holds, and the technique's lead follows; enemies too (the
+        // longplay's Attack Drone glides to KOS-MOS, 935.5 s).
+        bool closes = technique > 0 && lead && _state?.Units is { } reach && reach.Closes(technique) && !_standing.ContainsKey(actor)
+            && UnitIndex(actor) >= 0 && UnitIndex(target) >= 0 && Moves(actor);
+        if (closes)
+        {
+            var landing = Closing(actor, target);
+            _standing[actor] = UnitBase(UnitNumber(actor), 0).At with { Y = 0f };
+            int leapFrames = LeapFrames(actor, _standing[actor], landing);
+            _shows.Enqueue((0, actor, technique, target, leapFrames, () =>
+            {
+                if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
+                StartLeap(actor, landing, home: false);
+            }));
+        }
+        _shows.Enqueue((0, actor, technique, target, technique > 0 ? (lead ? TechniqueLeadFrames : FollowLeadFrames) : 0, () =>
+        {
+            // While a member's technique plays, the list offers the next step (menuKeyGuideDisp), after the keys pressed.
+            if (_party.Contains(actor) && keys.Length is 1 or 2) _comboMember = actor;
+            else _comboMember = null;
+        }));
+        // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its decoration of kind 1
+        // while its pack loads. The longplay's Shion stands in a ring of light from 944.3 s to the close-up at 945.4 s.
+        if (pack != null)
+            _shows.Enqueue((camera, actor, technique, target, SpecialChargeFrames, () =>
+            {
+                Play(actor, SpecialChargeMotion);
+                if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
+                    StartEffect(decoration, charging, charging);
+            }));
+        _shows.Enqueue((pack != null ? 0 : camera, actor, technique, target, at, () =>
+        {
+            if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
+            Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
+            // A special's effect runs its own timeline from the motion's start, its camera with it (c_so07: the close-up
+            // from 945.27 s, the burst and the wide shot 72 steps on, 947.6 s).
+            if (pack != null && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
+                StartEffect(effect, user, reached);
+        }));
+        // The damage stands over the target as the technique's last hit lands (scenarioBatExecMain's dmgValPut at the
+        // hit one short of its count), and a critical strike slides the HI-CRITICAL banner in with it (menuCritDispOn)
+        // until the camera turns away: the longplay's Lightning Blast puts its 51 up at its sixth strike (948.7 s).
+        int shown = technique > 0 && _state?.Units is { } counts ? Math.Clamp(counts.Hits(technique) - 1, 0, hits.Length - 1) : 0;
+        for (int hit = 0; hit < hits.Length; hit++)
+        {
+            // A show lasts a step past its count, so the strikes wait one short of their spacing: Lightning Blast's
+            // six strikes 12 steps apart put its 51 up at 491, as the longplay's does (948.7 s), not five steps late.
+            int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
+            bool first = hit == 0, last = hit == shown;
+            _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit] - 1), () =>
+            {
+                // Each strike plays the target's damage motion (unitCmdDmg): 4, or 5 for a critical one, whose result
+                // calcCrit marks (0x100) and calcDmg hands on as the damage's kind.
+                Play(target, critical ? 5 : 4);
+                if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                    StartEffect(effect, source, reached);
+                if (!last) return;
+                if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
+                if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
+            }));
+        }
+        // A unit struck down falls in its pack's motion 6 (unitCmdDead) once the strikes have landed; an enemy then leaves
+        // the field (unitTelOut) as the camera turns away, while a fallen member stays where it lies.
+        bool kills = target.Hp - damage <= 0;
+        // A member's combo strikes on at the unit it fells, which falls once the combo is over (ShowFalls), as the
+        // longplay's Drone M falls only after Shion's Lightning Blast (949 s); a unit falls once.
+        bool deferred = kills && _party.Contains(actor);
+        if (deferred && !_felled.Contains(target)) _felled.Add(target);
+        else if (kills && !deferred) ShowFall(target);
+        if (returns) ShowReturn(actor, technique);
+        _shows.Enqueue((0, null, 0, null, 0, () =>
+        {
+            if (!kills) Play(target, 1, loop: true);
+            else if (!deferred) Leave(target);
+        }));
+    }
+
+    /// <summary>The units a member's open combo has felled, which fall when the combo is over.</summary>
+    private readonly List<BattleCombatant> _felled = new();
+
+    /// <summary>
+    /// A unit struck down falls in its pack's motion 6 (unitCmdDead); an enemy falls in its death effect
+    /// (battleExecDead's decoEffCall), which the longplay shows as it falls.
+    /// </summary>
+    private void ShowFall(BattleCombatant target)
+    {
+        // A kill in the points slot names its multiplier on the banner as the unit falls (battleExecDead): the
+        // longplay's POINT ×02 comes up as Drone M falls after Shion's combo (951 s), the HI-CRITICAL banner before it.
+        int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
+        string[]? models = _catalog?.BattleModels();
+        var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
+        _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
+        {
+            Play(target, 6);
+            if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
+            if (pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
+        }));
+    }
+
+    /// <summary>A fallen enemy leaves the field (unitTelOut) as the camera turns away; a fallen member stays where it lies.</summary>
+    private void Leave(BattleCombatant target)
+    {
+        if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
+    }
+
+    /// <summary>The units the combo that has just ended felled fall, once its user has stepped back.</summary>
+    private void ShowFalls()
+    {
+        foreach (var target in _felled) ShowFall(target);
+        var gone = _felled.ToList();
+        if (gone.Count > 0) _shows.Enqueue((0, null, 0, null, 0, () => { foreach (var target in gone) Leave(target); }));
+        _felled.Clear();
+    }
+
+    /// <summary>
+    /// The end of a unit's action (scenarioSrcEndChk): the camera takes event 1, and the unit stands again, turned back
+    /// the way its place faces.
+    /// </summary>
+    private void ShowReturn(BattleCombatant actor, int technique)
+    {
+        // A unit that moved to its target goes back to its place (unitCmdListSet's end: unitCmdMovePos).
+        if (_standing.ContainsKey(actor) && UnitIndex(actor) >= 0 && _places != null && Math.Abs(actor.Place) < _places.Length)
+        {
+            var (x, z) = _places[Math.Abs(actor.Place)];
+            var home = new Vector3(_party.Contains(actor) ? -x : x, 0f, z);
+            _shows.Enqueue((0, actor, technique, null, 0, () => StartLeap(actor, home, home: true)));
+        }
+        _shows.Enqueue((1, actor, technique, null, 30, () =>
+        {
+            if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
+            if (!_leaps.Any(leap => leap.Unit == actor)) Play(actor, 1, loop: true);
+            _comboMember = null;
+        }));
+    }
+
+    /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
+    /// <remarks>An ended battle still plays out the actions it was showing, and withdraws its screen when they are done.</remarks>
+    public void Step()
+    {
+        if (!_active && !Busy) return;
+        if (_active) _battleFrames++;
+        if (_resultPage > 0) _resultFrames++;
+        else if (_resultPending && _showFrames == 0 && _shows.Count == 0) { _resultPending = false; _resultPage = 1; _resultFrames = 0; _resultBackdrop = new RetailMenuBackdrop(Random.Shared); }
+        if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
+        if ((_statusFrame & 1) == 0)
+            for (int index = _figures.Count - 1; index >= 0; index--)
+                if (_figures[index].Ticks == 0) _figures.RemoveAt(index);
+                else _figures[index] = _figures[index] with { Ticks = _figures[index].Ticks - 1 };
+        StepLeaps();
+        if (_showFrames > 0) _showFrames--;
+        // A combo no key has carried on ends with the last of its techniques.
+        else if (_shows.Count == 0 && _comboOpen != null) EndCombo();
+        else if (_shows.TryDequeue(out var show))
+        {
+            if (show.Event > 0) CameraEvent(show.Event, show.Source, show.Technique, show.Other);
+            show.Start?.Invoke();
+            _showFrames = show.Frames;
+        }
+        // The camera's program runs once a pass of the battle's loop (battleProc's thinkProcessExec), 30 times a second,
+        // so its waits count passes of two frames: Firecracker's close-up holds its 24 before the next roll.
+        if (_cameraPass = !_cameraPass) _camera?.Script.Advance();
+        foreach (var member in _entering.Keys.ToList())
+        {
+            var (arrives, frames) = _entering[member];
+            if (arrives > 0)
+            {
+                _entering[member] = (arrives - 1, frames);
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); }
+            }
+            else if (frames > 1) _entering[member] = (0, frames - 1);
+            // The member stands, and its weapons' motions stop with the entry (unitMotStandSet, unitWpnMotSet 0xff).
+            else { _entering.Remove(member); Play(member, 1, loop: true, weapon: WeaponsAtRest); }
+        }
+        // The units enter before the battle's programs start; the first turn then opens with its camera.
+        if (_entryFrames > 0 && --_entryFrames == 0)
+        {
+            _setProgram?.Script.InvokeHandler(_setHandler, null);
+            if (_stockAt < _stock.Count && _party.Contains(_stock[_stockAt]))
+            {
+                _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
+                var first = _stock[_stockAt];
+                int firstSlot = _eventSlot;
+                var firstOrder = UpcomingTurns().ToList();
+                _shows.Enqueue((6, first, 0, CurrentTarget(), 0, () => { (_turnShown, _slotShown, _orderShown) = (first, firstSlot, firstOrder); _apUnshown = null; }));
+            }
+        }
+        if (_entryFrames == 0)
+        {
+            _setProgram?.Script.Advance();
+            foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
+        }
+        if (_messageFrames > 0 && --_messageFrames == 0) Message = null;
+        if (Message != null) _messageTyped++;
+        if (_camera != null && _effectCamera != null && ++_effectCameraFrames % CameraStepFrames == 0) StepEffectCamera();
+        if (_camera != null && _shakeAngles != 0 && ++_shakeFrames % CameraStepFrames == 0) StepShake();
+        if (_camera != null)
+        {
+            if (_targetFrames > 0 && _targetElapsed < _targetFrames)
+            {
+                _target = Moved(_targetFrom, Place(_targetTo), _targetAround, _targetCurve, ++_targetElapsed, _targetFrames);
+                if (_targetElapsed == _targetFrames) _targetPoint = _targetTo;
+            }
+            else _target = Place(_targetPoint);
+            if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames)
+            {
+                _eye = Moved(_eyeFrom, Place(_eyeTo), _eyeAround, _eyeCurve, ++_eyeElapsed, _eyeFrames);
+                if (_eyeElapsed == _eyeFrames) _eyePoint = _eyeTo;
+            }
+            else _eye = Place(_eyePoint);
+        }
+        if (_camera != null && _lensFrames > 0 && _lensElapsed < _lensFrames)
+            _perspective = _lensFrom + (_lensTo - _lensFrom) * (++_lensElapsed / (float)_lensFrames);
+        if (_camera != null && Shaken(_eye, _target) is var (shaken, roll)) View = (_eye, shaken, VerticalField, roll);
+        if (!_active && !Busy) Withdraw();
+    }
+
+    /// <summary>
+    /// Where a moving camera point stands <paramref name="elapsed"/> frames into a move of <paramref name="frames"/>
+    /// (MCamMoveProc_Coord). The share of the way follows the move's curve (MCamMoveProc_CalcRatio): 0 evenly, 1
+    /// easing in and out, 2 easing in, 3 easing out. A straight move goes along the line; a swinging one turns its
+    /// bearing and slope from the point it swings round and changes its distance from it, each by that share, the
+    /// turns the short way round. Map 1's opening (event 4's last branch) swings both points so, over 100 steps.
+    /// </summary>
+    private static Vector3 Moved(Vector3 from, Vector3 to, Vector3? around, int curve, int elapsed, int frames)
+    {
+        float share = elapsed / (float)frames;
+        share = curve switch
+        {
+            1 => (1f - MathF.Cos(MathF.PI * share)) * 0.5f,
+            2 => 1f - MathF.Cos(MathF.PI * 0.5f * share),
+            3 => MathF.Sin(MathF.PI * 0.5f * share),
+            _ => share,
+        };
+        if (around is not { } centre) return Vector3.Lerp(from, to, share);
+        static (float Bearing, float Slope, float Length) Polar(Vector3 offset) =>
+            (MathF.Atan2(offset.X, offset.Z), MathF.Atan2(offset.Y, MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z)), offset.Length());
+        static float Turn(float a, float b) => MathF.IEEERemainder(b - a, MathF.Tau);
+        var (b0, s0, l0) = Polar(from - centre);
+        var (b1, s1, l1) = Polar(to - centre);
+        float bearing = b0 + Turn(b0, b1) * share, slope = s0 + Turn(s0, s1) * share, length = l0 + (l1 - l0) * share;
+        return centre + length * new Vector3(MathF.Sin(bearing) * MathF.Cos(slope), MathF.Sin(slope), MathF.Cos(bearing) * MathF.Cos(slope));
+    }
+
+    /// <summary>The player confirms: a message that waits for the button goes on.</summary>
+    public bool Confirm()
+    {
+        // The result screen's circle turns its page (○ Next) and closes it from the last (○ End), once it has faded in.
+        if (_resultPage > 0)
+        {
+            if (_resultFrames < ResultShown + ResultSettled) return true;
+            _resultPage = _resultPage == 1 ? 2 : 0;
+            // The last page's close ends the battle's screen: nothing presents it again, so its windows come off now.
+            if (_resultPage == 0 && !_active && !Busy) Withdraw();
+            return true;
+        }
+        // A press ends the victory before its motions do (battleAfter's dataPadRead): the longplay's player cuts KOS-MOS's
+        // victory to black 72 frames in (971.85 s).
+        if (_victory)
+        {
+            _showFrames = 0;
+            return true;
+        }
+        if (Message is not { Waiting: true } window) return false;
+        window.Press(FieldWindow.ConfirmKey);
+        if (!window.Open) Message = null;
+        return true;
+    }
+
+    /// <summary>
+    /// The text of a battle message as the window shows it. The disc's text is EUC-JP: a pair of bytes from 0xa1 up is
+    /// one wide character, and the full-width space (0xa1 0xa1) that opens each line is the window's own margin.
+    /// </summary>
+    private static string[] MessageLines(string text)
+    {
+        var lines = new List<string>();
+        foreach (string line in text.Trim('\n').Split('\n'))
+        {
+            var built = new System.Text.StringBuilder();
+            for (int at = 0; at < line.Length; at++)
+            {
+                char c = line[at];
+                if (c >= 0xa1 && at + 1 < line.Length && line[at + 1] >= 0xa1)
+                {
+                    if (c == 0xa1 && line[at + 1] == 0xa1) { if (built.ToString().Trim().Length > 0) built.Append(' '); }
+                    at++;
+                    continue;
+                }
+                if (c < 0x20) continue;
+                built.Append(c);
+            }
+            lines.Add(built.ToString());
+        }
+        return lines.ToArray();
+    }
+
+    /// <summary>The battle map the battle is fought on: its floor and its camera program.</summary>
+    public int Map { get; private set; }
+
+    /// <summary>
+    /// Loads the battle's programs: battle map <paramref name="map"/>'s camera, and the monster set's own code from
+    /// the AI file of <paramref name="caller"/>, the map the battle was called on (thinkMapGet).
+    /// </summary>
+    private void LoadPrograms(int caller, int map, int set)
+    {
+        _camera = null;
+        Light = BattleLight.Default;
+        _setProgram = null;
+        _minds.Clear();
+        View = null;
+        _perspective = 0f;
+        Message = null;
+        _cameraMode = 0;
+        _targetFrames = _eyeFrames = 0;
+        _targetPoint = _eyePoint = _targetTo = _eyeTo = CameraPoint.At(Vector3.Zero);
+        _effectCamera = null;
+        _shakeAngles = 0;
+        _lensFrames = 0;
+        _standing.Clear();
+        _leaps.Clear();
+        _moves.Clear();
+        _shows.Clear();
+        _showFrames = 0;
+        _motions.Clear();
+        _shown.Clear();
+        _bannerX = null;
+        _turnShown = null;
+        _apUnshown = null;
+        _boostShown.Clear();
+        _mapHeight = MapOpen;
+        _panelTop = PanelFrom;
+        _mapTop = MapFrom;
+        _panelWait = PanelWaitFrames;
+        _figures.Clear();
+        _felled.Clear();
+        _comboTarget = null;
+        _eventSlot = -1;
+        _slotShown = -1;
+        _orderShown = null;
+        _gained = default;
+        _counted.Clear();
+        _rewards.Clear();
+        RewardMoney = 0;
+        _resultRows.Clear();
+        _resultPending = _victory = false;
+        _resultPage = _resultFrames = _battleFrames = 0;
+        _drumAngle = 3 * MathF.PI / 2;
+        if (_catalog == null) return;
+        if (_catalog.InstalledPath($"battle/camera/{map:000}") is { } imagePath && _catalog.InstalledPath($"battle/camera/{map:000}.flows") is { } flowsPath)
+        {
+            const float Unit = 0.01f;
+            ThinkContext? context = null;
+            // A fixed point (CAM_SET_POS) is measured with the enemies toward -x: the battle space the units stand in,
+            // mirrored across its z axis. Map 1's opening (event 4, its last branch) then swings toward Shion near and
+            // KOS-MOS behind her with the enemies out of sight, the longplay's close shot (880 s).
+            Vector3 Point(NativeCall call) => new Vector3(-context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2])) * Unit;
+            // The point the mode names: the target or the eye (setting it stops its move), or where either is to move.
+            CameraPoint Named() => _cameraMode switch { 1 => _targetPoint, 0 => _eyePoint, -2 => _targetTo, _ => _eyeTo };
+            void Put(CameraPoint point)
+            {
+                switch (_cameraMode)
+                {
+                    case 1: _targetPoint = point; _target = Place(point); _targetFrames = 0; break;
+                    case 0: _eyePoint = point; _eye = Place(point); _eyeFrames = 0; break;
+                    case -2: _targetTo = point; break;
+                    case -1: _eyeTo = point; break;
+                }
+            }
+            var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
+            {
+                ["think/CAM_REF_MODE()V"] = (_, _) => _cameraMode = 1,
+                ["think/CAM_CAM_MODE()V"] = (_, _) => _cameraMode = 0,
+                ["think/CAM_REF_MOVE_MODE()V"] = (_, _) => _cameraMode = -2,
+                ["think/CAM_CAM_MOVE_MODE()V"] = (_, _) => _cameraMode = -1,
+                ["think/CAM_SET_POS(III)V"] = (_, call) => Put(CameraPoint.At(Point(call))),
+                // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
+                // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
+                // from the first toward the second, turned along the line from the second to the first; CAM_OFFS_ANG (cmdCamOffsAng, MMathCalcOffset)
+                // then puts it a length (hundredths) from that base, raised by one angle and turned by the other
+                // (degrees) back from the base's own, against the way a unit's angle runs: map 1's command view (event 6,
+                // turned 312 from a fixed point) then looks at the party from the enemies' side, as the longplay's does.
+                ["think/CAM_SET_ACT(IIIII)V"] = (_, call) => Put(new CameraPoint(Vector3.Zero, context!.Value(call.Ints[0]), context.Value(call.Ints[1]), -1, 0, 0f,
+                    new Vector3(context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[4])) * Unit, 0f, 0f, 0f, false)),
+                ["think/CAM_SET_ACT2(IIIIIIII)V"] = (_, call) => Put(new CameraPoint(Vector3.Zero, context!.Value(call.Ints[0]), context.Value(call.Ints[1]),
+                    context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[7]) * Unit,
+                    new Vector3(context.Value(call.Ints[4]), context.Value(call.Ints[5]), context.Value(call.Ints[6])) * Unit, 0f, 0f, 0f, false)),
+                ["think/CAM_OFFS_ANG(III)V"] = (_, call) => Put(Named() with
+                {
+                    Length = context!.Value(call.Ints[0]) * Unit, Rise = context.Value(call.Ints[1]) * MathF.PI / 180f,
+                    Turn = context.Value(call.Ints[2]) * MathF.PI / 180f, Angled = true,
+                }),
+                // CAM_COORD_GET (cmdCamCoordGet): the point the mode names, where it stands now, into three registers in
+                // hundredths, as CAM_SET_POS reads them back: event 2's low shot (a1b0c) puts its eye there.
+                ["think/CAM_COORD_GET(III)V"] = (_, call) =>
+                {
+                    var at = _cameraMode is 1 or -2 ? _target : _eye;
+                    context!.Set(call.Ints[0], (int)MathF.Round(-at.X / Unit));
+                    context.Set(call.Ints[1], (int)MathF.Round(at.Y / Unit));
+                    context.Set(call.Ints[2], (int)MathF.Round(at.Z / Unit));
+                },
+                // CAM_UNIT_HEIGHT (cmdCamUnitHeight): how high a unit's null point 13 stands (sefGetNullPosition), in
+                // hundredths; event 3's shots frame a unit by it.
+                ["think/CAM_UNIT_HEIGHT(II)V"] = (_, call) =>
+                    context!.Set(call.Ints[0], (int)MathF.Round(UnitBase(context.Value(call.Ints[1]), 14).At.Y / Unit)),
+                // CAM_CENTER_LENGTH (cmdCamCenterLength, MCamGetLengthActor): the length the point the mode names keeps
+                // between its two units, in hundredths, which event 3 doubles to stand back by.
+                ["think/CAM_CENTER_LENGTH(I)V"] = (_, call) =>
+                {
+                    var point = Named();
+                    float length = point.First >= 0 && point.Second >= 0
+                        ? Vector3.Distance(UnitBase(point.First, 0).At, UnitBase(point.Second, 0).At) : 0f;
+                    context!.Set(call.Ints[0], (int)MathF.Round(length / Unit));
+                },
+                ["think/CAM_PERS(I)V"] = (_, call) => _perspective = context!.Value(call.Ints[0]) * 0.1f,
+                // MCamShake, as an effect's shake key starts it.
+                ["think/CAM_SHAKE(IIIII)V"] = (_, call) => StartShake(context!.Value(call.Ints[0]), context.Value(call.Ints[1]), context.Value(call.Ints[2]), context.Value(call.Ints[3]), context.Value(call.Ints[4])),
+                // CAM_LOCK holds the camera where it is now, in the point the mode names.
+                ["think/CAM_LOCK()V"] = (_, _) => Put(CameraPoint.At(_cameraMode is 1 or -2 ? _target : _eye)),
+                ["think/CAM_MOVE_STOP()V"] = (_, _) =>
+                {
+                    if (_targetFrames > 0 && _targetElapsed < _targetFrames) _targetPoint = CameraPoint.At(_target);
+                    if (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) _eyePoint = CameraPoint.At(_eye);
+                    _targetFrames = 0; _eyeFrames = 0;
+                },
+                // CAM_MOVE (cmdCamMove, MCamMove_Coord): its first operand the path (1 swings the point round the other
+                // point as it stands when the move begins, 0 goes straight), its second the curve, its third how many
+                // of the camera's steps, its last what moves (0: the point the move mode names).
+                ["think/CAM_MOVE(IIIII)V"] = (_, call) =>
+                {
+                    int frames = CameraStepFrames * Math.Max(1, context!.Value(call.Ints[2]));
+                    if (context.Value(call.Ints[4]) != 0) return;
+                    bool swing = context.Value(call.Ints[0]) == 1;
+                    int curve = context.Value(call.Ints[1]);
+                    if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; _targetAround = swing ? _eye : null; _targetCurve = curve; }
+                    else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; _eyeAround = swing ? _target : null; _eyeCurve = curve; }
+                },
+                ["think/UNITPARA_GET(III)V"] = (_, call) => context!.Set(call.Ints[0], UnitParameter(context.Value(call.Ints[2]), call.Ints[1])),
+                // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
+                // the side as unitTblGet numbers it: 0 the party's three places, 1 the enemies' five, 2 all eight.
+                ["think/PARTYSIZE_GET(II)V"] = (_, call) =>
+                {
+                    int side = context!.Value(call.Ints[1]), largest = 0;
+                    for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
+                        if (UnitOf(number) != null) largest = Math.Max(largest, UnitParameter(number, 13));
+                    context.Set(call.Ints[0], largest);
+                },
+                ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
+                ["think/LIGHT_AMB(III)V"] = (_, call) => Light = Light with { Ambient = Hundredths(call, 0) },
+                ["think/LIGHT_COL(IIII)V"] = (_, call) => Light = Light with { Colours = Replaced(Light.Colours, context!.Value(call.Ints[0]), Hundredths(call, 1)) },
+                ["think/LIGHT_DIR(IIII)V"] = (_, call) => Light = Light with
+                {
+                    Directions = Replaced(Light.Directions, context!.Value(call.Ints[0]), Hundredths(call, 1) is var way && way.LengthSquared() > 0f ? Vector3.Normalize(way) : way),
+                },
+                ["think/MAP_MULSET(IIII)V"] = (_, call) => Light = Light with { MapColour = Hundredths(call, 0) },
+            };
+            Vector3 Hundredths(NativeCall call, int first) =>
+                new Vector3(context!.Value(call.Ints[first]), context.Value(call.Ints[first + 1]), context.Value(call.Ints[first + 2])) * Unit;
+            static Vector3[] Replaced(Vector3[] lights, int index, Vector3 value)
+            {
+                var changed = (Vector3[])lights.Clone();
+                if (index >= 0 && index < changed.Length) changed[index] = value;
+                return changed;
+            }
+            context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives, this);
+            _camera = context;
+            // The program's own start (camInitExec), with r27 the camera flag as camEventExec gives it.
+            _camera.Set(0x801b, 0);
+            _camera.Script.InvokeHandler("init", null);
+        }
+        int file = _catalog.MonsterSetsFile(caller);
+        if (file >= 0 && _catalog.InstalledPath($"battle/think/{file:000}") is { } thinkPath && _catalog.InstalledPath($"battle/think/{file:000}.flows") is { } thinkFlows)
+        {
+            byte[] image = System.IO.File.ReadAllBytes(thinkPath);
+            string flows = System.IO.File.ReadAllText(thinkFlows);
+            ThinkContext? context = null;
+            context = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => context!), this);
+            _setProgram = context;
+            // The set's own code starts once the units have entered (thinkInitExec, entryPhase40).
+            _setHandler = $"set{set}";
+            // Each enemy thinks with its own registers from its member's code (thinkUnitPtrGetReg names the unit).
+            foreach (var enemy in _enemies)
+            {
+                if (enemy.Member < 0) continue;
+                ThinkContext? mind = null;
+                var natives = MessageNatives(() => mind!);
+                var fighter = enemy;
+                natives["think/ATKTBL(III)V"] = (_, call) => mind!.Set(call.Ints[0], AttackTable(mind, fighter, mind.Value(call.Ints[1]), mind.Value(call.Ints[2])));
+                natives["think/ATKSET(II)V"] = (_, call) =>
+                {
+                    int table = mind!.Value(call.Ints[0]), pick = mind.Value(call.Ints[1]);
+                    if (pick >= mind.Half(table)) pick = 0;
+                    mind.Set(0x8012, mind.Half(table + 2 + 4 * pick));
+                    mind.Set(0x8013, mind.Half(table + 4 + 4 * pick));
+                };
+                natives["think/THINKSET()V"] = (_, _) => _decision = (mind!.Value(0x8011), mind.Value(0x8012), mind.Value(0x8013));
+                mind = new ThinkContext((byte[])image.Clone(), flows, natives, this);
+                _minds[enemy] = (mind, $"set{set}.member{enemy.Member}");
+            }
+        }
+    }
+
+    /// <summary>The enemies' think programs and the handler each runs on its turn.</summary>
+    private readonly Dictionary<BattleCombatant, (ThinkContext Mind, string Handler)> _minds = new();
+
+    /// <summary>The command the last THINKSET made: r17 (zero: no action), r18 the technique slot, r19 the target's number.</summary>
+    private (int Command, int Slot, int Target)? _decision;
+
+    /// <summary>
+    /// ATKTBL: lists at <paramref name="table"/> every (technique slot, target) the unit can use, from its first
+    /// <paramref name="slots"/> technique slots and the living units on the other side, after their count.
+    /// </summary>
+    private int AttackTable(ThinkContext mind, BattleCombatant unit, int table, int slots)
+    {
+        int[] techniques = _state?.Units?.Techniques(unit.CharacterId) ?? Array.Empty<int>();
+        int count = 0;
+        for (int slot = 0; slot < Math.Min(slots, techniques.Length); slot++)
+        {
+            if (techniques[slot] == 0) continue;
+            foreach (var target in _party)
+            {
+                if (!target.Alive) continue;
+                mind.PutHalf(table + 2 + 4 * count, slot);
+                mind.PutHalf(table + 4 + 4 * count, target.CharacterId);
+                count++;
+            }
+        }
+        mind.PutHalf(table, count);
+        return count;
+    }
+
+    /// <summary>
+    /// The battle's messages (battleMsgPut): MSGPOS places the window, MSG shows its text there, closing it after its
+    /// number of frames or, when that is zero, at the button; WAIT_MSG waits while it shows.
+    /// </summary>
+    private Dictionary<string, Action<SceneScript, NativeCall>?> MessageNatives(Func<ThinkContext> context) => new(StringComparer.Ordinal)
+    {
+        ["think/MSGPOS(II)V"] = (_, call) => { _messageX = context().Value(call.Ints[0]); _messageY = context().Value(call.Ints[1]); },
+        ["think/MSG(Ljava/lang/String;I)V"] = (_, call) =>
+        {
+            int frames = context().Value(call.Ints[0]);
+            // The executable's battle windows stand in the battle's frame of 512 by 448: a message that waits for the
+            // button opens eBattleWinOpen4's, 468 by 112; one that closes by itself eBattleWinOpen2's, 312 across and
+            // 24 a line and 6 down.
+            var lines = new List<string>(MessageLines(call.References[0] as string ?? ""));
+            var window = new FieldWindow
+            {
+                X = _messageX, Y = _messageY,
+                Width = frames == 0 ? 468 : 312, Height = frames == 0 ? 112 : 24 * Math.Max(1, lines.Count) + 6,
+            };
+            if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
+            window.Print(lines);
+            Message = window;
+            // eBattleWinOpen4 types its text (window flags 0x22); eBattleWinOpen2's flags (0x20) leave the typing bit
+            // clear, so a window that closes by itself shows its text whole.
+            _messageTyped = frames == 0 ? 0 : 1 << 20;
+            _messageFrames = frames;
+        },
+        ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
+    };
     public int TargetIndex => _targetIndex;
-    public BattleEventSlotKind CurrentEventSlot => (BattleEventSlotKind)(_slotTick % 5);
+    public BattleEventSlotKind CurrentEventSlot => _eventSlot switch { 1 => BattleEventSlotKind.Critical, 2 => BattleEventSlotKind.Boost, 3 => BattleEventSlotKind.PointsX2, _ => BattleEventSlotKind.None };
     public IReadOnlyList<BattleCombatant> Party => _party;
+
+    /// <summary>The party member the next action is taken by.</summary>
+    public BattleCombatant? Acting => ActivePartyMember();
     public IReadOnlyList<BattleCombatant> Enemies => _enemies;
     public BattleTrigger CurrentEncounter => _encounter;
     public int PlaceId => _placeId;
@@ -51,24 +1597,66 @@ public sealed class BattleSession
         _placeId = placeId;
         _party.Clear();
         _enemies.Clear();
-        _turnIndex = 0;
 
         var added = new HashSet<int>();
         foreach (var member in state.PartyMembers)
             if (member.Character > 0 && added.Add(member.Character))
-                _party.Add(BattleRules.MakePartyMember(state, member.Character));
+            {
+                var fighter = BattleRules.MakePartyMember(state, member.Character);
+                fighter.Place = -member.Position;
+                if (state.Units?.Numbered(member.Character) is { } record)
+                {
+                    fighter.Agility = record.Agility;
+                    // The party fights with the statistics its levels have grown to, not the table's first ones.
+                    var grown = state.Vitals(member.Character);
+                    fighter.Record = record with
+                    {
+                        Hp = grown.MaxHp, Ep = grown.MaxEp, Strength = grown.Attack, Vitality = grown.Defense,
+                        EtherAttack = grown.EtherAttack, EtherDefense = grown.EtherDefense,
+                    };
+                    fighter.Equipment = state.Units.Equipment(member.Character);
+                }
+                _party.Add(fighter);
+            }
         if (_party.Count == 0)
         {
-            int leader = state.Leader > 0 ? state.Leader : 1;
+            int leader = state.LeaderMember;
             _party.Add(BattleRules.MakePartyMember(state, leader));
             if (leader != 2) _party.Add(BattleRules.MakePartyMember(state, 2));
         }
 
+        // The encounter's bonus (calcCfEncount): a burnt enemy's (2) gives each member of the party a Boost, its points
+        // begun again; a stunned one's (1) begins their points again too.
+        if ((encounter.Bonus & 3) != 0)
+            foreach (var member in _party)
+            {
+                member.BoostPoints = 0;
+                if ((encounter.Bonus & 2) != 0) member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
+            }
         string enemyName = BattleRules.FormatEnemyName(encounter.Source.Model, encounter.Group);
         bool forced = (encounter.Mode & 8) != 0;
+        // The encounter's group is the battle's monster set on the battle map, which is the game's location
+        // (Runtime.setLocation; the tutorial's event sets 36): its enemies and their statistics are the disc's own.
+        if (state.Units is { } units && _catalog?.MonsterSets(state.Location)?.Members(encounter.Group) is { Count: > 0 } members)
+        {
+            string[] names = _catalog.EnemyNames() ?? Array.Empty<string>();
+            for (int index = 0; index < members.Count; index++)
+            {
+                var member = members[index];
+                if (units.Numbered(member.Unit) is not { } unit) continue;
+                string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
+                _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
+                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility, Member = index, Record = unit });
+            }
+            if (_enemies.Count > 0) enemyName = _enemies[0].Name;
+        }
+        // Without the disc's sets (an installation that predates them), the battle makes up its enemy.
         int enemyHp = forced ? 120 + encounter.Group * 20 : 80 + encounter.Group * 10;
         int enemyAtk = forced ? 18 : 14;
-        if (!forced && encounter.Group >= 2)
+        if (_enemies.Count > 0)
+        {
+        }
+        else if (!forced && encounter.Group >= 2)
         {
             _enemies.Add(new BattleCombatant($"{enemyName} A", enemyHp, 20, enemyAtk, 6));
             _enemies.Add(new BattleCombatant($"{enemyName} B", Math.Max(40, enemyHp * 3 / 4), 20, enemyAtk - 2, 5));
@@ -79,6 +1667,34 @@ public sealed class BattleSession
         }
         _targetIndex = 0;
         _active = true;
+        // The battle map is the set's own when it names one (thinkInit's mapNoSet: the tutorial's sets, called at 36,
+        // fight on map 1, the Vector floor), else the location's; its camera program opens the battle with camera
+        // event 4.
+        Map = _catalog?.MonsterSets(state.Location)?.Map(encounter.Group, state.Location) ?? state.Location;
+        LoadPrograms(state.Location, Map, encounter.Group);
+        CameraEvent(4);
+        // The status panels come up on a slot of the four at random (menuStatDispCreate's menuTimeSet(rnd(3))).
+        SetEventSlot(Dice.Next(4));
+        _entryFrames = EntryFrames;
+        // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
+        _entering.Clear();
+        var entryModels = _catalog?.BattleModels();
+        for (int order = 0; order < _party.Count; order++)
+        {
+            var member = _party[order];
+            if (entryModels != null && member.CharacterId > 0 && member.CharacterId < entryModels.Length
+                && _catalog!.BattleMotionTiming(entryModels[member.CharacterId], EntryMotion) is { Frames: > 0 } entry
+                && UnitIndex(member) is >= 0 and var unit)
+            {
+                _entering[member] = (FirstEntryFrames + EntryLoadFrames * order, entry.Frames * 2 - EntryBlendFrames);
+                _shown.Add((unit, false));
+            }
+        }
+        // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
+        _stock.Clear();
+        _stockAt = 0;
+        foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; }
+        NextTurn(advance: false);
         _header = forced ? $"BATTLE — {enemyName}" : $"ENCOUNTER — {enemyName}";
         _log = $"{enemyName} engages the party!";
         Refresh();
@@ -87,7 +1703,13 @@ public sealed class BattleSession
     public void Cancel()
     {
         _active = false;
+        _entryFrames = 0;
+        _shows.Clear();
+        _showFrames = 0;
+        _resultPending = false;
+        _resultPage = 0;
         _overlay?.Hide();
+        Withdraw();
     }
 
     public void CycleTarget()
@@ -111,13 +1733,18 @@ public sealed class BattleSession
 
     public void ExecuteAction(BattleActionKind action)
     {
+        // A command while a combo waits for its next key ends that member's turn first.
+        EndCombo();
         if (!_active) return;
         var actor = ActivePartyMember();
         if (actor == null) { End(BattleOutcome.Defeat); return; }
         var target = CurrentTarget();
         if (target == null) { End(BattleOutcome.Victory); return; }
+        _comboTarget = target;
 
         actor.Guarding = false;
+        _comboKeys.Clear();
+        if (action is BattleActionKind.Attack or BattleActionKind.Tech) _comboKeys.Add(action == BattleActionKind.Attack ? 1 : 2);
         var slot = CurrentEventSlot;
         float critMult = slot == BattleEventSlotKind.Critical ? 1.5f : 1.0f;
         bool extraTurn = false;
@@ -125,38 +1752,54 @@ public sealed class BattleSession
         {
             case BattleActionKind.Attack:
             {
-                int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                // The command list's first row is the member's first technique slot.
+                int technique = Technique(actor, 0);
+                int damage = RetailDamage(actor, target, technique)
+                    ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                ShowAction(actor, technique, target, damage, returns: false);
                 target.Hp = Math.Max(0, target.Hp - damage);
-                actor.Ap = Math.Min(6, actor.Ap + (slot == BattleEventSlotKind.Skill ? 4 : 2));
-                if (slot == BattleEventSlotKind.Boost) actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
+                // The first row is a command key too, and costs its AP (keyCmdApGet).
+                actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
+                GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} attacks {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.Tech:
             {
-                if (actor.Ap < 4) { _log = $"{actor.Name} needs 4 AP to use a Tech Attack."; Refresh(); return; }
-                actor.Ap -= 4;
+                // A command costs the AP keyCmdApGet gives it: 2 for each of the command keys (its table at 0xa3d4f8).
+                if (actor.Ap < TechniqueAp) { _log = $"{actor.Name} needs {TechniqueAp} AP to use a Tech Attack."; Refresh(); return; }
+                actor.Ap -= TechniqueAp;
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
-                int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
+                int technique = Technique(actor, 1);
+                int damage = RetailDamage(actor, target, technique)
+                    ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
+                ShowAction(actor, technique, target, damage, returns: false);
                 target.Hp = Math.Max(0, target.Hp - damage);
-                actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
+                GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.Ether:
             {
-                int cost = slot == BattleEventSlotKind.Skill ? 0 : 6;
+                var hurt = _party.Where(p => p.Alive && (p.Poisoned || p.Hp * 10 < p.MaxHp * 7)).OrderBy(p => p.Hp).FirstOrDefault();
+                // The member's first learnt ether that restores HP, at what its technique takes (calcTakeEpGet) and
+                // restores (calcDmg's kind 1: ether attack × power).
+                int ether = hurt != null && _state?.Units is { } table && actor.Record != null
+                    ? _state.Vitals(actor.CharacterId).Ethers.FirstOrDefault(e => table.Restores(table.EtherTechnique(e)))
+                    : 0;
+                int restoring = ether > 0 ? _state!.Units!.EtherTechnique(ether) : 0;
+                string named = ether > 0 && _state!.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
+                int cost = slot == BattleEventSlotKind.Skill ? 0 : restoring > 0 ? _state!.Units!.EpCost(restoring) : 6;
                 if (actor.Ep < cost) { _log = $"{actor.Name} needs {cost} EP to cast an Ether."; Refresh(); return; }
                 actor.Ep -= cost;
-                var hurt = _party.Where(p => p.Alive && (p.Poisoned || p.Hp * 10 < p.MaxHp * 7)).OrderBy(p => p.Hp).FirstOrDefault();
                 if (hurt != null)
                 {
                     int before = hurt.Hp;
-                    hurt.Hp = Math.Min(hurt.MaxHp, hurt.Hp + 85);
+                    hurt.Hp = Math.Min(hurt.MaxHp, hurt.Hp + (restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85));
                     bool cured = hurt.Poisoned;
                     hurt.Poisoned = false;
-                    _log = $"{actor.Name} casts Medica on {hurt.Name} (+{hurt.Hp - before} HP{(cured ? ", cured Poison" : "")})!";
+                    _log = $"{actor.Name} casts {named} on {hurt.Name} (+{hurt.Hp - before} HP{(cured ? ", cured Poison" : "")})!";
                 }
                 else
                 {
@@ -193,37 +1836,132 @@ public sealed class BattleSession
                 End(BattleOutcome.Escaped);
                 return;
         }
+        Settle(actor, slot, extraTurn);
+    }
+
+    /// <summary>
+    /// Counts what an action has won, ends the battle when no enemy stands, and otherwise ends the member's turn, or
+    /// holds it open while a key may carry its combo on.
+    /// </summary>
+    private void Settle(BattleCombatant actor, BattleEventSlotKind slot, bool extraTurn)
+    {
+        foreach (var fallen in _enemies)
+        {
+            if (fallen.Alive || !_counted.Add(fallen) || _state?.Units?.Gained(fallen.CharacterId) is not { } gain) continue;
+            int times = slot == BattleEventSlotKind.PointsX2 ? _pointsTimes : 1;
+            _gained = new RetailUnitTable.Gain(_gained.Experience + gain.Experience, _gained.Money + gain.Money,
+                _gained.Tech + gain.Tech * times, _gained.Ether + gain.Ether * times, _gained.Skill + gain.Skill * times);
+        }
 
         if (_enemies.All(e => !e.Alive))
         {
-            int goldReward = 50 + _encounter.Group * 15;
-            int ptsMult = slot == BattleEventSlotKind.PointsX2 ? 2 : 1;
-            int expReward = (40 + _encounter.Group * 20) * ptsMult;
-            int tPts = 12 * ptsMult, ePts = 10 * ptsMult, sPts = 8 * ptsMult;
-            _state?.AddGold(goldReward);
-            if (_state != null)
-                foreach (var member in _party)
-                    if (member.CharacterId > 0)
-                        _state.Vitals(member.CharacterId).AwardProgress(expReward, tPts, ePts, sPts);
+            // calcResult: the money goes to the party's purse, and each member still standing takes an even share of the
+            // rest, rounded down.
+            RewardMoney = _gained.Money;
+            _state?.AddGold(_gained.Money);
+            int standing = Math.Max(1, _party.Count(p => p.Alive));
+            foreach (var member in _party)
+            {
+                if (member.CharacterId <= 0 || !member.Alive) continue;
+                var share = new RetailUnitTable.Gain(_gained.Experience / standing, 0, _gained.Tech / standing, _gained.Ether / standing, _gained.Skill / standing);
+                int levels = _state?.Vitals(member.CharacterId).AwardProgress(share.Experience, share.Tech, share.Ether, share.Skill, _state.Units) ?? 0;
+                _rewards.Add((member.CharacterId, share, levels));
+            }
+            foreach (var member in _party)
+            {
+                if (member.CharacterId <= 0 || _state == null) continue;
+                var v = _state.Vitals(member.CharacterId);
+                var gain = _rewards.FirstOrDefault(r => r.Character == member.CharacterId).Gain;
+                _resultRows.Add(new ResultRow(member.CharacterId, v.Level, Math.Max(1, member.Hp), v.MaxHp, member.Ep, v.MaxEp, v.ToNextLevel(_state.Units), v.Exp, v.TechPoints, v.EtherPoints, v.SkillPoints, gain));
+            }
+            _clearFrames = _battleFrames;
+            _resultPending = true;
+            // battleAfter: the status panels come down (menuStatDispRemove), the camera takes the battle's event 5 from
+            // the last to act, and each member still standing plays its victory motion, 36 (unitCmdBted), to its end.
+            string[]? models = _catalog?.BattleModels();
+            int pose = 0;
+            foreach (var member in _party)
+                if (member.Alive && models != null && member.CharacterId > 0 && member.CharacterId < models.Length
+                    && _catalog!.BattleMotionTiming(models[member.CharacterId], 36) is { } timing)
+                    pose = Math.Max(pose, timing.Frames * 2);
+            if (_comboKeys.Count > 0) ShowReturn(actor, _comboTechnique);
+            ShowFalls();
+            _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
+            {
+                _victory = true;
+                foreach (var member in _party) if (member.Alive) Play(member, 36);
+            }));
+            _comboOpen = null;
+            _comboKeys.Clear();
             End(BattleOutcome.Victory);
             return;
         }
 
-        _slotTick++;
+        if (!extraTurn && ComboGoesOn(actor))
+        {
+            _comboOpen = actor;
+            Refresh();
+            return;
+        }
+        _comboOpen = null;
+        if (_comboKeys.Count > 0) ShowReturn(actor, _comboTechnique);
+        ShowFalls();
+        _comboKeys.Clear();
+        FinishTurn(actor, extraTurn);
+    }
+
+    /// <summary>
+    /// Sets the event slot (menuTimeSet) and rolls what its points slot multiplies by: rnd(100), from zero to a
+    /// hundred, gives twice under 61, four times under 96 and ten times above.
+    /// </summary>
+    private void SetEventSlot(int slot)
+    {
+        _eventSlot = slot;
+        int roll = Dice.Next(101);
+        _pointsTimes = roll < 61 ? 2 : roll < 96 ? 4 : 10;
+    }
+
+    /// <summary>
+    /// The slot moves on after every unit's action, an enemy's too (battleExec's menuTimeNext after battleExecDead):
+    /// the longplay's goes from the points slot at Shion's first turn to none for KOS-MOS's, the two others for the
+    /// Drones' and the points slot again for Shion's combo.
+    /// </summary>
+    private void NextEventSlot() => SetEventSlot(_eventSlot is >= 0 and < 3 ? _eventSlot + 1 : 0);
+
+    /// <summary>Ends a member's turn: the event slot moves on and the next unit's turn comes.</summary>
+    private void FinishTurn(BattleCombatant actor, bool extraTurn)
+    {
+        NextEventSlot();
         if (!extraTurn)
         {
-            _turnIndex++;
-            while (_turnIndex < _party.Count && !_party[_turnIndex].Alive) _turnIndex++;
-            if (_turnIndex >= _party.Count)
-            {
-                RunEnemyTurns();
-                if (_party.All(p => !p.Alive)) { End(BattleOutcome.Defeat); return; }
-                _turnIndex = 0;
-                while (_turnIndex < _party.Count && !_party[_turnIndex].Alive) _turnIndex++;
-            }
+            TurnEnd(actor);
+            NextTurn(advance: true);
+            if (!_active) return;
         }
         Refresh();
     }
+
+    /// <summary>
+    /// A member's command adds its technique's boost points (unitCmdAtk's calcBp2Tid), three times as many in the boost
+    /// slot; at 50 the points make a boost (calcBp), and a member holding its most boosts gathers no points.
+    /// </summary>
+    private void GainBoost(BattleCombatant member, int technique, BattleEventSlotKind slot)
+    {
+        if (!_party.Contains(member) || member.BoostGauge >= MostBoosts) { member.BoostPoints = 0; return; }
+        int points = _state?.Units?.BoostPoints(technique) ?? 0;
+        member.BoostPoints += slot == BattleEventSlotKind.Boost ? points * 3 : points;
+        if (member.BoostPoints >= BoostPointsEach)
+        {
+            member.BoostPoints %= BoostPointsEach;
+            member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
+        }
+        if (member.BoostGauge >= MostBoosts) member.BoostPoints = 0;
+    }
+
+    private const int MostBoosts = 3, BoostPointsEach = 50;
+
+    /// <summary>The boost points each member's gauge shows, which come to its points an eighth of the way a frame (menuStatObj).</summary>
+    private readonly Dictionary<BattleCombatant, float> _boostShown = new();
 
     private void OnAction(string id)
     {
@@ -241,32 +1979,153 @@ public sealed class BattleSession
         }
     }
 
-    private void RunEnemyTurns()
+    /// <summary>
+    /// The HP damage of technique <paramref name="technique"/> (calcDmg), or null when either unit or the technique is not
+    /// the disc's. A plain technique strikes with 4 × (strength + weapon) × power / 20 − 3 × (vitality + armour); a
+    /// special one (its record's sixth byte) with 5 × ether attack × power / 20 − 4 × (ether defence + accessories'),
+    /// never below zero, and rnd(damage / 10 + 2) is added to what gets through. A guarding target takes a fifth less.
+    /// The states, criticals and the line's place that calcDmg goes on to weigh are not yet taken into account.
+    /// </summary>
+    /// <summary>Whether the last strike was critical.</summary>
+    public bool Critical { get; private set; }
+
+    private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
     {
-        foreach (var enemy in _enemies)
+        Critical = false;
+        if (_state?.Units is not { } units || attacker.Record is not { } from || target.Record is not { } to) return null;
+        int power = units.Power(technique);
+        if (power <= 0) return null;
+        int damage = units.Special(technique)
+            ? 5 * from.EtherAttack * power / 20 - 4 * (to.EtherDefense + target.Equipment.EtherDefence)
+            : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
+        if (damage < 0) return 0;
+        damage += Dice.Next(damage / 10 + 3);
+        // calcCrit: an attack command's technique, a special one too, strikes critically one time in ten, five in ten
+        // in the critical event slot, or eight in ten once the user has struck critically this turn (the HI-CRITICAL),
+        // for three halves of the damage; calcTurnEnd clears the streak.
+        int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
+        if (Dice.Next(100) + 1 <= chance)
         {
-            if (!enemy.Alive) continue;
-            var target = _party.FirstOrDefault(p => p.Alive);
-            if (target == null) break;
-            int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
-            int damage = target.Guarding ? Math.Max(1, raw / 2) : raw;
-            target.Hp = Math.Max(0, target.Hp - damage);
-            _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
+            damage = damage * 3 / 2;
+            attacker.CriticalStreak = true;
+            Critical = true;
         }
-        foreach (var member in _party)
-        {
-            if (member.Alive && member.Poisoned)
+        if (target.Guarding) damage -= damage * 20 / 100;
+        return damage;
+    }
+
+    /// <summary>
+    /// The technique in the unit's slot <paramref name="slot"/>, or zero; using it adds its delay to the unit's turn
+    /// (unitJobTypeAtk), which lengthens its next wait.
+    /// </summary>
+    private int Technique(BattleCombatant unit, int slot)
+    {
+        int[] techniques = _state?.Units?.Techniques(unit.CharacterId) ?? Array.Empty<int>();
+        int technique = slot >= 0 && slot < techniques.Length ? techniques[slot] : 0;
+        if (technique > 0 && _state?.Units is { } units) unit.Delay += units.Delay(technique);
+        return technique;
+    }
+
+    /// <summary>The battle's units in the order of its unit table: the party's, then the enemies'.</summary>
+    private IEnumerable<BattleCombatant> Fighters() => _party.Concat(_enemies);
+
+    /// <summary>
+    /// Makes the action stock (actStockMaxGet, actStockMake): it holds half the units still fighting, rounded up and at
+    /// most four. Pass after pass over the unit table, each unit not yet in it counts its wait down (calcWctDec: one,
+    /// or two when rnd(100), which runs 0 to 100, falls under 30) and joins it when the wait is spent.
+    /// </summary>
+    private void MakeStock()
+    {
+        _stock.Clear();
+        _stockAt = 0;
+        var fighting = Fighters().Where(f => f.Alive).ToList();
+        int size = Math.Min(4, (fighting.Count + 1) / 2);
+        while (_stock.Count < size && fighting.Any(f => !f.Stocked))
+            foreach (var fighter in fighting)
             {
-                int tick = Math.Max(1, member.MaxHp / 20);
-                member.Hp = Math.Max(0, member.Hp - tick);
-                _log += $"\n{member.Name} suffers {tick} poison damage.";
+                if (fighter.Stocked) continue;
+                fighter.Wait = Math.Max(0, fighter.Wait - (Dice.Next(101) < 30 ? 2 : 1));
+                if (fighter.Wait > 0) continue;
+                fighter.Stocked = true;
+                _stock.Add(fighter);
+                if (_stock.Count == size) break;
             }
+    }
+
+    /// <summary>A unit's turn ends (calcTurnEnd): it leaves the stock and waits its full wait again.</summary>
+    private void TurnEnd(BattleCombatant fighter)
+    {
+        fighter.Stocked = false;
+        fighter.Wait = fighter.FullWait;
+        fighter.Delay = 0;
+        fighter.CriticalStreak = false;
+        if (fighter.Alive && fighter.Poisoned)
+        {
+            int tick = Math.Max(1, fighter.MaxHp / 20);
+            fighter.Hp = Math.Max(0, fighter.Hp - tick);
+            _log += $"\n{fighter.Name} suffers {tick} poison damage.";
         }
     }
 
+    /// <summary>
+    /// Goes on to the stock's next turn (actStockPick), making a new stock when this one is spent and skipping the units
+    /// that have fallen. The enemies take their turns as they come, until it is a party member's.
+    /// </summary>
+    private void NextTurn(bool advance)
+    {
+        if (advance) _stockAt++;
+        for (int guard = 0; guard < 64; guard++)
+        {
+            if (_party.All(p => !p.Alive)) { End(BattleOutcome.Defeat); return; }
+            if (_stockAt >= _stock.Count) MakeStock();
+            if (_stock.Count == 0) return;
+            var fighter = _stock[_stockAt];
+            if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
+            // calcTurnStart: the unit gains 4 AP, to at most 6. The panels show the gain when the turn's camera starts.
+            int gained = Math.Min(MostAp, fighter.Ap + TurnAp) - fighter.Ap;
+            fighter.Ap += gained;
+            if (_party.Contains(fighter)) _apUnshown = (fighter, gained);
+            // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
+            // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
+            int slot = _eventSlot;
+            var order = UpcomingTurns().ToList();
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null; }));
+            if (_party.Contains(fighter)) return;
+            EnemyTurn(fighter);
+            TurnEnd(fighter);
+            NextEventSlot();
+            _stockAt++;
+        }
+    }
+
+    private void EnemyTurn(BattleCombatant enemy)
+    {
+        var target = _party.FirstOrDefault(p => p.Alive);
+        if (target == null) return;
+        // The enemy's own code chooses: a command of zero holds back (the tutorial's "Observing"), otherwise its slot's
+        // technique against the unit it names.
+        if (_minds.TryGetValue(enemy, out var thinking))
+        {
+            _decision = null;
+            thinking.Mind.Set(0x8011, 1);
+            thinking.Mind.Script.InvokeHandler(thinking.Handler, null);
+            if (_decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
+            if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
+        }
+        int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
+        int technique = Technique(enemy, _decision?.Slot ?? 0);
+        int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
+        ShowAction(enemy, technique, target, damage);
+        target.Hp = Math.Max(0, target.Hp - damage);
+        _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
+    }
+
+    /// <summary>The turns left in the action stock, from the one being taken.</summary>
+    private IEnumerable<BattleCombatant> UpcomingTurns() => _stock.Skip(_stockAt).Where(f => f.Alive);
+
     private BattleCombatant? ActivePartyMember() =>
-        _turnIndex >= 0 && _turnIndex < _party.Count && _party[_turnIndex].Alive
-            ? _party[_turnIndex]
+        _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]) && _stock[_stockAt].Alive
+            ? _stock[_stockAt]
             : _party.FirstOrDefault(p => p.Alive);
 
     private bool HasUsableItem() =>
@@ -328,6 +2187,533 @@ public sealed class BattleSession
         return false;
     }
 
+    /// <summary>The field the status panels were last drawn on, and whether it holds their pictures.</summary>
+    private IPortableFieldPresentation? _statusField;
+    private bool _statusPictures;
+    private int _statusFrame;
+    private readonly List<PortableScreenQuad> _statusQuads = new();
+    private readonly HashSet<char> _glyphs = new();
+    /// <summary>
+    /// The status pictures, and those the field has been given: the field makes a picture's texture only when a quad
+    /// of the same call draws it, so a picture first drawn later (a digit the HP reaches) is given then.
+    /// </summary>
+    private readonly Dictionary<string, RasterImage> _statusImages = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _statusGiven = new(StringComparer.Ordinal);
+    private static readonly System.Numerics.Vector4 DigitTint = new(2f, 2f, 2f, 1f);
+
+    /// <summary>The names of the status panels' pictures, as the installer saves them.</summary>
+    private static IEnumerable<string> StatusPictures()
+    {
+        foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
+        for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3", "battle_slot_frame", "battle_slot_0", "battle_slot_1", "battle_slot_2", "battle_slot_3" }) yield return name;
+        for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
+        for (int frame = 0; frame < 6; frame++) yield return $"battle_cursor_{frame}";
+        for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
+        for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
+        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
+        for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
+        for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
+        foreach (string name in RetailMenuScreen.Pictures()) yield return name;
+    }
+
+    /// <summary>
+    /// Draws the party's status panels as the battle overlay's menuPlStatPut (0xa29cd0) draws them, in its frame of 512
+    /// by 448, on the field's window layer (320 by 224). Member n's panel stands at 172·n across and 16 down (it
+    /// slides in from −88 and rests there); from x = 172·n − 8: the active member's glow, 160 by 88 at x + 12, y − 12,
+    /// added in a strength that swings between 10 and 137 of 128 with the frame; the portrait, 40 by 80 at x + 16, y − 8
+    /// (the character's number less one picks it); the labels at x + 48 (HP at y, EP at y + 16, AP at y + 34, BG at
+    /// y + 50); HP in four large digits at x + 66 and the most in four small at x + 126, y + 2, after a slash at
+    /// x + 118, y + 2; EP the same in two digits at x + 90, y + 17 and x + 126, y + 19; six AP arrows 16 apart from
+    /// x + 66, y + 34, lit while points remain; the boost gauge at x + 68, y + 48 with its pink fill (255, 32, 128)
+    /// from x + 73, y + 54 to y + 58, and the boosts in one small digit at x + 130, y + 48.
+    /// </summary>
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null, Func<int, float, System.Numerics.Vector2?>? targetScreen = null)
+    {
+        if (!_active && !Busy) { Withdraw(); return; }
+        if (!ReferenceEquals(field, _statusField) || !_statusPictures)
+        {
+            _statusField = field;
+            _statusGiven.Clear();
+            var pictures = _statusImages;
+            pictures.Clear();
+            foreach (string name in StatusPictures())
+            {
+                if (installed(name)) pictures[name] = loadImage(name);
+                else if (!name.StartsWith("battle_glyph_", StringComparison.Ordinal)) return;
+            }
+            _statusPictures = true;
+            _glyphs.Clear();
+            foreach (string name in pictures.Keys)
+                if (name.StartsWith("battle_glyph_", StringComparison.Ordinal)) _glyphs.Add((char)int.Parse(name["battle_glyph_".Length..]));
+            // The retail panels and command list take the place of the plain battle panel.
+            _overlay?.Hide();
+        }
+        _statusFrame++;
+        if (_panelWait > 0) _panelWait--;
+        else
+        {
+            _panelTop = MathF.Abs(PanelTo - _panelTop) < 0.5f ? PanelTo : _panelTop + (PanelTo - _panelTop) / 8f;
+            _mapTop = MathF.Abs(MapTo - _mapTop) < 0.5f ? MapTo : _mapTop + (MapTo - _mapTop) / 8f;
+        }
+        const float Across = 320f / 512f, Down = 224f / 448f;
+        void Put(string picture, float x, float y, float width, float height, System.Numerics.Vector4? tint = null, string blend = "mix")
+            => _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: tint, Blend: blend));
+        void Number(int value, int digits, bool small, float x, float y)
+        {
+            int width = small ? 10 : 12, height = small ? 13 : 16;
+            value = Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1);
+            for (int place = digits - 1, at = 0; place >= 0; place--, at++)
+            {
+                int digit = value / (int)Math.Pow(10, place) % 10;
+                // menuNumPut draws its digits with the vertex colour 0xff of the GS's 0x80, which doubles the texels.
+                Put(small ? $"battle_small_{digit}" : $"battle_digit_{digit}", x + at * width, y, width, height, DigitTint);
+            }
+        }
+        _statusQuads.Clear();
+        if (_victory && _resultPage == 0)
+        {
+            ShowStatus(field);
+            return;
+        }
+        if (_resultPage > 0)
+        {
+            ResultScreen();
+            // SeisanDisp draws the menus' background (MenuBgTaskMain) behind the windows from the screen's first frame.
+            if (_resultFrames >= ResultShown) _resultBackdrop?.Show(field, _resultFrames - ResultShown);
+            ShowStatus(field);
+            return;
+        }
+        if (_resultBackdrop != null) { RetailMenuBackdrop.Hide(field); _resultBackdrop = null; }
+        var active = _turnShown is { } shown && _party.Contains(shown) && shown.Alive ? shown : ActivePartyMember();
+        // The map opens (menuMapHSet 0, half-height 64) while a party member's command is being chosen and folds to 20
+        // once it runs and through the enemies' turns (menuMapHSet 1); menuATBObj moves it 8 a frame. The commands, the
+        // target's name and line and the units on the map show only while a command is being chosen.
+        bool choosing = !Busy && _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]);
+        // While the units enter, the map stands open with their places, but nothing is being chosen.
+        bool entering = _entryFrames > 0;
+        _mapHeight = Math.Clamp(_mapHeight + Math.Sign((choosing || entering ? MapOpen : MapFolded) - _mapHeight) * 8, MapFolded, MapOpen);
+        bool mapOpen = _mapHeight == MapOpen;
+        // The drum turns one way, 0.1396 a frame, toward the slot's quarter turn (menuTimeSet: slot × π/2, wrapped).
+        float drumTo = ((_slotShown * MathF.PI / 2) % (2 * MathF.PI) + 2 * MathF.PI) % (2 * MathF.PI);
+        if (MathF.Abs(_drumAngle - drumTo) < 0.1396f) _drumAngle = drumTo;
+        else _drumAngle = (_drumAngle + 0.1396f) % (2 * MathF.PI);
+        int swing = _statusFrame * 2 & 0xff;
+        float glow = ((swing < 0x80 ? swing : 0xff - swing) + 10) / 128f;
+        for (int index = 0; index < _party.Count; index++)
+        {
+            var member = _party[index];
+            float x = 172 * index - 8, y = _panelTop;
+            // No member glows until the first turn's camera starts; the longplay's panels come in plain.
+            if (ReferenceEquals(member, active) && _turnShown != null) Put("battle_glow", x + 12, y - 12, 160, 88, new System.Numerics.Vector4(1f, 1f, 1f, glow), "add");
+            if (member.CharacterId >= 1 && member.CharacterId <= 12) Put($"battle_face_{member.CharacterId - 1}", x + 16, y - 8, 40, 80);
+            Put("battle_label_hp", x + 48, y, 18, 12);
+            Put("battle_label_ep", x + 48, y + 16, 18, 12);
+            Put("battle_label_ap", x + 48, y + 34, 18, 12);
+            Put("battle_label_bg", x + 48, y + 50, 18, 12);
+            Number(member.Hp, 4, false, x + 66, y);
+            Put("battle_slash", x + 118, y + 2, 8, 16);
+            Number(member.MaxHp, 4, true, x + 126, y + 2);
+            Number(member.Ep, 2, false, x + 90, y + 17);
+            Put("battle_slash", x + 118, y + 19, 8, 16);
+            Number(member.MaxEp, 2, true, x + 126, y + 19);
+            int ap = _apUnshown is { } held && held.Member == member ? member.Ap - held.Ap : member.Ap;
+            for (int arrow = 0; arrow < 6; arrow++) Put(arrow < ap ? "battle_ap_on" : "battle_ap_off", x + 66 + 16 * arrow, y + 34, 24, 16);
+            Put("battle_boost", x + 68, y + 48, 60, 16);
+            Number(member.BoostGauge, 1, true, x + 130, y + 48);
+            // The points toward the next boost (menuBpBarPut): a bar a pixel a point, 4 high, from 73 across and 54 down.
+            float bar = _boostShown.TryGetValue(member, out var was) ? was : member.BoostPoints;
+            bar = MathF.Abs(member.BoostPoints - bar) < 0.5f ? member.BoostPoints : bar + (member.BoostPoints - bar) / 8f;
+            _boostShown[member] = bar;
+            if ((int)bar > 0) Put("", x + 73, y + 54, (int)bar, 4, new System.Numerics.Vector4(1f, 32 / 255f, 128 / 255f, 1f));
+        }
+        // The map stands on whole pixels down the screen, where its markers and figures are placed.
+        int mapTop = (int)_mapTop;
+        // The battle map (menuMapDisp), which menuStatDispCreate places at 376 across and brings up to 300; its markers
+        // sit 52 across, over the map and 129 below its top, tinted from 0xa46890 (blue, pink) by the side chosen.
+        // menuMapDisp blends it by its texels' alpha in the PS2's encoded colours: the display blend.
+        // The event slot's drum (menuEventTimerDispSub): twelve faces 18 wide around a radius of 28, centred 13 left of
+        // the map and 101 below its top, three to a slot's face, turned about its axle by the drum's turn less π/4; only
+        // the faces turned toward the screen are drawn, and the frame over them. No slot and slot 3 both show the coin.
+        for (int face = 0; face < 12; face++)
+        {
+            float from = face * MathF.PI / 6 + _drumAngle - MathF.PI / 4, to = from + MathF.PI / 6;
+            float top = 28f * MathF.Sin(from), bottom = 28f * MathF.Sin(to);
+            if (bottom <= top || MathF.Cos((from + to) / 2) <= 0f) continue;
+            _statusQuads.Add(new PortableScreenQuad($"battle_slot_{face / 3}", new System.Numerics.Vector2((376 - 13 - 9) * Across, (mapTop + 101 + top) * Down),
+                new System.Numerics.Vector2(18 * Across, (bottom - top) * Down), UvRect: new System.Numerics.Vector4(0f, face % 3 / 3f, 1f, 1f / 3f)));
+        }
+        Put("battle_slot_frame", 376 - 24, mapTop + 56, 24, 78);
+        // Each half is its outer rows, as tall as the map's half-height, drawn against the middle: the upper ending 64 below
+        // the map's top, the lower starting 76 below it (the quarters menuMapDisp mirrors from the same texels).
+        var mapTint = System.Numerics.Vector4.One;
+        float half = _mapHeight / 140f;
+        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 64 - _mapHeight) * Down),
+            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 0f, 1f, half), Tint: mapTint, Blend: "display"));
+        _statusQuads.Add(new PortableScreenQuad("battle_map", new System.Numerics.Vector2(376 * Across, (mapTop + 76) * Down),
+            new System.Numerics.Vector2(127 * Across, _mapHeight * Down), UvRect: new System.Numerics.Vector4(0f, 1f - half, 1f, half), Tint: mapTint, Blend: "display"));
+        Put("battle_map_over", 376 + 52, mapTop + 64 - _mapHeight, 24, 10, new System.Numerics.Vector4(2f, 1f, 1f, 1f));
+        Put("battle_map_under", 376 + 52, mapTop + 65 + _mapHeight, 24, 10, new System.Numerics.Vector4(1f, 1f, 2f, 1f));
+        // The units on the map (menuMapItemDisp): each side's living units as triangles at their battle places, the
+        // place's depth across and its distance down. The party's (side 0) stand in the lower half, from 76 below the map's
+        // top, 128/12 across and 8 down for each unit of the place; the enemies' (side 1) in the upper half, 128/14 across
+        // and 4 up for each unit, the triangle turned over. They are green (0xa468b0) while nothing ails them.
+        var target = CurrentTarget();
+        (int X, int Y)? targetDot = null;
+        if (_places != null && mapOpen)
+        {
+            var green = new System.Numerics.Vector4(0f, 1f, 0f, 1f);
+            foreach (var member in _party)
+            {
+                if (!member.Alive || Math.Abs(member.Place) >= _places.Length) continue;
+                var (px, pz) = _places[Math.Abs(member.Place)];
+                Put("battle_map_unit", 376 + (int)(-pz * 128f / 12f + 64f - 8f), mapTop + 76 + (int)(px * 64f * 0.125f - 8f), 16, 16, green);
+            }
+            foreach (var enemy in _enemies)
+            {
+                int place = Math.Abs(enemy.Place);
+                // The back row's places fold onto the three nearest the party's line.
+                place = place == 0x23 ? 0x1c : place is 0x20 or 0x22 ? 0x1e : place is 0x1f or 0x21 ? 0x1d : place;
+                if (!enemy.Alive || place >= _places.Length) continue;
+                var (px, pz) = _places[place];
+                int dotX = 376 + (int)(-pz * 128f / 14f + 64f - 8f), dotY = mapTop + (int)(64f - px * 64f * 0.0625f - 8f);
+                _statusQuads.Add(new PortableScreenQuad("battle_map_unit", new System.Numerics.Vector2(dotX * Across, dotY * Down),
+                    new System.Numerics.Vector2(16 * Across, 16 * Down), Tint: green, FlipV: true));
+                if (ReferenceEquals(enemy, target)) targetDot = (dotX, dotY);
+            }
+        }
+        // The attack order (menuStockObjDraw): the coming turns' faces in four slots over the map's middle, 16, 41, 66 and
+        // 91 across and 60 down from its corner (0xa3f010). The acting one's frame pulses (its grey from 0x80 to 0xbf over
+        // 64 frames); the target's face stands 4 higher.
+        int slot = 0;
+        var order = _orderShown?.Where(f => f.Alive) ?? UpcomingTurns();
+        if (_turnShown is { Alive: true } showing && order.FirstOrDefault() != showing) order = order.Where(f => f != showing).Prepend(showing);
+        foreach (var fighter in order.Take(entering ? 0 : 4))
+        {
+            int faceX = 376 + 16 + 25 * slot, faceY = mapTop + 60 - (ReferenceEquals(fighter, target) ? 4 : 0);
+            string face = fighter.CharacterId is >= 1 and <= 12 && _party.Contains(fighter) ? $"battle_order_face_{fighter.CharacterId - 1}" : $"battle_order_kind_{fighter.Kind}";
+            Put(face, faceX, faceY, 20, 24);
+            if (slot == 0)
+            {
+                int wave = _statusFrame * 2 & 0x7f;
+                float grey = (0x80 + (wave < 0x40 ? wave : 0x7f - wave)) / 128f;
+                Put("battle_order_glow", faceX - 4, faceY - 4, 28, 32, new System.Numerics.Vector4(grey, grey, grey, 1f));
+            }
+            else Put("battle_order_frame", faceX - 2, faceY - 2, 24, 28);
+            slot++;
+        }
+        // The line to the target (menuTgtLineDisp, menuSelLine): from 128 across and 4 above the map's top, 58 to the left,
+        // then down to the middle of the target's triangle, a pixel wide, in green while the target can be reached.
+        // Over the map from 72 across and 18 above it stand the target's HP in the small digits and its kind's sign.
+        if (targetDot is { } dot && target != null && mapOpen && !entering)
+        {
+            var line = new System.Numerics.Vector4(0f, 1f, 0.5f, 1f);
+            void Pixel(float x, float y, float width, float height) =>
+                _statusQuads.Add(new PortableScreenQuad("", new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: line));
+            int fromX = 376 + 0x80 - 0x3a, fromY = mapTop - 4, toX = dot.X + 8, toY = dot.Y + 8;
+            Pixel(fromX, fromY, 0x3a, 1f / Down);
+            int steps = Math.Max(Math.Abs(toX - fromX), Math.Abs(toY - fromY));
+            for (int step = 0; step <= steps; step++)
+                // Each step is one pixel of the screen the HUD is drawn on, which is coarser than the PS2's.
+                Pixel(fromX + (toX - fromX) * step / (float)Math.Max(1, steps), fromY + (toY - fromY) * step / (float)Math.Max(1, steps), 1f / Across, 1f / Down);
+            Number(target.Hp, 4, true, 376 + 0x48, mapTop - 0x12);
+            Put($"battle_map_kind_{target.Kind}", 376 + 0x70, mapTop - 0x12, 16, 16);
+        }
+        // The target cursor (objDispCurSubEn): 36 by 50 with its point 18 right of its corner and 50 below it, on the
+        // target's first null point raised by its size (curMove2Pos: 1 for a unit smaller than 3, none for 3, 2.5 for a
+        // larger one); its six frames turn a frame every four. The longplay's stands over the Drone's back.
+        MarkedUnit = target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var marked ? marked : null;
+        if (target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var aimed
+            && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
+            Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
+        // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
+        // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
+        // over Shion's head while her commands are up (884.5 s).
+        if (target != null && mapOpen && !entering && active != null && UnitIndex(active) is >= 0 and var acting
+            && targetScreen?.Invoke(acting, 1.3f) is { } over)
+            Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
+        // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
+        // on 16 letters from 2 across and 3 down.
+        if (target != null && mapOpen && !entering)
+        {
+            Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
+            Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
+            float letter = 8 + 2 + (16 - target.Name.Length) * 5;
+            foreach (char character in target.Name)
+            {
+                if (_glyphs.Contains(character)) Put($"battle_glyph_{(int)character}", letter, 92 + 3, 10, 18);
+                letter += 10;
+            }
+        }
+        if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
+        // The list offers the steps after the keys pressed so far, as they are pressed, until none can follow: the
+        // longplay's turns to Lightning Blast as the square goes in (941.9 s), while Knuckle still plays, and goes as
+        // the circle does (942.6 s), while Power Kick does.
+        else if (_comboMember is { Alive: true } combo && ComboGoesOn(combo)) Commands(combo, _comboKeys, Put);
+        if (_bannerX is { } bannerX)
+        {
+            Put("battle_crit_plate", bannerX, BannerY, 132, 24);
+            if (_bannerKind == 0) Put("battle_crit_hi", bannerX + 18, BannerY + 4, 97, 16);
+            else
+            {
+                Put("battle_points", bannerX + 18, BannerY + 4, 65, 16);
+                Put($"battle_points_{_bannerKind}", bannerX + 83, BannerY + 4, 24, 16);
+            }
+        }
+        // The damage figures (objDmgNumDraw): the digits centred 15 apart on the struck unit's bone 15, bouncing; a
+        // critical one's label 18 to the left and 14 above, sliding in over its last 8 ticks.
+        foreach (var (unit, value, critical, ticks) in _figures)
+        {
+            if (unitScreen?.Invoke(unit) is not { } point) continue;
+            string digits = Math.Clamp(value, 0, 9999).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            float left = point.X - digits.Length * 15 / 2, top = point.Y + FigureBounce[30 - ticks];
+            for (int place = 0; place < digits.Length; place++) Put($"battle_damage_{digits[place] - '0'}", left + 15 * place, top, 15, 22);
+            if (critical) Put("battle_damage_crit", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 43, 14);
+        }
+        MessageWindow();
+        ShowStatus(field);
+    }
+
+    /// <summary>Hands the field the quads drawn this frame, and the pictures it has not been given yet.</summary>
+    private void ShowStatus(IPortableFieldPresentation field)
+    {
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var quad in _statusQuads)
+            if (quad.TextureName.Length > 0 && !_statusGiven.Contains(quad.TextureName) && _statusImages.TryGetValue(quad.TextureName, out var image))
+                (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = image;
+        field.ShowScreenQuads("battle_status", _statusQuads, fresh, System.Numerics.Vector2.Zero);
+        if (fresh != null) _statusGiven.UnionWith(fresh.Keys);
+    }
+
+    /// <summary>
+    /// The frames the battle's scene takes to go to black and the frames it stays black before the result screen comes
+    /// up, as the longplay's do (971.85 to 972.9 s, to 973.73 s).
+    /// </summary>
+    private const int ResultFadeOut = 63, ResultBlack = 51;
+    private const int ResultShown = ResultFadeOut + ResultBlack;
+
+    /// <summary>
+    /// The result screen's timing from its first frame: its windows slide in from where they start (tskSeisanStatus:
+    /// the members' from 672 to the right, the party's from 64 above), and the figures count from 50 frames
+    /// in, as the longplay's (973.73 s; the count 974.575 s).
+    /// </summary>
+    private const int ResultSlideFrom = 672, ResultPartyFrom = -64, ResultCount = 50, ResultSettled = 26;
+
+    /// <summary>
+    /// Draws the battle's result screen (tskSeisanStatus) in the 512-by-448 frame. The party's window stands 480 by 28
+    /// at 16, 33 under its title, with the clear time and the purse and what the battle added to it; each member's
+    /// window is 480 by 99 at 16, 88 + 116·n (its WindowDXSet: width 0x1e0, height 0x63), the portrait at its left,
+    /// the name and level along its top, HP, EP, the experience still wanted and the experience on the left and the
+    /// T, E and S points on the right. The figures count from what the member had to what it has (SeisanNumberCount).
+    /// The second page lists the items won. Places within the windows are measured from the longplay.
+    /// </summary>
+    private void ResultScreen()
+    {
+        var screen = new RetailMenuScreen(_statusQuads, _statusImages, _catalog?.SystemFont);
+        var white = System.Numerics.Vector4.One;
+        // The battle's scene first goes to black (SeisanFadeMain), then the screen comes up out of it.
+        if (_resultFrames < ResultShown)
+        {
+            screen.Quad("", 0, 0, 512, 448, new System.Numerics.Vector4(0f, 0f, 0f, Math.Min(1f, _resultFrames / (float)ResultFadeOut)));
+            return;
+        }
+
+        // Behind the windows: SeisanInit's copy of the battle's last frame, already black, fading on to black
+        // (endBackTexDraw), and the menus' background (RetailMenuBackdrop), drawn in Present.
+        int shown = _resultFrames - ResultShown;
+        screen.Offset = new System.Numerics.Vector2(0f, RetailMenuScreen.Slid(ResultPartyFrom, shown / 2));
+        var title = RetailMenuScreen.TitleColour;
+        // The party's window: the clear time and the purse.
+        screen.Quad("", 64, 16, 432, 17, title);
+        screen.Letters("Party", 24, 18);
+        screen.Fill(false, 16, 33, 480, 28);
+        screen.Edge(16, 33, 480, 28);
+        float at = screen.Letters("Clear Time", 18, 39) + 6;
+        int seconds = _clearFrames / 60;
+        at = screen.Figures($"{RetailMenuScreen.Pad(seconds / 3600, 2)}:{RetailMenuScreen.Pad(seconds / 60 % 60, 2)}:{RetailMenuScreen.Pad(seconds % 60, 2)}", at, 41, spacing: 1) + 6;
+        at = screen.Letters("Money", at, 39) + 6;
+        // SeisanCountMain steps each figure toward its total once a 30 Hz frame: experience by 2, the rest by 1.
+        int counted = shown < ResultCount ? 0 : (shown - ResultCount) / 2 + 1;
+        int purse = _state?.Gold ?? 0;
+        at = screen.Figures(RetailMenuScreen.Pad(purse, 9), at, 41, spacing: 1) + 4;
+        screen.Figures($"(+{RetailMenuScreen.Pad(RewardMoney, 9)})", at, 41, spacing: 1);
+        screen.Offset = System.Numerics.Vector2.Zero;
+        if (_resultPage == 1)
+        {
+            screen.Offset = new System.Numerics.Vector2(RetailMenuScreen.Slid(ResultSlideFrom, shown / 2), 0f);
+            for (int index = 0; index < _resultRows.Count && index < 3; index++)
+            {
+                var row = _resultRows[index];
+                float y = 88 + 116 * index;
+                int Shown(int total, int by = 1) => Math.Min(total, counted * by);
+                screen.Quad("", 64, y - 16, 432, 16, title);
+                screen.Letters("Combatant", 24, y - 15);
+                screen.Fill(false, 16, y, 480, 99);
+                screen.Fill(true, 17, y + 2, 15, 22); screen.Fill(true, 17, y + 26, 15, 32); screen.Fill(true, 17, y + 60, 15, 37);
+                screen.Fill(true, 96, y + 2, 399, 22);
+                screen.Fill(true, 96, y + 60, 222, 37);
+                screen.Edge(16, y, 480, 99);
+                screen.Quad("", 318, y + 25, 1, 72, new System.Numerics.Vector4(0.62f, 0.62f, 0.64f, 1f));
+                int face = RetailMenuScreen.Face(row.Character);
+                if (face >= 0) screen.Quad($"result_face_{face}", 32, y + 2, 64, 93, white);
+                screen.Text(GameState.CharacterName(row.Character), 97, y + 1);
+                screen.Letters("Lv", 203, y + 5);
+                screen.Figures(RetailMenuScreen.Pad(row.Level, 2), 228, y + 5, large: true);
+                // The figures sit 2 below their labels; what the battle added stands in brackets from x 237.
+                screen.Letters("Hp", 112, y + 31);
+                screen.Figures($"{RetailMenuScreen.Pad(row.Hp, 4)}/{RetailMenuScreen.Pad(row.MaxHp, 4)}", 138, y + 33);
+                screen.Figures("(-----)", 237, y + 33);
+                screen.Letters("Ep", 112, y + 45);
+                screen.Figures($"{RetailMenuScreen.Pad(row.Ep, 2)}/{RetailMenuScreen.Pad(row.MaxEp, 2)}", 157, y + 47);
+                screen.Figures("(---)", 237, y + 47);
+                screen.Letters("Nextlv", 103, y + 62);
+                int gained = Shown(row.Gain.Experience, 2);
+                screen.Figures(RetailMenuScreen.Pad(row.Next + row.Gain.Experience - gained, 6), 162, y + 64);
+                screen.Figures($"({(gained > 0 ? '-' : '+')}{RetailMenuScreen.Pad(gained, 5)})", 237, y + 64);
+                screen.Letters("Exp", 128, y + 77);
+                screen.Figures(RetailMenuScreen.Pad(row.Experience - row.Gain.Experience + gained, 7), 162, y + 79);
+                screen.Figures($"(+{RetailMenuScreen.Pad(gained, 5)})", 237, y + 79);
+                foreach (var (label, total, gain, line) in new[] { ("T.Pts", row.Tech, row.Gain.Tech, 0), ("E.Pts", row.Ether, row.Gain.Ether, 1), ("S.Pts", row.Skill, row.Gain.Skill, 2) })
+                {
+                    screen.Letters(label, 322, y + 28 + 17 * line);
+                    string added = Shown(gain) > 0 ? $"(+{RetailMenuScreen.Pad(Shown(gain), 4)})" : "(-----)";
+                    screen.Figures(RetailMenuScreen.Pad(total - gain + Shown(gain), 4), 368, y + 31 + 17 * line);
+                    screen.Figures(added, 418, y + 31 + 17 * line);
+                }
+            }
+        }
+        else
+        {
+            screen.Fill(false, 112, 128, 288, 28);
+            screen.Edge(112, 128, 288, 28);
+            screen.Text("No items.", 228, 131);
+        }
+        screen.Offset = System.Numerics.Vector2.Zero;
+        screen.Quad("result_circle", 386, 422, 16, 17, white);
+        screen.Text(_resultPage == 1 ? ": Next" : ": End", 406, 420);
+    }
+
+    /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>
+    public int? MarkedUnit { get; private set; }
+
+    /// <summary>The share of the message window's colour over the scene under it, mixed in the values shown.</summary>
+    private const float WindowShare = 0.9f;
+
+    /// <summary>
+    /// Draws the battle's message window: the window where MSGPOS put it, and its text through eMessage in the game's
+    /// own font, at the font's widths from 8 across and 1 down of the window's corner (where the longplay's letters
+    /// stand), a line every 24. The window is
+    /// the WindowDX box, whose lines take turns on the 224-line screen, dark and light, as the longplay's tutorial
+    /// window shows them, mixed with the scene under them as the PS2 mixes (see <see cref="WindowShare"/>).
+    /// </summary>
+    private void MessageWindow()
+    {
+        if (Message is not { Open: true } window || _catalog == null || !_statusImages.TryGetValue(FontPicture, out var atlas)) return;
+        const float Across = 320f / 512f, Down = 224f / 448f;
+        void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null, string blend = "mix") =>
+            _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
+        // The PS2 mixes the window with what lies under it in the values it shows, a tenth of the scene showing through:
+        // the longplay's window is as much lighter over the floor than over the wall (900 s).
+        Quad("", window.X, window.Y, window.Width, window.Height, new System.Numerics.Vector4(24 / 255f, 47 / 255f, 81 / 255f, WindowShare), blend: "display");
+        // A line of the screen is two of the frame's, so the light lines start on an even one.
+        for (float line = MathF.Ceiling(window.Y / 2f) * 2f + 2f; line + 2 <= window.Y + window.Height; line += 4)
+            Quad("", window.X, line, window.Width, 2, new System.Numerics.Vector4(54 / 255f, 75 / 255f, 108 / 255f, WindowShare), blend: "display");
+        var font = _catalog.SystemFont;
+        var lines = MessageLayout.Layout(window.Lettering.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
+        var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);
+        // The text is laid out whole, so its lines break where the retail's do, and typed out from the start.
+        int typed = _messageTyped / 2;
+        foreach (bool face in new[] { false, true })
+            for (int row = 0, letter = 0; row < lines.Count; row++, letter++)
+            {
+                int glyph = 0, shown = 0;
+                foreach (char character in lines[row].Text)
+                {
+                    if (letter++ >= typed) break;
+                    if (character != ' ') shown++;
+                }
+                foreach (var placed in lines[row].Glyphs)
+                {
+                    if (glyph++ >= shown) break;
+                    var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
+                    var uv = new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
+                    float x = window.X + 8 + placed.X, y = window.Y + 1 + row * font.CellHeight;
+                    if (face) Quad(FontPicture, x, y, sw, sh, new System.Numerics.Vector4(placed.Colour.Red / 255f, placed.Colour.Green / 255f, placed.Colour.Blue / 255f, 1f), uv);
+                    else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, x + dx, y + dy, sw, sh, edge, uv);
+                }
+            }
+    }
+
+    /// <summary>The game's text font, as the installer saves it.</summary>
+    private const string FontPicture = "system_font";
+
+    /// <summary>
+    /// The colours menuGuideFrameDisp tints its bar with (0xa468f0: 0x18, 0x18, 0x50 for a technique, 0x50, 0x18, 0x40
+    /// for a special one and 0x18, 0x50, 0x18 for the menu, in 128ths), over the ground it darkens to a quarter. The GS
+    /// darkens and adds in the screen's own values, the canvas in linear light, so the ground is darkened by
+    /// <see cref="BarShade"/> and the tints are the ones that land on the longplay's bars over the floor (925.7 s).
+    /// </summary>
+    private const float BarShade = 0.95f;
+    private static readonly System.Numerics.Vector4[] BarTints =
+    {
+        new(0.588f, 0.326f, 0.813f, 1f),
+        new(0.909f, 0.045f, 0.631f, 1f),
+        new(0.741f, 1f, 0.619f, 1f),
+    };
+
+    /// <summary>
+    /// Draws the active member's command list as the battle overlay's menuKeyGuideDisp (0xa2a660) draws it while the
+    /// member chooses: from 8, 292 of the frame (where menuStatDispCreate places it), one row per command, each row 4 further across and 28 further down.
+    /// A row is the button's plate (24 by 24), then menuKeyGuideHelp's bar 24 further across: 173 by 24, the darkened
+    /// ground (a quarter of what lies under it) with the bar added in its colour, blue for a technique, pink for a
+    /// special one and green for the menu; and the command's name over it, ten pixels a letter, centred on 17 letters
+    /// from 2 across and 3 down. The square and the triangle hold the member's first two techniques (keyCmd2tid reads
+    /// its slots), the cross opens the menu; the circle's command is not offered at the start of a battle. Under the
+    /// list, at 8, 424, the strip that names L1 and R1. While the member's first technique plays, the list is the next
+    /// step's, by the key guide table at 0xa3f650: after the square (state 1) the square and the triangle hold
+    /// commands 3 and 4, after the triangle (state 2) commands 6 and 5, and the cross ends the turn (commands 11 and
+    /// 12). The longplay's Firecracker, Shion's triangle, is followed by Spin Kick, Cherry Bomb and End.
+    /// </summary>
+    private void Commands(BattleCombatant member, IReadOnlyList<int> keys, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
+    {
+        string Named(int technique) => _state?.TechniqueNames is { } names && technique >= 1 && technique <= names.Length ? names[technique - 1] : "";
+        var rows = new List<(int Key, string Name, int Colour)>();
+        foreach (int key in new[] { 1, 2, 4 })
+            if (ComboTechnique(member, keys.Append(key).ToList()) is > 0 and var technique)
+                rows.Add((key, Named(technique), _state!.Units!.Special(technique) ? 1 : 0));
+        rows.Add((3, keys.Count == 0 ? "Menu" : "End", 2));
+        // The keys already pressed stand dimmed before the list, which moves on past them (941.8 s).
+        float x = 8, y = 292;
+        foreach (int pressed in keys)
+        {
+            put($"battle_key_{(pressed == 4 ? 4 : pressed) + 4}", x, y, 24, 24, null, "mix");
+            x += 30;
+        }
+        foreach (var (key, name, colour) in rows)
+        {
+            put($"battle_key_{key}", x, y, 24, 24, null, "mix");
+            put("battle_bar", x + 24, y, 173, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
+            put("battle_bar", x + 24, y, 173, 24, BarTints[colour], "add");
+            float letter = x + 24 + 2 + (17 - name.Length) * 5;
+            foreach (char character in name)
+            {
+                if (_glyphs.Contains(character)) put($"battle_glyph_{(int)character}", letter, y + 3, 10, 18, null, "mix");
+                letter += 10;
+            }
+            x += 4;
+            y += 28;
+        }
+        put("battle_guide", 8, 424, 178, 11, null, "mix");
+    }
+
+    /// <summary>Takes the status panels off the field they were drawn on.</summary>
+    private void Withdraw()
+    {
+        _statusField?.HideScreenQuads("battle_status");
+        if (_statusField != null && _resultBackdrop != null) RetailMenuBackdrop.Hide(_statusField);
+        _resultBackdrop = null;
+    }
+
     private void End(BattleOutcome outcome)
     {
         if (_state != null && outcome != BattleOutcome.Defeat)
@@ -342,12 +2728,13 @@ public sealed class BattleSession
         }
         _active = false;
         _overlay?.Hide();
+        if (!Busy) Withdraw();
         Finished?.Invoke(outcome, _encounter, _placeId);
     }
 
     private void Refresh()
     {
-        if (_overlay == null || !_active) return;
+        if (_overlay == null || !_active || _statusPictures) return;
         var active = ActivePartyMember();
         var currentTarget = CurrentTarget();
         bool forced = (_encounter.Mode & 8) != 0;
@@ -359,7 +2746,7 @@ public sealed class BattleSession
         var buttons = new UIPanelButton[]
         {
             new("attack", "Attack", false, true),
-            new("tech", "Tech (4 AP)", active == null || active.Ap < 4),
+            new("tech", $"Tech ({TechniqueAp} AP)", active == null || active.Ap < TechniqueAp),
             new("ether", "Ether", active == null || (active.Ep < 6 && CurrentEventSlot != BattleEventSlotKind.Skill)),
             new("boost", "Boost", active == null || active.BoostGauge < 1),
             new("agws", "AGWS", active == null),

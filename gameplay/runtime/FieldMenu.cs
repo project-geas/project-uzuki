@@ -15,8 +15,8 @@ namespace Wol.Games.Saga.Runtime;
 /// </remarks>
 public sealed class FieldMenu
 {
-    /// <summary>The retail's menu opens where the retail's own window system puts it.</summary>
-    public const float DefaultX = 60f, DefaultY = 64f;
+    /// <summary>The retail's menu opens where the retail's own window system puts it (TMENU_create: 48, 64).</summary>
+    public const float DefaultX = 48f, DefaultY = 64f;
 
     private readonly List<string> _items = new();
 

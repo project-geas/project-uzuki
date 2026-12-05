@@ -93,6 +93,14 @@ public sealed class NativeCall
 /// </summary>
 public sealed class SceneScript : IFlowPresentation<SceneCommand>
 {
+    /// <summary>
+    /// The question a translated script asks while it waits on a character's motion (Chr.mtn with its last argument
+    /// true): one while the motion has yet to play through, zero once it has. It is the translation's own, not the
+    /// retail's: CHR_motion (0x2fe5f8) parks the calling thread on the character, and the flow asks each tick instead.
+    /// A runtime that does not answer it lets the script go on at once.
+    /// </summary>
+    public const string MotionPlaying = "saga/Chr.motionPlaying()I";
+
     private readonly Dictionary<string, ScriptClass> _classes = new(StringComparer.Ordinal);
     private readonly ScriptSlots[] _slots;
     private readonly FlowRuntime<SceneScript, SceneCommand> _runtime;
@@ -178,6 +186,7 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         {
             if (ids[program] == $"{Scene}.entered") _entered = program;
             if (ids[program] == $"{Scene}.broken") _broken = program;
+            if (ids[program] == $"{Scene}.KickEvent") _kick = program;
         }
     }
 
@@ -185,6 +194,8 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     private int _entered = -1;
     /// <summary>The program the engine runs when the player breaks one of the place's objects; none when the script has no such method.</summary>
     private int _broken = -1;
+    /// <summary>The program the engine runs when the player reaches one of the map's event points; none when the script has no such method.</summary>
+    private int _kick = -1;
 
     /// <summary>
     /// The engine calls the script when the player enters one of the place's objects: the number of the object is given
@@ -201,6 +212,15 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     /// <param name="id">The number of the object the player broke.</param>
     /// <returns>Whether the script has a method the engine can call.</returns>
     public bool Break(int id) => Call(_broken, id);
+
+    /// <summary>
+    /// The engine calls the script when a character reaches one of the map's event points (<c>KickEvent</c>): the kind
+    /// of the character, 100 for the player, and the number of the pair of points, as the retail's own engine gives them.
+    /// </summary>
+    /// <param name="kind">The kind of the character that reached the points: 100 for the player.</param>
+    /// <param name="id">The number of the pair of points the character reached.</param>
+    /// <returns>Whether the script has a method the engine can call.</returns>
+    public bool Kick(int kind, int id) => Call(_kick, kind, id);
 
     /// <summary>
     /// Invokes a translated <c>Chr.talkto</c> or <c>Chr.touchto</c> handler (<c>Scene.method</c>) on this stage with
@@ -225,8 +245,8 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         return true;
     }
 
-    /// <summary>Runs the flow the engine calls, with the number of the object as its first number.</summary>
-    private bool Call(int program, int id)
+    /// <summary>Runs the flow the engine calls, with the numbers the engine gives as its first numbers.</summary>
+    private bool Call(int program, params int[] numbers)
     {
         if (program < 0) return false;
         // A flow that is still running is left alone: the retail's engine runs the method on a task of its own, and a
@@ -234,7 +254,7 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         if (_runtime.Status(program) is not (FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled)) return false;
         var refs = _slots[program].References;
         if (refs.Length > 0 && _slots[0].References.Length > 0) refs[0] = _slots[0].References[0];
-        _slots[program].Ints[0] = id;
+        for (int number = 0; number < numbers.Length; number++) _slots[program].Ints[number] = numbers[number];
         if (!_runtime.Start(program)) return false;
         Drain();
         return true;
@@ -493,6 +513,14 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         "xeno/Sound.streamPlay(IIII)V" => static (scene, call) =>
         {
             var stream = new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]);
+            scene.Stream = stream;
+            scene.StreamStarts++;
+            scene._host?.OnVoiceRequested(stream);
+        },
+        // The short form gives the stream and its rate, at full volume (127) and centred (64).
+        "xeno/Sound.streamPlay(II)V" => static (scene, call) =>
+        {
+            var stream = new SceneStream(call.Ints[0], call.Ints[1], 127, 64);
             scene.Stream = stream;
             scene.StreamStarts++;
             scene._host?.OnVoiceRequested(stream);

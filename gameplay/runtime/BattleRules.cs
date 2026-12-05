@@ -7,8 +7,11 @@ public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Es
 public enum BattleEventSlotKind { None, Critical, Boost, Skill, PointsX2 }
 public enum BattleOutcome { Victory, Escaped, Defeat }
 
-/// <summary>An initiated encounter or forced <c>JumpBattle</c> trigger.</summary>
-public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source);
+/// <summary>
+/// An initiated encounter or forced <c>JumpBattle</c> trigger, and the bonus the enemy's state gives the battle
+/// (Check_Encount's byte, which the battle reads as cfEncountGet): 2 for a burnt enemy, 1 a stunned one, 4 a sealed one.
+/// </summary>
+public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source, int Bonus = 0);
 
 /// <summary>
 /// Authoritative combatant state for field encounters (<c>xeno/Enepc</c>) and forced <c>JumpBattle</c> story fights.
@@ -23,6 +26,8 @@ public sealed class BattleCombatant
     public int Ep { get; set; }
     public int Ap { get; set; }
     public int BoostGauge { get; set; }
+    /// <summary>The points toward the next boost (the unit's byte 0x3d): 50 make one.</summary>
+    public int BoostPoints { get; set; }
     public bool InAgws { get; set; }
     public int Attack { get; }
     public int Defense { get; }
@@ -31,6 +36,44 @@ public sealed class BattleCombatant
     public bool Guarding { get; set; }
     public bool Poisoned { get; set; }
     public bool Alive => Hp > 0;
+    /// <summary>
+    /// The row of the battle's place table the combatant stands at: an enemy's from its monster set, a party member's
+    /// from the formation, negative because the party stands at the row mirrored.
+    /// </summary>
+    public int Place { get; set; }
+
+    /// <summary>
+    /// The enemy's kind as the battle's map shows it beside its portrait and HP: 0 mechanical (M), 1 Gnosis (G),
+    /// 2 biological (B), from its unit record's flags.
+    /// </summary>
+    public int Kind { get; set; }
+
+    /// <summary>The enemy's place in its monster set's member list, whose think code (set{n}.member{m}) decides its turns.</summary>
+    public int Member { get; set; } = -1;
+
+    /// <summary>The unit's record in the battle's table, which the retail damage reads, or null for a made-up unit.</summary>
+    public RetailUnitTable.Unit? Record { get; set; }
+
+    /// <summary>What the unit's equipment adds to its attack, defence and ether defence (nothing for an enemy).</summary>
+    public (int Attack, int Defence, int EtherDefence) Equipment { get; set; }
+
+    /// <summary>The unit's agility (its record's byte 0x0e): the quicker, the shorter its wait between turns.</summary>
+    public int Agility { get; set; } = 5;
+
+    /// <summary>The wait count left before the unit joins the battle's action stock (calcUP's 0x40).</summary>
+    public int Wait { get; set; }
+
+    /// <summary>Whether the unit holds a turn in the action stock it has not taken yet (flag 0x10).</summary>
+    public bool Stocked { get; set; }
+
+    /// <summary>Whether the unit has struck critically this turn (its flag 0x2000), which raises its next chance.</summary>
+    public bool CriticalStreak { get; set; }
+
+    /// <summary>What the techniques of the unit's turn add to its next wait, in agility steps (calcUP's 0x3e).</summary>
+    public int Delay { get; set; }
+
+    /// <summary>The wait the unit starts with and takes again after each turn (calcWct): 9 × (delay − agility) + 180.</summary>
+    public int FullWait => 9 * (Delay - Agility) + 180;
 
     public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
     {
@@ -40,8 +83,10 @@ public sealed class BattleCombatant
         Hp = Math.Clamp(currentHp ?? hp, 0, hp);
         MaxEp = ep;
         Ep = Math.Clamp(currentEp ?? ep, 0, ep);
-        Ap = 4;
-        BoostGauge = 1;
+        // A unit gains its AP as each of its turns starts (calcTurnStart); the longplay's party enters with none.
+        Ap = 0;
+        // A battle starts with no boosts, as the longplay's battles do.
+        BoostGauge = 0;
         Attack = attack;
         Defense = defense;
     }

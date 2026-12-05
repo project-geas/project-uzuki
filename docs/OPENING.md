@@ -28,6 +28,8 @@ A PSS is an MPEG-2 program stream whose sound is in private stream 1 (`SShd`/`SS
 
 New Game plays the prologue, then the opening, with the retail pause overlay and skip above; skipping a paused movie starts the next one playing. The scene scripts follow (below) and transition into field place 210 (`MC_VOK21`).
 
+The scene's subtitles are set in the system font a quarter wider than the font holds its letters, a column apart, each inked twice a column over: the longplay's lines stand 1.4 times as wide as the font's own widths at the same height, with the heavier stroke.
+
 ## The scripts after the movies
 
 The installer translates `SCE010OP` and event 1010's `SCE01001` into flows (see [SCRIPTS.md](SCRIPTS.md)). It verifies and installs `movie\mpeg2\1001_1.pss` (49.8 s) directly for `PS2Movie` playback and converts its voice stream (`sound\vda\s191000.vds`, 179.2 s, to Vorbis).
@@ -56,7 +58,15 @@ The effect stands where the retail puts it: the retail makes the effect's own pe
 
 Not settled yet: the GS's own register behind the table of the blends, and whether the pictures of an effect are drawn in the screen's own space or in the place's — the retail draws them as sprites of the GS, and the port draws them in the place of the scene, at the size the hundredths of a place unit give them.
 
-The script turns the effect renderer off before the realtime scene begins (`Stage.setEffectRender(0)`), and the retail writes the effects to the screen only while the renderer is on, so the scene is drawn without its seven effects, although their particles keep running.
+The script calls `Stage.setEffectRender(0)` before the realtime scene begins, and the retail still draws the scene's seven effects: the longplay shows the fire of effect 1402 burning behind Shion and under the fallen barrel, so the port draws them.
+
+A particle whose line's direction names a mode from 5 up (the opening's fire `eve003` uses `0x800` on all three of its lines) is aimed at its target (`sefGetSpeed`): the line's direction, bent toward z by the line's value track in 512ths (`MMathSpecialVectorSub`), is turned so that z points from the particle to its target (`sefGetVecMatrix`, `sefGetDirMatrix`, `sefGetDirVector`). `eve003` aims at a point 5 m straight above the fire, so its flames climb from where effect 1402 stands, spread by their keyed direction (1,1,1), as the longplay shows above the rubble in front of the burning doorway.
+
+## The map of the scene
+
+`MC_VOK23` draws its faces from both sides: the opening's camera looks at buildings whose walls it sees from within, and the longplay shows those walls, not the sky behind them. The characters are drawn from the front only.
+
+The map's sky (the groups whose pictures are named `sky*`) is a unit of its own. The script's `MAPUnit` holds it, and `allMAP.act7_sky` turns it by −60 degrees about the way up while the ground stays where it lies; the port draws the sky in an actor of its own and gives that actor to the `MAPUnit`.
 
 Not presented yet:
 - the message window's retail frame (its font, proportional widths, tags and layout are presented; see [SCRIPTS.md](SCRIPTS.md));

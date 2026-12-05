@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Numerics;
 using Wol.Engine.Imaging;
+using Wol.Engine.Install.PS2;
 using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Installation;
@@ -53,6 +54,9 @@ public static class RetailModel
     /// <summary>Where the model holds the number of its parts, whose own matrices its table of skin joints follows.</summary>
     private const int PartCount = 0x40;
 
+    /// <summary>Where the model holds the offset of its parts' own matrices, which place each part in the model.</summary>
+    private const int PartMatrices = 0x50;
+
     /// <summary>Where the group's own table of matrix indices is, and how many entries it holds.</summary>
     private const int MatrixIndices = 0x30, MatrixIndexCount = 32;
 
@@ -72,7 +76,40 @@ public static class RetailModel
     public const int NoGroup = -1;
 
     /// <summary>The group's own structure: its payload's offset and size, its flags, its material opacity, its texture and shader names.</summary>
-    private const int PayloadOffset = 0x24, PayloadSize = 0x28, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, TextureName = 0x150, ShaderName = 0x170;
+    private const int PayloadOffset = 0x24, PayloadSize = 0x28, GroupPart = 0x2c, MaterialFlags = 0xc0, MaterialAlpha = 0xc4, MaterialDiffuse = 0xd0, MaterialDiffuseScale = 0x100, TextureName = 0x150, ShaderName = 0x170;
+
+    /// <summary>The material flags that draw a group's edge soft, and that make it turn solid at 0x7f.</summary>
+    private const int SoftEdgeFlag = 0x4, SolidSoftEdgeFlag = 0x10;
+
+    /// <summary>The material flag that blends a group by its vertices' alpha.</summary>
+    private const int BlendFlag = 0x2;
+
+    /// <summary>The material flag that gives a group a specular colour, and where the colour is.</summary>
+    private const int SpecularFlag = 0x8, MaterialSpecular = 0xf0;
+
+    /// <summary>Where a model holds its sphere: centre x, y, z and radius, four floats.</summary>
+    private const int ModelBounds = 0x90;
+
+    /// <summary>
+    /// Where the material holds how many more times its lit program squares each light's L·R (VU1 1008.x, the loop at
+    /// 0x1dd0): the specular falls off as max(0, L·R) to the power 2^(count + 1).
+    /// </summary>
+    private const int MaterialSpecularSquarings = 0xcc, MaxSpecularSquarings = 8;
+
+    /// <summary>
+    /// The material flag that draws a group a second time with a reflection (nmlPacketAddReflectParam): the texture
+    /// registers and clamp of the picture it reflects, and the strength it is added with (times 128, the vertex colour
+    /// of that pass).
+    /// </summary>
+    private const int ReflectionFlag = 0x1000, ReflectionTexture = 0x138, ReflectionClamp = 0x148, ReflectionStrength = 0xfc;
+
+    /// <summary>
+    /// How much stronger the reflection is drawn than its material's strength. The pass's blend and strength are decoded
+    /// (ALPHA_1 0x68, vertex colour +0xfc × 128), yet the longplay's iris stands about 40 brighter than the decoded pass
+    /// gives (SCE01002 at 1006.6 s: iris region 120,155,154 against 81,137,131); the lights or the picture behind that
+    /// are not decoded, so the strength is fitted to the longplay: 2.5 gives 108,163,157 there.
+    /// </summary>
+    private const float ReflectionFit = 2.5f;
 
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
@@ -147,7 +184,11 @@ public static class RetailModel
     /// its own, and a script names the group it wants hidden. A map is drawn as one model of merged pictures, as the
     /// retail draws it. A model that needs more surfaces than a mesh holds is drawn in fewer by <see cref="Packed"/>.
     /// </param>
-    public static Model Convert(byte[] model, Vector3[] normals, bool apart = false)
+    /// <param name="apartParts">
+    /// The parts of a model drawn whole (a map) that are kept apart: their surfaces name the part as their group, for the
+    /// retail's scripts hide such a part by its number (<c>Stage.setVisible</c>, nmlModelSetPartsVisible).
+    /// </param>
+    public static Model Convert(byte[] model, Vector3[] normals, bool apart = false, IReadOnlySet<int>? apartParts = null)
     {
         if (model.Length < GroupTable || Word(model, 0) != Magic) throw new InvalidDataException("The model is not a retail 'lex' file.");
         var groups = new List<Group>();
@@ -164,6 +205,47 @@ public static class RetailModel
         int samples = Word(model, SampleCount);
         var bindings = new RetailJoint.JointTransform[samples];
         for (int index = 0; index < samples; index++) bindings[index] = Matrix(model, Word(model, MatrixBinding) + index * 64);
+        // A model without skin joints (a map, or an object drawn whole) holds each group in the space of the part it
+        // is drawn as, and the group stands where that part's matrix places it. So does a model with skin joints whose
+        // groups name none (Shion's case): each of its parts is rigid, and follows the skin joint that rests where the
+        // part's matrix places it. A part no skin joint rests at (the case's body) follows the joint they all hang from,
+        // which the rig counts after them.
+        bool rigid = samples > 0 && groups.All(group => group.Bones.Count == 0);
+        if (samples == 0 || rigid)
+            foreach (var group in groups)
+            {
+                var place = Matrix(model, Word(model, PartMatrices) + group.Part * 64);
+                int follows = -1;
+                if (rigid)
+                {
+                    float nearest = float.MaxValue;
+                    for (int index = 0; index < samples; index++)
+                    {
+                        float off = (bindings[index].Inverse().Origin - place.Origin).Length();
+                        if (off < nearest) { nearest = off; follows = index; }
+                    }
+                    if (nearest > 0.01f) follows = samples;
+                }
+                foreach (var part in group.Parts)
+                {
+                    for (int index = 0; index < part.Vertices.Count; index++)
+                        part.Vertices[index] = place.Origin + place.Basis.Transform(part.Vertices[index]);
+                    for (int index = 0; index < part.Normals.Count; index++)
+                    {
+                        var turned = place.Basis.Transform(part.Normals[index]);
+                        if (turned.LengthSquared() > 0f) part.Normals[index] = Vector3.Normalize(turned) * part.Normals[index].Length();
+                    }
+                    if (!rigid) continue;
+                    part.Bones.Clear();
+                    part.Weights.Clear();
+                    for (int index = 0; index < part.Vertices.Count; index++)
+                        for (int lane = 0; lane < BoneLanes; lane++)
+                        {
+                            part.Bones.Add(lane == 0 ? follows : 0);
+                            part.Weights.Add(lane == 0 ? 1f : 0f);
+                        }
+                }
+            }
         // The model's bones: the skin joints its vertices are bound to are counted from the base the retail counts
         // them from, which is the number of the model's parts, twice over, and one.
         int parts = Word(model, PartCount);
@@ -190,16 +272,19 @@ public static class RetailModel
         var drawn = new List<string>();
         for (int index = 0; index < groups.Count; index++)
         {
-            // Specular-only overlay groups (e.g. eye cornea lenses with 0% diffuse opacity) carry no diffuse surface.
+            // A group of no opacity draws nothing: the retail blends it by its opacity, so even its specular light is
+            // lost (an eye's cornea, lenz_L/R, specular 4.0; the longplay's irises show no white, 1006.9 s).
             if (groups[index].Alpha <= 0.001f) continue;
             foreach (var part in groups[index].Parts)
             {
-                string key = $"{(apart ? index + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|{(part.Normals.Count > 0 ? "own" : "flat")}";
+                int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
+                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}|{part.Specular}|p{groups[index].SpecularPower}{(groups[index].SpecularOwn ? "own" : "")}|{(groups[index].Reflection != null ? "reflect" + index : "")}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
-                    // groups at once — a map's, which the retail draws as one model — names none.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Group = apart ? index : NoGroup };
+                    // groups at once — a map's, which the retail draws as one model — names none, unless its part is one
+                    // the scripts hide by number, which it names instead.
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Specular = part.Specular, SpecularPower = groups[index].SpecularPower, SpecularOwn = groups[index].SpecularOwn, Reflection = groups[index].Reflection, ReflectionStrength = groups[index].ReflectionStrength, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -207,17 +292,23 @@ public static class RetailModel
                 surface.Uv.AddRange(part.Uv);
                 surface.Normals.AddRange(part.Normals);
                 float alpha = groups[index].Alpha;
-                if (alpha >= 0.999f)
+                if (alpha >= 0.999f && groups[index].Blended)
                     surface.Colors.AddRange(part.Colors);
                 else
                     foreach (var c in part.Colors)
-                        surface.Colors.Add(new SurfaceColor(c.R, c.G, c.B, c.A * alpha));
+                        surface.Colors.Add(new SurfaceColor(c.R, c.G, c.B, (groups[index].Blended ? c.A : 1f) * alpha));
                 // The bones the vertices follow, counted from the model's own lowest bone.
                 if (named)
                 {
                     if (part.Bones.Count != part.Vertices.Count * BoneLanes)
                         throw new InvalidDataException($"The group {groups[index].Name} holds a strip whose bones do not go with its vertices.");
                     foreach (int bone in part.Bones) surface.Bones.Add(bone == 0 ? 0 : bone - lowest);
+                    surface.Weights.AddRange(part.Weights);
+                }
+                else if (part.Bones.Count == part.Vertices.Count * BoneLanes && part.Bones.Count > 0)
+                {
+                    // A rigid part already names the skin joint it follows, counted from the first.
+                    surface.Bones.AddRange(part.Bones);
                     surface.Weights.AddRange(part.Weights);
                 }
             }
@@ -228,7 +319,26 @@ public static class RetailModel
         foreach (var surface in list)
             if (surface.Bones.Count > 0 && surface.Bones.Count != surface.Vertices.Count * BoneLanes)
                 throw new InvalidDataException("A part of a model is bound to the joints and another is not.");
-        return new Model(groups, list, samples, bindings, lowest);
+        // A picture the engine draws does not repeat, so a surface whose picture repeats across it is cut where its
+        // coordinates cross from one copy of its window into the next, and each piece is drawn from the window itself.
+        foreach (var surface in list)
+            if (surface.WrapU || surface.WrapV) CutAtWindows(surface);
+        // Where each part kept apart stands (GetPartsPos): its matrix's translation, and its turn about y from the
+        // matrix's third row (atan2 of its x and z).
+        var places = new SortedDictionary<int, (Vector3 Position, float Yaw)>();
+        if (apartParts != null)
+            foreach (int part in apartParts)
+            {
+                int at = Word(model, PartMatrices) + part * 64;
+                if (part < 0 || at < 0 || at + 64 > model.Length || !groups.Any(group => group.Part == part)) continue;
+                places[part] = (new Vector3(Float(model, at + 0x30), Float(model, at + 0x34), Float(model, at + 0x38)),
+                    MathF.Atan2(Float(model, at + 0x20), Float(model, at + 0x28)));
+            }
+        return new Model(groups, list, samples, bindings, lowest)
+        {
+            Bounds = new Vector4(Float(model, ModelBounds), Float(model, ModelBounds + 4), Float(model, ModelBounds + 8), Float(model, ModelBounds + 12)),
+            PartPlaces = places,
+        };
     }
 
     /// <summary>
@@ -243,12 +353,12 @@ public static class RetailModel
     public static List<Surface> Packed(IReadOnlyList<Surface> surfaces, RetailSheet sheet, Dictionary<string, RasterImage> pictures)
     {
         var packed = new List<Surface>();
-        if (surfaces.Any(surface => surface.Group != NoGroup))
+        if (surfaces.All(surface => surface.Group != NoGroup))
         {
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
             foreach (var group in surfaces.GroupBy(surface => surface.Group))
-                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0)))
+                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse, surface.Specular, surface.SpecularPower, surface.SpecularOwn, surface.SoftEdge)))
                 {
                     var set = material.ToList();
                     if (set.Count == 1) { packed.Add(set[0]); continue; }
@@ -258,7 +368,8 @@ public static class RetailModel
         else
         {
             // A map is drawn as merged pictures, and two of them are packed into one while the map needs more surfaces
-            // than a mesh holds, so that the map keeps its own pictures for as long as it can.
+            // than a mesh holds, so that the map keeps its own pictures for as long as it can. A part the scripts hide
+            // by number is packed only with its own pictures.
             packed.AddRange(surfaces);
             int pairs = 0;
             while (packed.Count > MaxMeshSurfaces)
@@ -267,8 +378,8 @@ public static class RetailModel
                 for (int index = packed.Count - 2; index >= 0; index--)
                 {
                     var first = packed[index]; var second = packed[index + 1];
-                    if (first.TextureName.Length == 0 || second.TextureName.Length == 0) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0)) continue;
+                    if (first.TextureName.Length == 0 || second.TextureName.Length == 0 || first.Group != second.Group) continue;
+                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge || first.Specular != second.Specular || first.SpecularPower != second.SpecularPower || first.SpecularOwn != second.SpecularOwn || first.Reflection != null || second.Reflection != null) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -307,6 +418,11 @@ public static class RetailModel
             TextureName = name,
             Texture = surfaces[0].Texture,
             Unshaded = surfaces[0].Unshaded,
+            Diffuse = surfaces[0].Diffuse,
+            Specular = surfaces[0].Specular,
+            SpecularPower = surfaces[0].SpecularPower,
+            SpecularOwn = surfaces[0].SpecularOwn,
+            SoftEdge = surfaces[0].SoftEdge,
             Group = surfaces[0].Group,
         };
         float width = picture.Width, height = picture.Height;
@@ -333,6 +449,96 @@ public static class RetailModel
         }
         pictures[packed.TextureName] = picture;
         return packed;
+    }
+
+    /// <summary>The most copies of its window one triangle is cut into; a triangle past it keeps its first copy.</summary>
+    private const int MaxWindowCopies = 1024;
+
+    /// <summary>
+    /// Cuts each triangle of a repeating surface along the lines where its coordinates cross whole windows, so each
+    /// piece lies within one copy of the window, and moves each piece's coordinates into the window itself (0 to 1).
+    /// The corners a cut makes take the position, normal, colour and weights in between, and the joints of the corner
+    /// they are cut from.
+    /// </summary>
+    private static void CutAtWindows(Surface surface)
+    {
+        int count = surface.Vertices.Count;
+        bool skinned = surface.Bones.Count == count * BoneLanes && surface.Weights.Count == count * BoneLanes;
+        var vertices = surface.Vertices.ToArray(); var uv = surface.Uv.ToArray(); var colors = surface.Colors.ToArray();
+        var normals = surface.Normals.ToArray(); var bones = surface.Bones.ToArray(); var weights = surface.Weights.ToArray();
+        surface.Vertices.Clear(); surface.Uv.Clear(); surface.Colors.Clear(); surface.Normals.Clear(); surface.Bones.Clear(); surface.Weights.Clear();
+        var piece = new List<(Vector3 Position, Vector2 Uv, Vector3 Normal, SurfaceColor Color, int Source, float[] Weights)>();
+        var cut = new List<(Vector3 Position, Vector2 Uv, Vector3 Normal, SurfaceColor Color, int Source, float[] Weights)>();
+        for (int first = 0; first + 2 < count; first += 3)
+        {
+            float minU = MathF.Min(uv[first].X, MathF.Min(uv[first + 1].X, uv[first + 2].X)), maxU = MathF.Max(uv[first].X, MathF.Max(uv[first + 1].X, uv[first + 2].X));
+            float minV = MathF.Min(uv[first].Y, MathF.Min(uv[first + 1].Y, uv[first + 2].Y)), maxV = MathF.Max(uv[first].Y, MathF.Max(uv[first + 1].Y, uv[first + 2].Y));
+            int u0 = surface.WrapU ? (int)MathF.Floor(minU) : 0, u1 = surface.WrapU ? Math.Max(u0 + 1, (int)MathF.Ceiling(maxU)) : 1;
+            int v0 = surface.WrapV ? (int)MathF.Floor(minV) : 0, v1 = surface.WrapV ? Math.Max(v0 + 1, (int)MathF.Ceiling(maxV)) : 1;
+            if ((long)(u1 - u0) * (v1 - v0) > MaxWindowCopies) { u1 = u0 + 1; v1 = v0 + 1; }
+            for (int cellU = u0; cellU < u1; cellU++)
+                for (int cellV = v0; cellV < v1; cellV++)
+                {
+                    piece.Clear();
+                    for (int corner = first; corner < first + 3; corner++)
+                    {
+                        var w = new float[BoneLanes];
+                        if (skinned) Array.Copy(weights, corner * BoneLanes, w, 0, BoneLanes);
+                        piece.Add((vertices[corner], uv[corner], normals.Length == count ? normals[corner] : Vector3.Zero, colors.Length == count ? colors[corner] : default, corner, w));
+                    }
+                    // The four sides of this copy of the window, each keeping the part of the piece on its inner side.
+                    for (int side = 0; side < 4 && piece.Count > 0; side++)
+                    {
+                        bool alongU = side < 2;
+                        if (alongU ? !surface.WrapU : !surface.WrapV) continue;
+                        float edge = side switch { 0 => cellU, 1 => cellU + 1, 2 => cellV, _ => cellV + 1 };
+                        float sign = side % 2 == 0 ? 1f : -1f;
+                        cut.Clear();
+                        for (int index = 0; index < piece.Count; index++)
+                        {
+                            var a = piece[index]; var b = piece[(index + 1) % piece.Count];
+                            float da = sign * ((alongU ? a.Uv.X : a.Uv.Y) - edge), db = sign * ((alongU ? b.Uv.X : b.Uv.Y) - edge);
+                            if (da >= 0) cut.Add(a);
+                            if (da >= 0 != db >= 0)
+                            {
+                                float t = da / (da - db);
+                                var w = new float[BoneLanes];
+                                for (int lane = 0; lane < BoneLanes; lane++) w[lane] = a.Weights[lane] + (b.Weights[lane] - a.Weights[lane]) * t;
+                                cut.Add((Vector3.Lerp(a.Position, b.Position, t), Vector2.Lerp(a.Uv, b.Uv, t), Vector3.Lerp(a.Normal, b.Normal, t),
+                                    new SurfaceColor(a.Color.R + (b.Color.R - a.Color.R) * t, a.Color.G + (b.Color.G - a.Color.G) * t, a.Color.B + (b.Color.B - a.Color.B) * t, a.Color.A + (b.Color.A - a.Color.A) * t),
+                                    t < 0.5f ? a.Source : b.Source, w));
+                            }
+                        }
+                        (piece, cut) = (cut, piece);
+                    }
+                    var shift = new Vector2(surface.WrapU ? cellU : 0, surface.WrapV ? cellV : 0);
+                    for (int fan = 1; fan + 1 < piece.Count; fan++)
+                        foreach (var corner in (ReadOnlySpan<int>)[0, fan, fan + 1])
+                        {
+                            var at = piece[corner];
+                            surface.Vertices.Add(at.Position);
+                            surface.Uv.Add(Vector2.Clamp(at.Uv - shift, Vector2.Zero, Vector2.One));
+                            if (normals.Length == count) surface.Normals.Add(at.Normal);
+                            if (colors.Length == count) surface.Colors.Add(at.Color);
+                            if (skinned)
+                            {
+                                for (int lane = 0; lane < BoneLanes; lane++) surface.Bones.Add(bones[at.Source * BoneLanes + lane]);
+                                surface.Weights.AddRange(at.Weights);
+                            }
+                        }
+                }
+        }
+    }
+
+    /// <summary>
+    /// Where part <paramref name="part"/> of a model stands in the model: its own matrix's translation. The item box's
+    /// lid is its part 1, and the retail turns the lid about that point (InitItemBox keeps it, MAP_drawUnitItemBox
+    /// turns about it); null when the model has no such part.
+    /// </summary>
+    public static Vector3? PartOrigin(byte[] model, int part)
+    {
+        if (model.Length < GroupTable || Word(model, 0) != Magic || part < 0 || part >= Word(model, PartCount)) return null;
+        return Matrix(model, Word(model, PartMatrices) + part * 64).Origin;
     }
 
     /// <summary>
@@ -399,15 +605,70 @@ public static class RetailModel
         public float Alpha { get; init; } = 1f;
 
         /// <summary>
+        /// Whether the group blends by its vertices' alpha (material flag 0x2: the windows, an aquarium's surface, a
+        /// screen). The others are drawn solid whatever alpha their vertices carry: battle map 3's every block and the
+        /// walls and tables of MC_VOK15 hold alpha 0, and the longplay shows them solid (the Drone G1 arena, 1912 s).
+        /// </summary>
+        public bool Blended { get; init; }
+
+        /// <summary>
+        /// The texel alpha (the GS's, 0x80 a whole) at which the group's soft edge turns solid, zero for none. A group
+        /// whose material flags hold 0x4 is drawn in two passes (nmlPacketAddPixelControl 0x239330): first the texels
+        /// that pass an alpha test of GEQUAL this reference, solid; then those below it, blended. The reference is the
+        /// model's own (CLEAR_LAYOUT_MODEL sets 0x75), or 0x7f when the flags hold 0x10. Allen's hair and lashes.
+        /// </summary>
+        public int SoftEdge { get; init; }
+
+        /// <summary>
+        /// How much of the directional lights the group takes on each channel: the retail's VU renderer scales the lit
+        /// share by the material's first vector times its fourth (+0xd0 × +0x100; Shion's is 1.1, a map block's 1,
+        /// KOS-MOS's armour (0.7, 0.7, 1), which the longplay shows lavender). The ambient light is not scaled.
+        /// </summary>
+        public Vector3 Diffuse { get; init; } = Vector3.One;
+
+        /// <summary>
+        /// The group's specular colour (+0xf0, sent with its material to VU memory 970), zero for none: the retail's VU1
+        /// renderer adds each directional light's colour times max(0, L·R)², R the eye direction reflected about the
+        /// normal, times this colour, capped at 1, to the lit colour (0x0890 of its lit program). The flags hold 0x8
+        /// exactly when the colour is set; Shion's hair reflects white (1, 1, 1), her jacket purple.
+        /// </summary>
+        public Vector3 Specular { get; init; }
+
+        /// <summary>
+        /// The power the specular light's L·R is raised to: 2 for most of Shion's skin and hair, 16 for her jacket, 64
+        /// for her teeth (material +0xcc squarings past the first).
+        /// </summary>
+        public int SpecularPower { get; init; } = 2;
+
+        /// <summary>
+        /// Whether the group's highlights keep their own strength where the model's fade by its size on the screen: the
+        /// retail gives a group whose name holds "eye" or "lenz" the fog's share alone (nmlPacketAddBlockMaterial's
+        /// strstr, 0x237274), so Shion's eyes keep their shine where her face's skin loses it.
+        /// </summary>
+        public bool SpecularOwn { get; init; }
+
+        /// <summary>
+        /// The picture the group reflects, null for none: the retail draws its strips again with it, the coordinates the
+        /// eye's direction reflected about the normal, x and y taken from -1..1 to the picture's 0..1 (its lit program's
+        /// 0x1d40), and adds it times <see cref="ReflectionStrength"/>. Shion's eyes reflect a 64 by 64 window.
+        /// </summary>
+        public Texture? Reflection { get; init; }
+
+        /// <summary>The share of the reflected picture the group adds (material +0xfc; Shion's eyes 0.2).</summary>
+        public float ReflectionStrength { get; init; }
+
+        /// <summary>
         /// The runs of strips the group is drawn in: each with the material in force while it is drawn, because a
         /// material batch in the model's own stream switches the texture in the middle of a block.
         /// </summary>
         public List<Part> Parts { get; } = [];
 
+        /// <summary>The part the group is drawn as, whose matrix places it in the model.</summary>
+        public int Part { get; init; }
+
         /// <summary>
-        /// The group's own table of matrix indices: the first names the part of the model the group is drawn as, and
-        /// the rest name the skin joints the group's vertices are bound to. A group with no skin joints is drawn as it
-        /// lies.
+        /// The group's own table of matrix indices: the first names the part the group is drawn as, counted from one,
+        /// and the rest name the skin joints the group's vertices are bound to.
         /// </summary>
         public IReadOnlyList<int> Matrices { get; init; } = System.Array.Empty<int>();
 
@@ -429,8 +690,17 @@ public static class RetailModel
         /// <summary>The texture registers the part draws with.</summary>
         public Texture Texture { get; init; } = new();
 
+        /// <summary>The group's diffuse share (<see cref="Group.Diffuse"/>).</summary>
+        public Vector3 Diffuse { get; init; } = Vector3.One;
+
+        /// <summary>The group's specular colour (<see cref="Group.Specular"/>).</summary>
+        public Vector3 Specular { get; init; }
+
         /// <summary>Whether the retail draws the part without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
+
+        /// <summary>The group's soft edge (<see cref="Group.SoftEdge"/>).</summary>
+        public int SoftEdge { get; init; }
 
         /// <summary>The triangles of the part, three vertices each, as the engine's model format wants them.</summary>
         public List<Vector3> Vertices { get; } = [];
@@ -481,6 +751,16 @@ public static class RetailModel
         /// </summary>
         public int BoneBase { get; }
 
+        /// <summary>
+        /// The sphere the model's maker gave it (model +0x90): its centre in x, y and z, in the model's own space, and its
+        /// radius in w. The retail fades a model's highlights by how large it draws on the screen
+        /// (nmlModelCalcSpecularClip).
+        /// </summary>
+        public Vector4 Bounds { get; init; }
+
+        /// <summary>Where each part kept apart stands: its place and its turn about y in radians (GetPartsPos).</summary>
+        public IReadOnlyDictionary<int, (Vector3 Position, float Yaw)> PartPlaces { get; init; } = new Dictionary<int, (Vector3, float)>();
+
         public Model(IReadOnlyList<Group> groups, IReadOnlyList<Surface> surfaces, int samples, IReadOnlyList<RetailJoint.JointTransform> bindings, int boneBase)
         {
             Groups = groups;
@@ -497,11 +777,44 @@ public static class RetailModel
         /// <summary>The name of the picture the surface is drawn with.</summary>
         public string TextureName { get; set; } = "";
 
+        /// <summary>The soft edge the surface is drawn with (<see cref="Group.SoftEdge"/>), zero for none.</summary>
+        public int SoftEdge { get; init; }
+
+        /// <summary>The surface's specular colour (<see cref="Group.Specular"/>), zero for none.</summary>
+        public Vector3 Specular { get; init; }
+
+        /// <summary>The power the surface's specular L·R is raised to (<see cref="Group.SpecularPower"/>).</summary>
+        public int SpecularPower { get; init; } = 2;
+
+        /// <summary>Whether the surface's highlights keep their own strength (<see cref="Group.SpecularOwn"/>).</summary>
+        public bool SpecularOwn { get; init; }
+
+        /// <summary>The picture the surface reflects (<see cref="Group.Reflection"/>), null for none; the installation packs it beside the surface's own.</summary>
+        public Texture? Reflection { get; init; }
+
+        /// <summary>The share of the reflection the surface adds (<see cref="Group.ReflectionStrength"/>).</summary>
+        public float ReflectionStrength { get; init; }
+
+        /// <summary>Where the reflection lies in the surface's picture, as fractions of it: x, width, y, height. Zero for none.</summary>
+        public Vector4 ReflectionWindow { get; set; }
+
         /// <summary>The texture registers the surface is drawn with.</summary>
         public Texture Texture { get; init; } = new();
 
+        /// <summary>
+        /// Whether the picture repeats across the surface horizontally: its window is a mask, which folds the
+        /// coordinate back into the window however far it runs, and the surface's coordinates run past the window.
+        /// </summary>
+        public bool WrapU { get; init; }
+
+        /// <summary>Whether the picture repeats across the surface vertically, as <see cref="WrapU"/> says of the other axis.</summary>
+        public bool WrapV { get; init; }
+
         /// <summary>Whether the retail draws the surface without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
+
+        /// <summary>How much of the directional lights the surface takes on each channel (<see cref="Group.Diffuse"/>).</summary>
+        public Vector3 Diffuse { get; init; } = Vector3.One;
 
         /// <summary>
         /// The group of the retail's model the surface belongs to, counted from the model's own first group. The retail
@@ -610,6 +923,13 @@ public static class RetailModel
         {
             float min = MathF.Min(a, MathF.Min(b, c));
             float max = MathF.Max(a, MathF.Max(b, c));
+            // A mask folds every coordinate back into its window, so a triangle runs across as many windows as its
+            // coordinates do, and the picture repeats across it (the opening's fences hold three and a half of them).
+            if (mask > 0)
+            {
+                float shift = MathF.Floor(min / (mask + 1)) * (mask + 1);
+                return ((a - shift) / size, (b - shift) / size, (c - shift) / size);
+            }
             if (max - min <= size + 1e-3f)
             {
                 float period = mask > 0 ? mask + 1 : size;
@@ -667,13 +987,27 @@ public static class RetailModel
             // blocks with per-vertex normal indices are lit by point lights instead.
             Unshaded = map && (flags & NormalIndices) == 0,
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
+            Blended = (flags & BlendFlag) != 0,
+            Diffuse = Diffuse(model, offset),
+            Specular = (flags & SpecularFlag) == 0 ? Vector3.Zero : new Vector3(Float(model, offset + MaterialSpecular), Float(model, offset + MaterialSpecular + 4), Float(model, offset + MaterialSpecular + 8)),
+            SpecularOwn = name.Contains("eye", StringComparison.Ordinal) || name.Contains("lenz", StringComparison.Ordinal),
+            SpecularPower = (flags & SpecularFlag) == 0 ? 2 : 1 << (Math.Clamp(Word(model, offset + MaterialSpecularSquarings), 0, MaxSpecularSquarings) + 1),
+            Part = Word(model, offset + GroupPart),
             Matrices = matrices,
             Bones = Bones(matrices),
+            SoftEdge = (flags & SoftEdgeFlag) == 0 ? 0 : (flags & SolidSoftEdgeFlag) != 0 ? 0x7f : 0x75,
+            Reflection = (flags & ReflectionFlag) == 0 ? null : BuildTexture(
+                (ulong)(uint)Word(model, offset + ReflectionTexture + 4) << 32 | (uint)Word(model, offset + ReflectionTexture),
+                (ulong)(uint)Word(model, offset + ReflectionClamp + 4) << 32 | (uint)Word(model, offset + ReflectionClamp), 0),
+            ReflectionStrength = (flags & ReflectionFlag) == 0 ? 0f : Float(model, offset + ReflectionStrength) * ReflectionFit,
         };
         var part = new Part
         {
             Texture = texture,
             Unshaded = group.Unshaded,
+            Diffuse = group.Diffuse,
+            Specular = group.Specular,
+            SoftEdge = group.SoftEdge,
         };
         group.Parts.Add(part);
         int at = offset + payloadAt, end = at + payloadSize;
@@ -696,6 +1030,9 @@ public static class RetailModel
                 {
                     Texture = material,
                     Unshaded = group.Unshaded,
+                    Diffuse = group.Diffuse,
+                    Specular = group.Specular,
+                    SoftEdge = group.SoftEdge,
                 };
                 group.Parts.Add(part);
             }
@@ -998,6 +1335,18 @@ public static class RetailModel
     /// <summary>Whether a window's low bound is a mask: a run of low bits, which the coordinate folds with.</summary>
     private static bool IsMask(int value) => value > 0 && (value & (value + 1)) == 0;
 
+    /// <summary>A group's diffuse share (<see cref="Group.Diffuse"/>), the grey of its two material vectors' product.</summary>
+    private static Vector3 Diffuse(byte[] model, int offset)
+    {
+        var share = new Vector3(
+            Float(model, offset + MaterialDiffuse) * Float(model, offset + MaterialDiffuseScale),
+            Float(model, offset + MaterialDiffuse + 4) * Float(model, offset + MaterialDiffuseScale + 4),
+            Float(model, offset + MaterialDiffuse + 8) * Float(model, offset + MaterialDiffuseScale + 8));
+        bool usable = float.IsFinite(share.X) && float.IsFinite(share.Y) && float.IsFinite(share.Z)
+                      && share.X >= 0f && share.Y >= 0f && share.Z >= 0f && share.X + share.Y + share.Z > 0f && Math.Max(share.X, Math.Max(share.Y, share.Z)) < 4f;
+        return usable ? share : Vector3.One;
+    }
+
     /// <summary>One corner of a triangle: its position, its normal, its texture coordinate and its colour.</summary>
     private static void AddCorner(Vector4[] positions, Vector4[] textures, SurfaceColor[] vertexColors, int[] bones, float[] weights,
         IReadOnlyList<int> list, int corner, bool haveNormals, Vector2 uv, Part part)
@@ -1005,7 +1354,11 @@ public static class RetailModel
         var position = positions[corner];
         var texture = textures[corner];
         part.Vertices.Add(new Vector3(position.X, position.Y, position.Z));
-        if (haveNormals) part.Normals.Add(new Vector3(texture.X, texture.Y, texture.Z));
+        if (haveNormals)
+        {
+            var normal = new Vector3(texture.X, texture.Y, texture.Z);
+            part.Normals.Add(normal.LengthSquared() > 0f ? Vector3.Normalize(normal) : normal);
+        }
         part.Uv.Add(uv);
         part.Colors.Add(vertexColors[corner]);
         // The bone the vertex follows: the retail's own index names the block's list of bones, counted in fours.
@@ -1059,7 +1412,24 @@ public static class RetailModel
         data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16 | data[offset + 3] << 24;
 
     /// <summary>Converts retail surfaces into a backend-free <see cref="PortableModel"/> preserving PS2 GS overbright vertex colours and CW front-face winding.</summary>
-    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "")
+    /// <param name="culled">Whether the back faces are left out. The retail draws a map's faces from both sides (the opening's
+    /// buildings show their walls from within), and a character's from the front only.</param>
+    /// <param name="lit">
+    /// Whether the surfaces the retail lights take the scene's lights. A map's blocks with normal indices are lit by the
+    /// stage's point lights alone, never by its ambient or directional lights; where the stage places no point light
+    /// they show their own colours, as the longplay's place 210 floor does (texel × colour, 872 s).
+    /// </param>
+    /// <param name="fogged">
+    /// Whether the scene's fog covers the surfaces. The retail's camera fog covers the map; each actor is drawn with its
+    /// own fog settings (ACT_setDrawEnv), which leave the longplay's distant soldiers at place 210 unfogged.
+    /// </param>
+    /// <param name="actor">
+    /// Whether the surfaces are an actor's, lit as the retail's VU1 renderer lights a model: per vertex, in the values
+    /// the screen shows, as texel × vertex colour × (ambient + Σ light × max(0, N·L)), clamped (the engine's vertex light).
+    /// The engine's own lights work in linear light, where a 0.5 ambient shows 0.72 of the texel and three lights add far
+    /// less than they do on the PS2. A map's lit blocks take the stage's point lights instead and keep the engine's lights.
+    /// </param>
+    public static PortableModel ToPortableModel(IReadOnlyList<Surface> surfaces, string texturePrefix = "", bool culled = true, bool lit = true, bool fogged = false, bool actor = true, string? lightSet = null, string blend = "opaque")
     {
         var list = new PortableSurface[surfaces.Count];
         for (int s = 0; s < surfaces.Count; s++)
@@ -1069,6 +1439,10 @@ public static class RetailModel
             var positions = src.Vertices.ToArray();
             var normals = src.Normals.ToArray();
             var uvs = src.Uv.ToArray();
+            bool vertexLit = actor && lit && !src.Unshaded && normals.Length == count;
+            // The GS spreads a vertex colour across a polygon in the values the screen shows and multiplies the texel by
+            // it there: the colours are given as display values, which the engine spreads as they are and decodes at
+            // each pixel (the floor of the ruins' sunlit patch brightens in a straight ramp, longplay 1006.9 s).
             var floatColors = new Vector4[src.Colors.Count];
             for (int i = 0; i < src.Colors.Count; i++)
             {
@@ -1097,17 +1471,34 @@ public static class RetailModel
             list[s] = new PortableSurface
             {
                 TextureName = src.TextureName,
-                Blend = "opaque",
-                Unlit = src.Unshaded,
-                Cull = src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "none" : "back",
+                Blend = blend,
+                Unlit = src.Unshaded || !lit,
+                Cull = culled && !src.TextureName.Contains("sky", StringComparison.OrdinalIgnoreCase) ? "back" : "none",
                 Positions = positions,
                 Normals = normals,
+                LightNormals = vertexLit ? normals : null,
+                LightDiffuse = vertexLit && src.Diffuse != Vector3.One ? src.Diffuse : null,
+                LightSpecular = vertexLit && src.Specular != Vector3.Zero ? src.Specular : null,
+                LightSpecularPower = src.SpecularPower,
+                LightSpecularOwn = src.SpecularOwn,
+                ReflectionWindow = vertexLit && src.ReflectionWindow != Vector4.Zero ? src.ReflectionWindow : null,
+                ReflectionStrength = src.ReflectionStrength,
                 Uvs = uvs,
+                WrapU = src.WrapU,
+                WrapV = src.WrapV,
+                // The retail's textures hold one picture each and the PS2 draws from it at every distance, so the
+                // fences' thin wires stay drawn far off instead of fading into a mipmap.
+                Mipmapped = false,
+                Fogged = fogged,
+                LightSet = lightSet,
+                SoftEdge = src.SoftEdge > 0 ? PS2Gs.ExpandAlpha((byte)src.SoftEdge) / 255f : null,
                 FloatColours = floatColors,
+                DisplayColours = !vertexLit,
                 Bones = bones,
                 Weights = weights,
             };
         }
         return new PortableModel { TexturePrefix = texturePrefix, Surfaces = list };
     }
+
 }

@@ -53,9 +53,11 @@ public partial class RigContracts : Node
                     foreach (int bone in surface.Bones) if (bone >= 0 && bone < links) bound++;
                 if (bound == 0) throw new InvalidOperationException($"The model {model} binds no vertex to a joint.");
                 // The character stands as it was made: the portable rest table binds every bone by the inverse of its own rest pose.
+                // Its bones are the links and, after them, the joint the chains hang from, which a rigid model's loose
+                // parts follow.
                 var portableRest = built.BuildPortableRest();
-                if (portableRest.Length != links)
-                    throw new InvalidOperationException($"The rig of {model} binds {portableRest.Length} joints, not {links}.");
+                if (portableRest.Length != links + 1)
+                    throw new InvalidOperationException($"The rig of {model} binds {portableRest.Length} joints, not its {links} links and the joint they hang from.");
                 GD.Print($"RIG_CONTRACTS: {model} is {bones.Name} with {links} joints, bound to {bound} vertices");
             }
 
@@ -113,12 +115,14 @@ public partial class RigContracts : Node
             }
             // The pose the motion gives: the joints of the skeleton stand where the retail's own composition of the
             // motion puts them. The places were read from the disc's own files, joint by joint, at the ninetieth
-            // frame of the motion, and the rig has to stand the same joints in the same places.
+            // frame of the motion, and the rig has to stand the same joints in the same places. The leg is a chain whose
+            // end reaches for the foot's goal (joint 2): the knee (17) stands where the thigh and the shin meet on their
+            // way there, a little forward of the line from the hip to the ankle, as a knee bends.
             for (int frame = 30; frame < 95; frame++) rig.Advance();
             var expected = new (int Joint, Vector3 Place)[]
             {
                 (13, new Vector3(-0.0071f, 1.0258f, 2.6880f)),
-                (17, new Vector3(0.1432f, 0.5612f, 2.8757f)),
+                (17, new Vector3(0.0607f, 0.4983f, 2.6984f)),
                 (20, new Vector3(0.0427f, 0.1324f, 2.6261f)),
                 (23, new Vector3(0.0468f, 0.0271f, 2.7003f)),
             };

@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// The battle's table of units, <c>data\yamamoto\batdat.bin</c>: a count of sections and their offsets, the first of
+/// which holds a 52-byte record for every unit the battle creates. The battle overlay (OV01) reads a party member's
+/// record by the member's own number: <c>dataUnitInitGet(n)</c> is the record <c>n − 1</c>, so the first sixteen records
+/// are the characters (1 chaos, 2 KOS-MOS, 3 Shion, 5 Ziggy, 6 MOMO, 7 Jr., 10 Virgil), the next sixteen the AGWS and
+/// the rest the enemies. A record starts with the unit's hit points, ether points and four strengths, little-endian
+/// halfwords; the tutorial's Shion (80 HP, 14 EP) and KOS-MOS (120 HP, 20 EP) are the ones the longplay shows.
+/// </summary>
+public sealed class RetailUnitTable
+{
+    /// <summary>The table's place in the disc's archive.</summary>
+    public const string Member = "yamamoto/batdat.bin";
+
+    /// <summary>The size of one unit's record.</summary>
+    public const int RecordSize = 52;
+
+    /// <summary>The statistics a unit starts with.</summary>
+    /// <param name="Flags">The record's halfword at 0x1c: 0x4000 marks a biological unit, 0x2000 a Gnosis (calcUP's 0x1c,
+    /// which faceUVGet and menuTgtLineDisp read for an enemy's portrait and sign).</param>
+    /// <param name="Agility">The record's byte at 0x0e, which calcWct turns into the unit's wait: 180 − 9 × agility.</param>
+    public readonly record struct Unit(int Hp, int Ep, int Strength, int Vitality, int EtherAttack, int EtherDefense, int Flags = 0, int Agility = 0);
+
+    private readonly byte[] _data;
+    private readonly int _start, _count, _techniques, _techniqueEnd, _slots, _slotEnd;
+
+    /// <summary>The size of a technique's record.</summary>
+    public const int TechniqueSize = 24;
+
+    /// <summary>How many techniques each unit's slots name.</summary>
+    public const int TechniqueSlots = 6;
+
+    public RetailUnitTable(byte[] data)
+    {
+        if (data.Length < 16) throw new InvalidDataException("The battle's table is too short.");
+        int sections = BitConverter.ToInt32(data, 0);
+        if (sections < 2 || 4 + 4 * (sections + 1) > data.Length) throw new InvalidDataException("The battle's table names no sections.");
+        // The offsets follow the count; the unit records are the second offset's section and end where the third starts.
+        _start = BitConverter.ToInt32(data, 8);
+        int end = BitConverter.ToInt32(data, 12);
+        if (_start <= 0 || end <= _start || end > data.Length || (end - _start) % RecordSize != 0)
+            throw new InvalidDataException("The battle's table holds no unit records.");
+        _count = (end - _start) / RecordSize;
+        // The techniques are the third section, 24 bytes each and numbered from one (the overlay's dataTecGet); the
+        // fourth names each unit's six techniques, numbered as the units are (its keyCmd2tid reads them).
+        if (sections < 4 || 4 + 4 * 5 > data.Length) throw new InvalidDataException("The battle's table names no techniques.");
+        _techniques = end;
+        _techniqueEnd = _slots = BitConverter.ToInt32(data, 16);
+        _slotEnd = sections > 4 ? BitConverter.ToInt32(data, 20) : data.Length;
+        if (_slots < _techniques || _slotEnd < _slots || _slotEnd > data.Length)
+            throw new InvalidDataException("The battle's table holds no techniques.");
+        _data = data;
+    }
+
+    /// <summary>How many units the table holds.</summary>
+    public int Count => _count;
+
+    /// <summary>The unit the battle numbers <paramref name="number"/> (from one), or null when the table has none.</summary>
+    public Unit? Numbered(int number)
+    {
+        if (number < 1 || number > _count) return null;
+        int at = _start + (number - 1) * RecordSize;
+        int Half(int field) => BitConverter.ToUInt16(_data, at + field * 2);
+        if (Half(0) == 0) return null;
+        return new Unit(Half(0), Half(1), Half(2), Half(3), Half(4), Half(5), Half(14), _data[at + 0x0e]);
+    }
+
+    /// <summary>
+    /// A field of unit <paramref name="number"/>'s 52-byte record, <paramref name="size"/> bytes (1 or 2) from
+    /// <paramref name="offset"/>, or 0 when the table has no such unit.
+    /// </summary>
+    public int Field(int number, int offset, int size)
+    {
+        int at = _start + (number - 1) * RecordSize + offset;
+        if (number < 1 || number > _count || offset < 0 || offset + size > RecordSize) return 0;
+        return size == 1 ? _data[at] : BitConverter.ToInt16(_data, at);
+    }
+
+    /// <summary>
+    /// The specials character <paramref name="number"/> starts with in its six special slots (dataSpecInitGet, the table's
+    /// word 5, six halfwords a character), zero where a slot is empty. The slots follow the command keys that end in the
+    /// circle (keyCmd2tid): square-circle, triangle-circle, then square-square, square-triangle, triangle-triangle and
+    /// triangle-square before it. The longplay's Shion has Lightning Blast on square-square-circle (941.8 s).
+    /// </summary>
+    public int[] Specials(int number)
+    {
+        var specials = new int[TechniqueSlots];
+        int at = Section(5) + (number - 1) * TechniqueSlots * 2;
+        if (number < 1 || Section(5) == 0 || at + TechniqueSlots * 2 > _data.Length) return specials;
+        for (int slot = 0; slot < TechniqueSlots; slot++) specials[slot] = BitConverter.ToInt16(_data, at + slot * 2);
+        return specials;
+    }
+
+    /// <summary>
+    /// Whether technique <paramref name="technique"/> reaches far (dataTecGet's 24-byte entries, the table's word 3, from
+    /// technique 1): the low two bits of its first byte name its reach, none for a near one ("One enemy/Near"), one for
+    /// a line and two for the air (MenuTecTrgCheck).
+    /// </summary>
+    public bool Far(int technique)
+    {
+        int at = Section(3) + 24 * (technique - 1);
+        return technique >= 1 && Section(3) > 0 && at < _data.Length && (_data[at] & 3) != 0;
+    }
+
+    /// <summary>The techniques unit <paramref name="number"/> holds in its six slots (zero where a slot is empty).</summary>
+    public int[] Techniques(int number)
+    {
+        var techniques = new int[TechniqueSlots];
+        int at = _slots + (number - 1) * TechniqueSlots * 2;
+        if (number < 1 || at + TechniqueSlots * 2 > _slotEnd) return techniques;
+        for (int slot = 0; slot < TechniqueSlots; slot++) techniques[slot] = BitConverter.ToInt16(_data, at + slot * 2);
+        return techniques;
+    }
+
+    /// <summary>The power of technique <paramref name="technique"/>: its record's seventh byte (calcPowLevGet).</summary>
+    public int Power(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? _data[at + 6] : 0;
+    }
+
+    /// <summary>
+    /// How much technique <paramref name="technique"/> adds to its user's next wait, in agility steps: its record's eighth
+    /// byte, signed (calcPlusAglGet, which unitJobTypeAtk adds to the turn's delay).
+    /// </summary>
+    public int Delay(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 7] : 0;
+    }
+
+    /// <summary>
+    /// The ethers unit <paramref name="number"/> starts with (dataEtherInitGet, the table's word 6, twelve halfwords a
+    /// unit, which dataPlUnitInit sets learnt), numbered as the ether table numbers them; the longplay's Shion has only
+    /// Medica (1) and KOS-MOS Mode A7 (17).
+    /// </summary>
+    public int[] Ethers(int number)
+    {
+        int at = Section(6) + (number - 1) * 24;
+        if (number < 1 || Section(6) == 0 || at + 24 > Section(7)) return Array.Empty<int>();
+        var ethers = new List<int>();
+        for (int slot = 0; slot < 12; slot++)
+            if (BitConverter.ToInt16(_data, at + slot * 2) is > 0 and var ether) ethers.Add(ether);
+        return ethers.ToArray();
+    }
+
+    /// <summary>
+    /// The technique ether <paramref name="ether"/> casts: its record's halfword 6 (dataEthGet, the table's word 8, 12
+    /// bytes an ether, numbered from one), or zero when the table has no such ether.
+    /// </summary>
+    public int EtherTechnique(int ether)
+    {
+        int at = Section(8) + (ether - 1) * 12;
+        return ether >= 1 && Section(8) > 0 && at + 12 <= Section(9) ? BitConverter.ToInt16(_data, at + 6) : 0;
+    }
+
+    /// <summary>
+    /// The E.Pts evolving ether <paramref name="ether"/> takes: its record's halfword 8 (MenuEtherListMake02's figure; a
+    /// transfer takes half). Medica takes 40, as the longplay's Use E.Pts list shows; zero for an ether that cannot evolve.
+    /// </summary>
+    public int EvolveCost(int ether)
+    {
+        int at = Section(8) + (ether - 1) * 12;
+        return ether >= 1 && Section(8) > 0 && at + 12 <= Section(9) ? BitConverter.ToInt16(_data, at + 8) : 0;
+    }
+
+    /// <summary>
+    /// The kind of technique <paramref name="technique"/>: its record's fifth byte, signed (MenuEtherTypeGet; calcDmg's
+    /// kind, 1 restoring HP).
+    /// </summary>
+    public int Kind(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 4] : 0;
+    }
+
+    /// <summary>
+    /// The EP technique <paramref name="technique"/> takes: its record's second byte, signed (calcTakeEpGet, which states
+    /// then double or halve, up to 99). Medica takes 2, as the longplay's ether list shows.
+    /// </summary>
+    public int EpCost(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? Math.Min(99, (int)(sbyte)_data[at + 1]) : 0;
+    }
+
+    /// <summary>
+    /// Whether technique <paramref name="technique"/> restores HP: calcDmg's kind 1 (its record's fifth byte), whose
+    /// recovery is the user's ether attack × the technique's power, with no roll. The longplay's Shion (ether attack 12 at
+    /// level 2) restores 60 with Medica (power 5).
+    /// </summary>
+    public bool Restores(int technique) => Kind(technique) == 1;
+
+    /// <summary>A battle section's offset: the table is loaded whole and its header names each section (word n of the file).</summary>
+    private int Section(int word) => 4 * word + 4 <= _data.Length && word <= BitConverter.ToInt32(_data, 0) ? BitConverter.ToInt32(_data, 4 * word) : 0;
+
+    /// <summary>
+    /// What character <paramref name="character"/>'s default equipment (dataDefEquipGet, the table's word 17, 32 bytes a
+    /// character: three weapons 6 bytes apart, three accessories from byte 0x12) adds to its attack and defences: the
+    /// first weapon's attack (its record's halfword 0, the table's word 7, 32 bytes a weapon), the weapons' physical
+    /// defence (halfword 0x1c, calcPhyDefGet) and the accessories' (byte 0x0c; the table's word 11, 16 bytes an
+    /// accessory) with their ether defence (byte 0x0d, calcMagDefGet).
+    /// </summary>
+    /// <summary>
+    /// The weapons character <paramref name="character"/> starts with (section 17, dataDefEquipGet): for each of the
+    /// three weapon slots holding one, the weapon's number and the accessory its model hangs on (ACT_setArms finds the
+    /// joint in the character's skeleton's accessory list).
+    /// </summary>
+    public IReadOnlyList<(int Weapon, int Accessory)> Weapons(int character)
+    {
+        var held = new List<(int, int)>();
+        int at = Section(17) + (character - 1) * 32;
+        if (character < 1 || Section(17) <= 0 || at + 32 > _data.Length) return held;
+        for (int slot = 0; slot < 3; slot++)
+            if (BitConverter.ToInt16(_data, at + 6 * slot) is var weapon and > 0) held.Add((weapon, _data[at + 6 * slot + 2]));
+        return held;
+    }
+
+    /// <summary>
+    /// Whether weapon <paramref name="weapon"/> is drawn as the battle starts (dataUnitFileLoad2Sub): a weapon's model is
+    /// made hidden and then shown, unless it is weapon 12 or the technique its record names (halfword 0x14, section 3's
+    /// 24-byte records) is of kind 6 (the record's byte 0x11); those wait for a motion's cue to show them.
+    /// </summary>
+    public bool WeaponDrawn(int weapon)
+    {
+        int record = Section(7) + (weapon - 1) * 32;
+        if (weapon == 12 || weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length) return weapon != 12;
+        int technique = BitConverter.ToInt16(_data, record + 0x14), at = Section(3) + (technique - 1) * 24;
+        return technique < 1 || Section(3) <= 0 || at + 24 > _data.Length || _data[at + 0x11] != 6;
+    }
+
+    /// <summary>
+    /// The boost points a member gains by using technique <paramref name="technique"/> (calcBp2Tid): 4 for a technique
+    /// of kind 0 (the record's byte 0x11), 6 for kind 1, 10 for kind 2 and none for the others.
+    /// </summary>
+    public int BoostPoints(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd) return 0;
+        return _data[at + 0x11] switch { 0 => 4, 1 => 6, 2 => 10, _ => 0 };
+    }
+
+    public (int Attack, int Defence, int EtherDefence) Equipment(int character)
+    {
+        int entries = Section(17), weapons = Section(7), accessories = Section(11);
+        int at = entries + (character - 1) * 32;
+        if (character < 1 || entries <= 0 || at + 32 > _data.Length) return default;
+        int attack = 0, defence = 0, ether = 0;
+        for (int slot = 0; slot < 3; slot++)
+        {
+            int weapon = BitConverter.ToInt16(_data, at + 6 * slot);
+            int record = weapons + (weapon - 1) * 32;
+            if (weapon <= 0 || weapons <= 0 || record + 32 > _data.Length) continue;
+            if (slot == 0) attack = BitConverter.ToInt16(_data, record);
+            defence += BitConverter.ToInt16(_data, record + 0x1c);
+        }
+        for (int slot = 0; slot < 3; slot++)
+        {
+            int accessory = BitConverter.ToInt16(_data, at + 0x12 + 2 * slot);
+            int record = accessories + (accessory - 1) * 16;
+            if (accessory <= 0 || accessories <= 0 || record + 16 > _data.Length) continue;
+            defence += _data[record + 0x0c];
+            ether += _data[record + 0x0d];
+        }
+        return (attack, defence, ether);
+    }
+
+    /// <summary>
+    /// The camera event technique <paramref name="technique"/> starts as it is used (scenarioCam): none for a special or
+    /// another whose record's byte 0x11 is 2 or 6, or whose first byte has bit 4; else event 2 when that byte's low two
+    /// bits are 0 and event 3 when they are 1.
+    /// </summary>
+    public int CameraEvent(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd) return 2;
+        if (_data[at + 0x11] is 2 or 6 || (_data[at] & 0x10) != 0) return 0;
+        return (_data[at] & 3) switch { 0 => 2, 1 => 3, _ => 0 };
+    }
+
+    /// <summary>
+    /// Whether technique <paramref name="technique"/> is used at close quarters, so its user moves to its target first
+    /// (unitCmdListSet queues unitCmdMoveCha when its record's first byte's low two bits are 0, and only a turn toward
+    /// the target otherwise): Shion's Knuckle leaps her to Drone M (940.8 s), her Firecracker aims from her place.
+    /// </summary>
+    public bool Closes(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && (_data[at] & 3) == 0;
+    }
+
+    /// <summary>
+    /// Whether technique <paramref name="technique"/> is a special one: its record's sixth byte, which the battle
+    /// overlay's menuKeyGuideHelp reads to draw its command bar pink instead of blue.
+    /// </summary>
+    public bool Special(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && _data[at + 5] != 0;
+    }
+
+    /// <summary>
+    /// How many times technique <paramref name="technique"/> strikes (its record's byte 0x10): the hit whose index is
+    /// one less puts the damage up (scenarioBatExecMain's dmgValPut). Zero when the table has no such technique.
+    /// </summary>
+    public int Hits(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 0x10] : 0;
+    }
+
+    /// <summary>What defeating a unit is worth (dataGainGet): its experience, money and T, E and S points.</summary>
+    public readonly record struct Gain(int Experience, int Money, int Tech, int Ether, int Skill);
+
+    /// <summary>
+    /// What defeating unit <paramref name="number"/> is worth: the table's fourteenth section (word 13) holds a 20-byte
+    /// record for each unit from 33 on, its experience a word, its money the halfword after, then a byte each of T, E
+    /// and S points. Null when the table has none.
+    /// </summary>
+    public Gain? Gained(int number)
+    {
+        int at = Section(13) + (number - 33) * 20;
+        if (number < 33 || Section(13) == 0 || at + 20 > _data.Length) return null;
+        return new Gain(BitConverter.ToInt32(_data, at), BitConverter.ToUInt16(_data, at + 4), _data[at + 6], _data[at + 7], _data[at + 8]);
+    }
+
+    /// <summary>
+    /// Character <paramref name="number"/>'s growth (the table's section 15, dataParaTblGet): sixteen halfwords, the
+    /// eight statistics a character grows from (strength, vitality, ether attack, ether defence, dexterity, evasion,
+    /// HP and EP) and then the eight it grows toward by level 99; null when the table has no such character.
+    /// </summary>
+    public short[]? Growth(int number)
+    {
+        int at = Section(15) + (number - 1) * 32;
+        if (number < 1 || Section(15) == 0 || at + 32 > _data.Length) return null;
+        var growth = new short[16];
+        for (int index = 0; index < 16; index++) growth[index] = BitConverter.ToInt16(_data, at + 2 * index);
+        return growth;
+    }
+
+    /// <summary>
+    /// The experience level <paramref name="level"/> asks before the next (dataExpTblGet): the fifteenth section (word 14)
+    /// is a word for each level, so level 1 asks 40, level 2 asks 90 more and so on.
+    /// </summary>
+    public int LevelExperience(int level)
+    {
+        int at = Section(14) + 4 * level;
+        return level < 1 || Section(14) == 0 || at + 4 > _data.Length ? 0 : BitConverter.ToInt32(_data, at);
+    }
+
+    /// <summary>
+    /// The effect technique <paramref name="technique"/> plays on each unit it reaches (scenarioEffCall, the record's
+    /// halfword 0x16), numbered as the effect table numbers them; 0 when it plays none.
+    /// </summary>
+    public int TechniqueCount => (_techniqueEnd - _techniques) / TechniqueSize;
+
+    public int Effect(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : BitConverter.ToInt16(_data, at + 0x16);
+    }
+
+    /// <summary>
+    /// The motion its user plays for technique <paramref name="technique"/>: its record's twelfth byte
+    /// (scenarioBatExecPhase30), from the unit's own battle pack or from the pack <see cref="MotionPack"/> names.
+    /// </summary>
+    public int Motion(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : (sbyte)_data[at + 0x0b];
+    }
+
+    /// <summary>
+    /// The pack of motions of its own technique <paramref name="technique"/> plays from (dataUnitFileLoadMotSp2): its
+    /// record's halfword at 0x14, numbered from 195 through the members' special packs, or zero for the unit's own pack.
+    /// </summary>
+    public int MotionPack(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique < 1 || at + TechniqueSize > _techniqueEnd ? 0 : BitConverter.ToInt16(_data, at + 0x14);
+    }
+}

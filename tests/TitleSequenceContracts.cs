@@ -118,8 +118,10 @@ public partial class TitleSequenceContracts : Node
             if (title.Field.Place?.Id != 210)
                 throw new InvalidOperationException($"The field should show the place 210, not {title.Field.Place?.Id}.");
             var player = title.Field.Player ?? throw new InvalidOperationException("The field holds no player.");
-            if (Math.Abs(player.Position.X + 1f) > 0.001f || Math.Abs(player.Position.Z - 2f) > 0.001f)
-                throw new InvalidOperationException($"The player should stand at the place's entrance, not at {player.Position}.");
+            // ST0210 places the player nowhere, so the player stands at the map's origin (the longplay's Shion stands
+            // there, beside the soldier, at 811 s).
+            if (player.Position.Length() > 0.001f)
+                throw new InvalidOperationException($"The player should stand at the map's origin, not at {player.Position}.");
             // The game's flags and the party: the opening's script set the first flag, and the place's stage script
             // the party and the flag it sets.
             if (title.Field.State.Flag(1, 1) != 1)
@@ -187,6 +189,12 @@ public partial class TitleSequenceContracts : Node
         if (_capture.Length == 0 || capture < 0) return;
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         System.IO.Directory.CreateDirectory(_capture);
-        GetViewport().GetTexture().GetImage().SavePng(System.IO.Path.Combine(_capture, $"{capture}-{screen.ToLowerInvariant()}.png"));
+        using var shown = GetViewport().GetTexture().GetImage();
+        // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is saved encoded.
+        if (GetViewport().UseHdr2D)
+            for (int y = 0; y < shown.GetHeight(); y++)
+                for (int x = 0; x < shown.GetWidth(); x++)
+                    shown.SetPixel(x, y, shown.GetPixel(x, y).LinearToSrgb());
+        shown.SavePng(System.IO.Path.Combine(_capture, $"{capture}-{screen.ToLowerInvariant()}.png"));
     }
 }

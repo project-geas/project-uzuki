@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 using Wol.Engine.Audio;
@@ -15,11 +16,33 @@ public static class SystemSounds
 {
     public static readonly (int Number, string Asset)[] Title = { (1, "sound_confirm"), (3, "sound_move"), (4, "sound_pause") };
 
+    /// <summary>
+    /// The field's resident set, which the game loads as its set 1 (GameCFSoundReload): the sounds its units play by the
+    /// ids 0x10000 and up (the aim 0x10001, the shot 0x10002, a breaking object 0x10003).
+    /// </summary>
+    public const string FieldSet = "sound/sed/REGISTCF";
+
+    /// <summary>The installed name of the field set's sound <paramref name="number"/>.</summary>
+    public static string FieldAsset(int number) => $"field_sound_{number}";
+
+    /// <summary>
+    /// The numbers of the sounds a set's sequences hold: the header's count (byte 0x1a) of halfword offsets from 0x34,
+    /// the first of them empty.
+    /// </summary>
+    public static IEnumerable<int> Numbers(byte[] sequences)
+    {
+        for (int number = 1; number < sequences[0x1a]; number++)
+            if (BitConverter.ToUInt16(sequences, 0x34 + number * 2) != 0) yield return number;
+    }
+
     private const int SdInit = 4, Init = 5, AddWaveData = 21, NextWaveData = 22, AddEffectData = 45, PlayEffectNormal = 54;
     private const int Work = 0x20000, Chunk = 0x10000, Budget = 50_000_000;
     private const int Rate = 48000, Longest = Rate * 4, Audible = 16, Tail = Rate / 20;
 
-    /// <summary>Renders system sound <paramref name="number"/> as a 48 kHz stereo WAV, ending once it has fallen silent.</summary>
+    /// <summary>
+    /// Renders sound <paramref name="number"/> of a set as a 48 kHz stereo WAV, ending once it has fallen silent; empty
+    /// when the sound makes no sound in its first four seconds.
+    /// </summary>
     public static byte[] Render(IPs2IopAudioSandbox sandbox, byte[] libsd, byte[] ssd, byte[] bank, byte[] sequences, int number)
     {
         using (sandbox)
@@ -53,7 +76,7 @@ public static class SystemSounds
             int last = -1;
             for (int frame = 0; frame < Longest; frame++)
                 if (Math.Abs((int)BitConverter.ToInt16(pcm, frame * 4)) > Audible || Math.Abs((int)BitConverter.ToInt16(pcm, frame * 4 + 2)) > Audible) last = frame;
-            if (last < 0) throw new InvalidDataException($"System sound {number} is silent.");
+            if (last < 0) return Array.Empty<byte>();
             int frames = Math.Min(Longest, last + Tail);
             return Wav(pcm.AsSpan(0, frames * 4));
         }

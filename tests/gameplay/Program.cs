@@ -26,10 +26,14 @@ state.SetFlag(5, 0x0F, 9);
 state.SetRegister(3, 42);
 state.AddGold(250);
 state.AddItem(1, 3);
+// An event item (the retail's kind 10, such as the Mission Key, 12) is held apart from the item of the same number.
+state.AddItem(12, 1, GameState.EventItemKind);
+// An opened item box (the retail's flag 0x79ec7 plus its serial) stays open.
+state.OpenItemBox(17);
 state.EvsReturn = new GameState.ReturnPoint(240, 1f, 0f, 2f, 0f);
 var shion = state.Vitals(1);
 shion.AwardProgress(150, 30, 25, 20);
-if (shion.Level < 2 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
+if (shion.Exp != 150 || shion.TechPoints != 30 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
     throw new InvalidOperationException("GameState progression/upgrade contract failed.");
 
 string tempSave = Path.Combine(Path.GetTempPath(), $"saga-gameplay-save-{Guid.NewGuid():N}.json");
@@ -39,7 +43,8 @@ try
     var loaded = new GameState();
     var saved = loaded.LoadFrom(tempSave) ?? throw new InvalidOperationException("Save/Load returned null.");
     if (saved.Place != 240 || saved.Entrance != 2 || loaded.Flag(5, 0x0F) != 9 || loaded.Register(3) != 42
-        || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.EvsReturn?.Place != 240
+        || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.ItemCount(12, GameState.EventItemKind) != 1 || loaded.ItemCount(12) != 0 || loaded.EvsReturn?.Place != 240
+        || !loaded.ItemBoxOpened(17) || loaded.ItemBoxOpened(16)
         || loaded.Vitals(1).Level != shion.Level || loaded.Vitals(1).TechRank != shion.TechRank)
         throw new InvalidOperationException("GameState save/load round-trip mismatch.");
 }
@@ -164,7 +169,7 @@ var effectJson = System.Text.Json.Nodes.JsonNode.Parse("""
   "slots": [{
     "start": 0,
     "lines": [{
-      "start": 0, "end": 10, "count": 1, "flags": 0, "gravity": 0, "collision": 0, "height": 0,
+      "start": 0, "end": 10, "count": 1, "flags": 0, "parent": -1, "gravity": 0, "collision": 0, "height": 0,
       "position": { "prefix": [], "keys": [] }, "volume": { "prefix": [], "keys": [] },
       "target": { "prefix": [], "keys": [] }, "targetVolume": { "prefix": [], "keys": [] },
       "direction": { "prefix": [], "keys": [] }, "speed": { "prefix": [], "keys": [] },
@@ -203,8 +208,73 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 17 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 71 || SystemSounds.Title.Length != 3)
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
+
+// 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree
+// of the same shape as the longplay's Shion's: 1 evolving into 2 and 3, those into 4 to 7, and on to the leaves; each
+// evolution 57 to the right, a pair 36 above and below spread 36 for each further leaf, and two-way parents centred
+// between their first and last. Ethers learnt from another character sit in rows of four under the lowest leaf.
+{
+    var shape = new int[12][];
+    for (int ether = 0; ether < shape.Length; ether++) shape[ether] = Array.Empty<int>();
+    shape[0] = new[] { 2, 3 }; shape[1] = new[] { 4, 5 }; shape[2] = new[] { 6, 7 }; shape[3] = new[] { 8, 9 }; shape[4] = new[] { 10, 11 }; shape[5] = new[] { 12 };
+    var roots = new int[7][];
+    for (int character = 0; character < roots.Length; character++) roots[character] = character == 2 ? new[] { 1 } : Array.Empty<int>();
+    var tree = new RetailEtherTree(roots, shape);
+    var tiles = System.Linq.Enumerable.ToDictionary(tree.Tiles(3, new[] { 1, 20 }), tile => tile.Ether, tile => tile.At);
+    var expected = new Dictionary<int, (float X, float Y)>
+    {
+        [1] = (57, -36), [2] = (114, -144), [3] = (114, 72), [4] = (171, -216), [5] = (171, -72), [6] = (171, 36), [7] = (171, 108),
+        [8] = (228, -252), [11] = (228, -36), [12] = (228, 36), [20] = (57, 180),
+    };
+    foreach (var (ether, (x, y)) in expected)
+        if (!tiles.TryGetValue(ether, out var at) || Math.Abs(at.X - x) > 0.01f || Math.Abs(at.Y - y) > 0.01f)
+            throw new InvalidOperationException($"Ether tree tile {ether} at {(tiles.TryGetValue(ether, out var got) ? got.ToString() : "nowhere")}, expected ({x}, {y}).");
+    if (RetailEtherTree.Owner(1) != 3 || RetailEtherTree.Owner(17) != 2 || RetailEtherTree.Owner(80) != 0 || tree.Evolutions(1).Count != 2)
+        throw new InvalidOperationException("Ether tree ownership or evolutions are wrong.");
+}
+
+// 8. Verify think code translates into flows that run its control flow: a program of the overlay's own form (opcode,
+// operands; registers with bit 15) sets r1 to 2, branches on it, calls a subroutine that positions the camera, selects
+// through ONGO, waits three ticks and shows a message, then ends.
+{
+    var program = new List<ushort>();
+    void Code(params int[] words) { foreach (int word in words) program.Add((ushort)word); }
+    Code(7, 0x8001, 2);                // 0x00 RSET r1, 2
+    Code(4, 0x8001, 0, 2, 0x16);       // 0x06 BRA r1 EQ 2 -> 0x16
+    Code(0);                           // 0x10 EXIT (not taken)
+    Code(0, 0);                        // 0x12 padding
+    Code(2, 0x30);                     // 0x16 GOSUB 0x30
+    Code(5, 0x8001, 3, 0x2c, 0x2c, 0x3a); // 0x1a ONGO r1 of 3 -> 0x3a (index 2)
+    Code(0, 0, 0, 0, 0);               // 0x26..0x2e EXIT
+    Code(65, 10, 20, 30);              // 0x30 CAM_SET_POS 10 20 30   (subroutine)
+    Code(3);                           // 0x36 RETURN
+    Code(82, 3);                       // 0x3a WAIT_CNT 3
+    Code(33);                          // 0x3e MSG "Hi" 1
+    Code('H' | ('i' << 8), 0, 1);
+    Code(0);                           // EXIT
+    byte[] image = new byte[program.Count * 2];
+    for (int index = 0; index < program.Count; index++) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(index * 2), program[index]);
+    var flows = ThinkTranslation.Translate("probe", image, new[] { ("main", 0) });
+    var registers = new int[8];
+    var calls = new List<string>();
+    int Value(int raw) => (raw & 0x8000) != 0 ? registers[raw & 0x3fff] : ((raw & 0x7fff) ^ 0x4000) - 0x4000;
+    var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
+    {
+        [ThinkTranslation.ValueCall] = (_, call) => call.Int = Value(call.Ints[0]),
+        ["think/RSET(II)V"] = (_, call) => { calls.Add("rset"); registers[call.Ints[0] & 0x3fff] = Value(call.Ints[1]); },
+        ["think/CAM_SET_POS(III)V"] = (_, call) => calls.Add($"cam {call.Ints[0]} {call.Ints[1]} {call.Ints[2]}"),
+        ["think/MSG(Ljava/lang/String;I)V"] = (_, call) => calls.Add($"msg {call.References[0]} {call.Ints[0]}"),
+    };
+    using var document = JsonDocument.Parse(flows.ToJsonString());
+    var script = new SceneScript(document.RootElement, natives);
+    if (!script.InvokeHandler("main", null)) throw new InvalidOperationException("ThinkTranslation contract: the flow did not start.");
+    int ticks = 0;
+    while (calls.Count < 3 && ticks++ < 20) script.Advance();
+    if (string.Join("|", calls) != "rset|cam 10 20 30|msg Hi 1" || ticks != 3)
+        throw new InvalidOperationException($"ThinkTranslation contract failed: {string.Join("|", calls)} after {ticks} ticks.");
+}
 
 var testOverlay = new InMemoryScreenOverlay();
 defocus.Quick(0, 5, 12, 4);
@@ -231,7 +301,7 @@ pokerSession.Close();
 var fieldMenuSession = new FieldMenuSession(uiOverlay);
 state.AddGold(200);
 state.AddItem(1, 1);
-state.Vitals(1).Hp = Math.Max(1, state.Vitals(1).MaxHp - 50);
+state.Vitals(state.LeaderMember).Hp = Math.Max(1, state.Vitals(state.LeaderMember).MaxHp - 50);
 fieldMenuSession.OpenMenu(state, 210, "MC_VOK21");
 if (!fieldMenuSession.MenuOpen || uiOverlay.LastDocument == null || uiOverlay.LastDocument.Buttons.Count != 12)
     throw new InvalidOperationException("FieldMenuSession -> IUIOverlay contract failed.");

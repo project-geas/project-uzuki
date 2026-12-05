@@ -78,6 +78,11 @@ public partial class ModelRender : Node
                 await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             }
             using var drawn = GetViewport().GetTexture().GetImage();
+            // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
+            if (GetViewport().UseHdr2D)
+                for (int y = 0; y < drawn.GetHeight(); y++)
+                    for (int x = 0; x < drawn.GetWidth(); x++)
+                        drawn.SetPixel(x, y, drawn.GetPixel(x, y).LinearToSrgb());
             if (drawn.GetWidth() < 8 || drawn.GetHeight() < 8) throw new InvalidOperationException("The picture has no size.");
             int lit = 0;
             for (int y = 0; y < drawn.GetHeight(); y++)

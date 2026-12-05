@@ -457,6 +457,19 @@ public partial class SceneContracts : Node
                 throw new InvalidOperationException($"Camera.start(3, target) should keep mode 3 and target, not mode {studio1.Mode}.");
             GD.Print("SCENE_CONTRACTS_OK: the studio keeps independent cameras, Camera.change switches the active camera and Camera.start records mode and target");
 
+            // Runtime.setLocation's MapChange2 draws the map its number names in the scene's place: SCE01001 stands in
+            // MC_VOK23 (38), and SCE01002 cuts to the control room, MC_VOK01 (16), and back.
+            if (content.Catalog.MapOfNumber(16) != "MC_VOK01" || content.Catalog.MapOfNumber(38) != "MC_VOK23")
+                throw new InvalidOperationException($"Map 16 should be MC_VOK01 and map 38 MC_VOK23, not {content.Catalog.MapOfNumber(16)} and {content.Catalog.MapOfNumber(38)}.");
+            if (stage.Map != "MC_VOK23") throw new InvalidOperationException($"SCE01001 should stand in MC_VOK23, not {stage.Map}.");
+            stage.State.ChangeMap(content.Catalog.MapOfNumber(16));
+            if (stage.Map != "MC_VOK01" || !field.Actors.TryGetValue("map/MC_VOK01", out var room) || !room.Visible || field.Actors["0"].Visible)
+                throw new InvalidOperationException($"The scene should draw MC_VOK01 in place of its own map, not {stage.Map}.");
+            stage.State.ChangeMap(content.Catalog.MapOfNumber(38));
+            if (stage.Map != "MC_VOK23" || room.Visible || !field.Actors["0"].Visible)
+                throw new InvalidOperationException("The scene should draw its own map again, with the control room hidden.");
+            GD.Print("SCENE_CONTRACTS_OK: Runtime.setLocation draws the map its number names in the scene's place, and back");
+
             GetTree().Quit(0);
         }
         catch (Exception error)

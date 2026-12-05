@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using Wol.Engine.Display;
 using Wol.Engine.Imaging;
+using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Runtime;
 
@@ -42,6 +43,74 @@ public sealed class DefocusState
     }
 
     public IReadOnlyList<Slot> Slots => _slots;
+
+    /// <summary>The retail's 24-bit depth buffer: the near clip draws at its top value and the far clip at zero.</summary>
+    private const float DepthTop = 0xffffff;
+
+    /// <summary>
+    /// The blur the engine draws for each pixel the retail offsets its picture by, beyond the depth and nearer. The
+    /// engine's far blur is much stronger than its near blur for one amount. Far: SCE01002's 1-pixel copies (preset 1)
+    /// soften the control room as the retail's two half-strength copies of the sharp picture do at 0.005 (0.05 drew it
+    /// far softer than the longplay at 998 s). Near: the opening's 4-pixel copies (preset 2) match the longplay at 710 s
+    /// at 0.05.
+    /// </summary>
+    private const float FarBlurPerPixel = 0.005f, NearBlurPerPixel = 0.05f;
+
+    /// <summary>The camera's clip range, which places the retail's depth values: the retail's own default until a script
+    /// sets one with <c>Camera.setClipRange</c>.</summary>
+    public float ClipNear { get; set; } = 0.01f;
+    public float ClipFar { get; set; } = 99000f;
+
+    private PortableDepthOfField? _depthShown;
+    private bool _depthPresented;
+
+    /// <summary>
+    /// The depth of field the effects make. Both draw the picture again over itself, offset by a few pixels, where a
+    /// depth test against a value of the 24-bit buffer passes. Kind 1 draws its copy as a sprite at that depth with the
+    /// test that passes where the scene lies farther, so what lies beyond the depth is softened. Kind 2 marks the
+    /// pixels that lie farther than its depth, and its kind 3 copies (offset three ways) draw over the unmarked ones, so
+    /// what lies nearer is softened: the opening's rubble in front of KOS-MOS and Shion is blurred that way in the
+    /// longplay while the street behind them is sharp. A depth is turned into the distance it stands for under the
+    /// retail's projection, the near clip at the buffer's top and the far clip at zero.
+    /// </summary>
+    public PortableDepthOfField? DepthOfField()
+    {
+        uint farDepth = 0, nearDepth = 0; int farOffset = 0, nearOffset = 0;
+        foreach (var slot in _slots)
+        {
+            uint[] n = slot.Numbers;
+            switch (slot.Kind)
+            {
+                case 1:
+                    farDepth = Math.Max(farDepth, n[2]);
+                    for (int i = 4; i <= 5; i++) if (n[i] < PictureWidth) farOffset = Math.Max(farOffset, (int)n[i]);
+                    break;
+                case 2:
+                    // The nearest-reaching mark wins: the softened band reaches as far as the lowest depth.
+                    if (n[1] > 0) nearDepth = nearDepth == 0 ? n[1] : Math.Min(nearDepth, n[1]);
+                    break;
+                case 3:
+                    // A copy's window is shifted by a few pixels; a number no shift of the picture reaches is a colour
+                    // an earlier preset left in the slot.
+                    for (int i = 2; i <= 5; i++) if (n[i] < PictureWidth) nearOffset = Math.Max(nearOffset, (int)n[i]);
+                    break;
+            }
+        }
+        float far = farDepth > 0 && farOffset > 0 ? Distance(farDepth) : 0f;
+        float near = nearDepth > 0 && nearOffset > 0 ? Distance(nearDepth) : 0f;
+        if (far <= 0f && near <= 0f) return null;
+        return new PortableDepthOfField(far, far * 0.05f, near, near * 0.05f, Math.Max(far > 0 ? farOffset * FarBlurPerPixel : 0f, near > 0 ? nearOffset * NearBlurPerPixel : 0f));
+    }
+
+    private float Distance(uint depth) => DepthTop * ClipNear * ClipFar / (depth * (ClipFar - ClipNear) + DepthTop * ClipNear);
+
+    /// <summary>Gives the field the depth of field the effects make, when it changed since the last frame.</summary>
+    public void Present(IPortableFieldPresentation field)
+    {
+        var depth = DepthOfField();
+        if (_depthPresented && depth == _depthShown) return;
+        if (field.SetDepthOfField(depth)) { _depthShown = depth; _depthPresented = true; }
+    }
 
     public bool Active
     {

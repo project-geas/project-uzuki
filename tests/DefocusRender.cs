@@ -62,6 +62,12 @@ public partial class DefocusRender : Node
             // The retail's grey washes take a quarter of the picture's light with them.
             if (grey >= plain)
                 throw new InvalidOperationException("The washes did not take any light from the picture.");
+            // An HDR 2D canvas holds linear light (the washes are measured in it); the screen receives it sRGB-encoded,
+            // so the picture is saved encoded.
+            if (GetViewport().UseHdr2D)
+                for (int y = 0; y < washed.GetHeight(); y++)
+                    for (int x = 0; x < washed.GetWidth(); x++)
+                        washed.SetPixel(x, y, washed.GetPixel(x, y).LinearToSrgb());
             washed.SavePng(output);
             GD.Print($"DEFOCUS_RENDER_OK: {washed.GetWidth()}x{washed.GetHeight()} file={output}");
             GetTree().Quit(0);

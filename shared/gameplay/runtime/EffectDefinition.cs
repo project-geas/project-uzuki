@@ -33,6 +33,30 @@ public sealed class EffectDefinition
     /// <summary>The pictures the particles wear, by the chunk they are in the file of the effect.</summary>
     public IReadOnlyDictionary<int, Picture> Pictures { get; }
 
+    /// <summary>The models the particles are drawn as in place of a picture, by the reference worn pictures name them by: the actor asset of each.</summary>
+    public IReadOnlyDictionary<int, string> Models { get; }
+
+    /// <summary>
+    /// A camera the effect drives the battle's camera by (sdvSelectCamera, sdvProgressPrm): its chance in hundredths and
+    /// the keys of its eye, its target and its lens, as the retail keeps them. An eye or target key: frame; path (high
+    /// byte) and curve (low byte) of the move to the next key; three values and the kind of the point (0 fixed, 0x100
+    /// the user and 0x200 the unit it reaches, plus a null point, 0x211 the reached unit's damage point, 0x20/0x21
+    /// between them); three values and the kind of its offset (1 a shift, 2 a length, a rise and a turn). A lens key:
+    /// frame, a word, the field of view and the bank, in degrees. A shake key: frame, the angles it shakes (0x1 the
+    /// pitch, 0x10 the turn, 0x100 the roll; none when negative), its size in half degrees, its period in quarter turns
+    /// (0 flips each step), the steps it holds and the steps it dies down over. The camera steps thirty times a second.
+    /// </summary>
+    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens, IReadOnlyList<int[]> Shake);
+
+    /// <summary>The cameras the effect offers, in their five places (null for an empty one); none for most effects.</summary>
+    public IReadOnlyList<Camera?> Cameras { get; }
+
+    /// <summary>
+    /// The frames the effect runs for (sefIsFinishEffect): until the last of its lines has stopped making particles and
+    /// the last of those has lived its life, at the retail's 30 frames a second.
+    /// </summary>
+    public int Frames => Slots.SelectMany(slot => slot.Lines.Select(line => slot.Start + line.End + line.Life)).DefaultIfEmpty(0).Max();
+
     /// <summary>A slot of the effect: the frame it starts at and the lines it makes.</summary>
     public sealed class Slot
     {
@@ -53,6 +77,12 @@ public sealed class EffectDefinition
         public int Count { get; init; }
         /// <summary>The flags the scheduler record gives the line.</summary>
         public int Flags { get; init; }
+        /// <summary>
+        /// The line of the same slot whose particles this one starts from (the scheduler record's fourth word), or -1:
+        /// such a line makes its particles once for each living particle of that one, where it stands and along its
+        /// way (sefExecLineGlobalData, sefGetPoint and sefGetSpeed's mode 4).
+        /// </summary>
+        public int Parent { get; init; } = -1;
         /// <summary>The gravity of the line, as the retail counts it.</summary>
         public int Gravity { get; init; }
         /// <summary>The collision of the line, as the retail counts it.</summary>
@@ -99,7 +129,10 @@ public sealed class EffectDefinition
         public Track Size { get; init; } = new();
         /// <summary>The track of the value the particles of the line carry.</summary>
         public Track Value { get; init; } = new();
-        /// <summary>The track of the light a particle of the line casts.</summary>
+        /// <summary>
+        /// The track of the light the line casts on the units near it (sefAddLightActor): its red, green and blue, and
+        /// its reach, in the units of the line's places.
+        /// </summary>
         public Track PointLight { get; init; } = new();
         /// <summary>The pictures the particles of the line wear, and how long each of them is worn.</summary>
         public IReadOnlyList<Worn> Worn { get; init; } = Array.Empty<Worn>();
@@ -183,11 +216,13 @@ public sealed class EffectDefinition
         public string File { get; init; } = "";
     }
 
-    private EffectDefinition(string name, IReadOnlyList<Slot> slots, IReadOnlyDictionary<int, Picture> pictures)
+    private EffectDefinition(string name, IReadOnlyList<Slot> slots, IReadOnlyDictionary<int, Picture> pictures, IReadOnlyDictionary<int, string> models, IReadOnlyList<Camera?> cameras)
     {
         Name = name;
         Slots = slots;
         Pictures = pictures;
+        Models = models;
+        Cameras = cameras;
     }
 
     /// <summary>Reads an effect from the installation's own document of it.</summary>
@@ -221,7 +256,16 @@ public sealed class EffectDefinition
                 foreach (var line in slot["lines"]!.AsArray()) lines.Add(ReadLine(line!.AsObject()));
                 slots.Add(new Slot { Start = (int)slot["start"]!, Lines = lines });
             }
-        return new EffectDefinition((string)document["name"]!, slots, pictures);
+        var models = new Dictionary<int, string>();
+        if (document["models"] is JsonArray worn3d)
+            foreach (var entry in worn3d) models[(int)entry!["id"]!] = (string)entry["actor"]!;
+        var cameras = new List<Camera?>();
+        static IReadOnlyList<int[]> Keys(JsonNode? keys) =>
+            keys is JsonArray list ? list.Select(key => key!.AsArray().Select(value => (int)value!).ToArray()).ToList() : new List<int[]>();
+        if (document["cameras"] is JsonArray offered)
+            foreach (var entry in offered)
+                cameras.Add(entry is JsonObject camera ? new Camera((int)camera["weight"]!, Keys(camera["eye"]), Keys(camera["target"]), Keys(camera["lens"]), Keys(camera["shake"])) : null);
+        return new EffectDefinition((string)document["name"]!, slots, pictures, models, cameras);
     }
 
     /// <summary>Reads a line of an effect from the installation's own document of it.</summary>
@@ -231,6 +275,7 @@ public sealed class EffectDefinition
         End = (int)line["end"]!,
         Count = (int)line["count"]!,
         Flags = (int)line["flags"]!,
+        Parent = (int)line["parent"]!,
         Gravity = (int)line["gravity"]!,
         Collision = (int)line["collision"]!,
         Height = (int)line["height"]!,
@@ -252,12 +297,16 @@ public sealed class EffectDefinition
         Blend = line["blend"] is JsonValue blend ? blend.GetValue<string>() : "mix",
         Size = ReadTrack(line["size"]!.AsObject()),
         Value = ReadTrack(line["value"]!.AsObject()),
-        PointLight = ReadTrack(line["pointLight"]!.AsObject()),
+        PointLight = ReadTrack(line["pointLight"]!.AsObject(), reach: true),
         Worn = ReadWorn(line["worn"]!.AsArray()),
     };
 
     /// <summary>Reads a track of a line from the installation's own document of it.</summary>
-    private static Track ReadTrack(JsonObject track)
+    /// <param name="reach">
+    /// Whether the track is a light's (sefLerpIVector2): the fourth half of each of its keys, which the document keeps
+    /// as the key's jump, is then the light's reach, negated, and becomes the key's fourth value.
+    /// </param>
+    private static Track ReadTrack(JsonObject track, bool reach = false)
     {
         var prefix = new List<int>();
         if (track["prefix"] is JsonArray numbers)
@@ -269,7 +318,8 @@ public sealed class EffectDefinition
                 var key = entry!.AsObject();
                 var value = new List<int>();
                 foreach (var part in key["value"]!.AsArray()) value.Add((int)part!);
-                keys.Add(new Key((int)key["frame"]!, value.ToArray(), (int)key["jump"]!));
+                if (reach) { value.Add(-(int)key["jump"]!); keys.Add(new Key((int)key["frame"]!, value.ToArray(), -1)); }
+                else keys.Add(new Key((int)key["frame"]!, value.ToArray(), (int)key["jump"]!));
             }
         return new Track { Prefix = prefix, Keys = keys };
     }

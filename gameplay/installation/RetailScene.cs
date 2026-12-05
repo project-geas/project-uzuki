@@ -38,11 +38,23 @@ public sealed class RetailScene
     /// <summary>The stage script the place runs, the name the <c>script</c> command gives; empty when it runs none.</summary>
     public string Stage { get; }
 
+    /// <summary>
+    /// The set of enemy presets the place loads (its <c>loadene</c> command: <c>matumoto/NAME.dat</c>, Enemy_LoadPreset);
+    /// empty when it loads none.
+    /// </summary>
+    public string Enemies { get; }
+
     /// <summary>The ids of the actors the place holds, the names its <c>loadact</c> commands give.</summary>
     public IReadOnlyList<string> Actors { get; }
 
     /// <summary>The ids of the faces the place loads, the names its <c>loadface</c> commands give.</summary>
     public IReadOnlyList<string> Faces { get; }
+
+    /// <summary>
+    /// The motion packs the place loads, by the buffer its <c>loadmot</c> command fills: a script's
+    /// <c>Toolkit.loadResource</c> names an actor's motions by that buffer (ACT_loadMotion's id 0x03000000 and up).
+    /// </summary>
+    public IReadOnlyDictionary<int, string> Motions { get; }
 
     private RetailScene(int id, List<Command> commands)
     {
@@ -50,6 +62,7 @@ public sealed class RetailScene
         Commands = commands;
         Map = Argument("loadmap");
         Stage = Argument("script");
+        Enemies = Argument("loadene");
         var actors = new List<string>();
         var faces = new List<string>();
         foreach (var command in commands)
@@ -67,6 +80,11 @@ public sealed class RetailScene
                 }
         Actors = actors;
         Faces = faces;
+        var motions = new Dictionary<int, string>();
+        foreach (var command in commands)
+            if (command.Name == "loadmot" && command.Buffer >= 0 && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } pack)
+                motions[command.Buffer] = pack;
+        Motions = motions;
     }
 
     /// <summary>
