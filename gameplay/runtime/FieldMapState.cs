@@ -2312,7 +2312,10 @@ public sealed class FieldMapState
 
     /// <summary>
     /// The model the retail's own kind of object draws, by the kind the script gave it: the item box its box (the
-    /// second box for 0x7008), the save and shop symbols theirs (InitItemBox, InitSaveSymbol, InitShopSymbol).
+    /// second box for 0x7008), the save and shop symbols theirs (InitItemBox, InitSaveSymbol, InitShopSymbol). The
+    /// objects 0x7001 to 0x7004 draw the table's first four models whatever their kind (MAP_LoadUwamonoResource gives
+    /// every object from 0x1000 the table's model at its number less 0x7001): place 230's 0x7001 is the drum the
+    /// tutorial shows (longplay 1142 s).
     /// </summary>
     private string UwamonoModel(FieldActor actor)
     {
@@ -2323,6 +2326,7 @@ public sealed class FieldMapState
             SaveParts => 5,
             ShopParts => 6,
             ItemSymbolParts or SpecialParts => SymbolModel(actor),
+            _ when actor.ModelId is >= 0x7001 and <= 0x7004 => actor.ModelId - 0x7001,
             _ => -1,
         };
         return entry >= 0 && entry < models.Length ? models[entry].Name : "";
