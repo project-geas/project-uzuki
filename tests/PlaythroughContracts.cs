@@ -265,6 +265,7 @@ public partial class PlaythroughContracts : Node
             // test remapped ps_circle input, and walk onto exit floor group to jump to Place 240!
             field.Show(content, nextField, nextEntrance);
             await Frames(3);
+            GD.Print($"PLAY: Entered Place {nextField} at location {field.State.Location}");
             if (field.Jump != null)
                 throw new InvalidOperationException($"Place 230 bounced immediately on spawn to {field.Jump}.");
             // The lab's intro talks and asks (its menus are answered with their first item) until the player has control.
