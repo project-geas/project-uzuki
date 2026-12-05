@@ -2134,11 +2134,52 @@ public sealed class BattleSession
         if (_state?.Units is not { } units || attacker.Record is not { } from || target.Record is not { } to) return null;
         int power = units.Power(technique);
         if (power <= 0) return null;
-        int damage = units.Special(technique)
-            ? 5 * from.EtherAttack * power / 20 - 4 * (to.EtherDefense + target.Equipment.EtherDefence)
-            : 4 * (from.Strength + attacker.Equipment.Attack) * power / 20 - 3 * (to.Vitality + target.Equipment.Defence);
+        // calcDmg: the statuses move the attacker's strength and ether attack and the target's vitality and ether
+        // defence by quarters first: Phys Atk Down (group 0's 0x100, or group 4's 0x1000) and Phys Def Down (group 0's
+        // 0x80, or group 4's 0x400) take a quarter off, Ether Atk Down (group 1's 0x800) too; the attacker's Focus Ether
+        // Atk (group 3's 0x20) adds a quarter to its ether attack and takes one off the target's ether defence, its Focus
+        // Ether Def (0x10) the other way round. (Group 7's enemy scalings are not modelled.)
+        int strength = from.Strength, vitality = to.Vitality, etherAttack = from.EtherAttack, etherDefence = to.EtherDefense;
+        if (Holds(attacker, 0, 0x100) || Holds(attacker, 4, 0x1000)) strength -= strength / 4;
+        if (Holds(target, 0, 0x80) || Holds(target, 4, 0x400)) vitality -= vitality / 4;
+        if (Holds(attacker, 1, 0x800)) etherAttack -= etherAttack / 4;
+        if (Holds(attacker, 3, 0x20)) { etherAttack += etherAttack / 4; etherDefence -= etherDefence / 4; }
+        else if (Holds(attacker, 3, 0x10)) { etherAttack -= etherAttack / 4; etherDefence += etherDefence / 4; }
+        int damage;
+        if (units.Special(technique)) damage = 5 * etherAttack * power / 20 - 4 * (etherDefence + target.Equipment.EtherDefence);
+        else
+        {
+            // With the weapon, the attack takes a fifth more under Phys Atk Up (group 2's 0x1000), else a quarter more
+            // under Focus Phys Atk (0x400), else a quarter less under Focus Phys Def (0x200); the defence with the armour
+            // a fifth more under Phys Def Up (0x800), else a quarter less under Focus Phys Atk, else a quarter more under
+            // Focus Phys Def. MOMO Guard (group 3's 0x400) adds a quarter to either of a unit not on the back line.
+            int attack = strength + attacker.Equipment.Attack, defence = vitality + target.Equipment.Defence;
+            if (Holds(attacker, 2, 0x1000)) attack += attack / 5;
+            else if (Holds(attacker, 2, 0x400)) attack += attack / 4;
+            else if (Holds(attacker, 2, 0x200)) attack -= attack / 4;
+            if (Holds(target, 2, 0x800)) defence += defence / 5;
+            else if (Holds(target, 2, 0x400)) defence -= defence / 4;
+            else if (Holds(target, 2, 0x200)) defence += defence / 4;
+            if (Holds(attacker, 3, 0x400) && !BackLine(attacker, 1)) attack += attack / 4;
+            if (Holds(target, 3, 0x400) && !BackLine(target, 1)) defence += defence / 4;
+            damage = 4 * attack * power / 20 - 3 * defence;
+        }
         if (damage < 0) return 0;
         damage += Dice.Next(damage / 10 + 3);
+        // An ether technique does twice as much from an attacker holding group 3's 0x40; unless its flags have 0x1000,
+        // the target's Veil (group 3's 0x8) takes a quarter off and its Anti-Veil (0x4) adds a half; then group 6's
+        // 0x800 takes a quarter off.
+        if (units.Special(technique))
+        {
+            if (Holds(attacker, 3, 0x40)) damage *= 2;
+            if ((units.TechniqueFlags(technique) & 0x1000) == 0)
+            {
+                int moved = Holds(target, 3, 0x8) ? -(damage / 4) : 0;
+                if (Holds(target, 3, 0x4)) moved += damage / 2;
+                damage += moved;
+                if (Holds(target, 6, 0x800)) damage -= damage / 4;
+            }
+        }
         // calcCrit: an attack command's technique, a special one too, strikes critically one time in ten, five in ten
         // in the critical event slot, or eight in ten once the user has struck critically this turn (the HI-CRITICAL),
         // for three halves of the damage; calcTurnEnd clears the streak.
@@ -2181,7 +2222,7 @@ public sealed class BattleSession
         var (weapon, attribute) = _party.Contains(attacker) ? units.WeaponSlot(attacker.CharacterId, 0) : (0, 0);
         if (weapon != 0)
         {
-            int source = units.StatusSource(technique);
+            int source = units.TechniqueFlags(technique) & 0x6000;
             bool special = ((attacker.Record?.Flags ?? 0) & 0x40) != 0 || attacker.CharacterId is >= 0xbb and < 0xc3;
             if (special ? units.WeaponStatus(weapon).Status : (source & 0x4000) != 0)
             {

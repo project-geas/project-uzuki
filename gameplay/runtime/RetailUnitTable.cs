@@ -323,14 +323,14 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
-    /// Where an ordinary attack with technique <paramref name="technique"/> takes its status from (calcStatAtk reads its
-    /// record's halfword 2): 0x4000 the weapon slot's, then 0x2000 from the weapon's own technique rather than the slot's
-    /// attribute.
+    /// Technique <paramref name="technique"/>'s flags (its record's halfword 2): 0x4000 an ordinary attack takes its
+    /// status from the weapon slot, 0x2000 from the weapon's own technique rather than the slot's attribute (calcStatAtk);
+    /// 0x1000 an ether technique the target's Veil and Anti-Veil leave alone (calcDmg).
     /// </summary>
-    public int StatusSource(int technique)
+    public int TechniqueFlags(int technique)
     {
         int at = _techniques + (technique - 1) * TechniqueSize;
-        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? BitConverter.ToUInt16(_data, at + 2) & 0x6000 : 0;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? BitConverter.ToUInt16(_data, at + 2) : 0;
     }
 
     /// <summary>
