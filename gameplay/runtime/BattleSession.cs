@@ -173,6 +173,28 @@ public sealed class BattleSession
     }
 
     /// <summary>
+    /// The light the battle's units stand in and the colour of its map. The battle starts from the studio's defaults
+    /// (entryPhase00: xglLightSetDefault, its ambient raised to half, parallel lights 0.8, 0.5 and dark), and its map's
+    /// camera program then sets its own as it starts (camInitExec runs the code its head's second halfword names):
+    /// LIGHT_AMB the ambient, LIGHT_COL and LIGHT_DIR a parallel light's colour and way (xglLightDirection, normalised),
+    /// MAP_MULSET the map's colour (mapMulSet), all in hundredths. Battle map 3 (the Drone G1 arena) lights its units
+    /// a dark violet (ambient 0.19, 0.15, 0.32), as the longplay shows its drones and KOS-MOS (1922–1946 s).
+    /// </summary>
+    /// <param name="Ambient">The ambient light.</param>
+    /// <param name="Colours">The three parallel lights' colours.</param>
+    /// <param name="Directions">The three parallel lights' ways, in the retail's battle space (x toward the enemies' side mirrored).</param>
+    /// <param name="MapColour">The colour that multiplies the map's.</param>
+    public sealed record BattleLight(Vector3 Ambient, Vector3[] Colours, Vector3[] Directions, Vector3 MapColour)
+    {
+        /// <summary>The studio's defaults, as entryPhase00 leaves them before the map's program runs.</summary>
+        public static BattleLight Default => new(new Vector3(0.5f), new[] { new Vector3(0.8f), new Vector3(0.5f), Vector3.Zero },
+            new[] { new Vector3(0.494f, 0.249f, 0.833f), new Vector3(0.676f, 0.708f, -0.207f), Vector3.UnitZ }, Vector3.One);
+    }
+
+    /// <summary>The battle's light, as its map's camera program has set it.</summary>
+    public BattleLight Light { get; private set; } = BattleLight.Default;
+
+    /// <summary>
     /// The battle's camera, as the battle map's camera program sets it: the point it looks at and the point it looks from,
     /// in the battle's own space (x toward the enemies, y up, in field units), each moving toward a destination over a
     /// number of frames.
@@ -1303,6 +1325,7 @@ public sealed class BattleSession
     private void LoadPrograms(int caller, int map, int set)
     {
         _camera = null;
+        Light = BattleLight.Default;
         _setProgram = null;
         _minds.Clear();
         View = null;
@@ -1443,9 +1466,27 @@ public sealed class BattleSession
                     context.Set(call.Ints[0], largest);
                 },
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
+                ["think/LIGHT_AMB(III)V"] = (_, call) => Light = Light with { Ambient = Hundredths(call, 0) },
+                ["think/LIGHT_COL(IIII)V"] = (_, call) => Light = Light with { Colours = Replaced(Light.Colours, context!.Value(call.Ints[0]), Hundredths(call, 1)) },
+                ["think/LIGHT_DIR(IIII)V"] = (_, call) => Light = Light with
+                {
+                    Directions = Replaced(Light.Directions, context!.Value(call.Ints[0]), Hundredths(call, 1) is var way && way.LengthSquared() > 0f ? Vector3.Normalize(way) : way),
+                },
+                ["think/MAP_MULSET(IIII)V"] = (_, call) => Light = Light with { MapColour = Hundredths(call, 0) },
             };
+            Vector3 Hundredths(NativeCall call, int first) =>
+                new Vector3(context!.Value(call.Ints[first]), context.Value(call.Ints[first + 1]), context.Value(call.Ints[first + 2])) * Unit;
+            static Vector3[] Replaced(Vector3[] lights, int index, Vector3 value)
+            {
+                var changed = (Vector3[])lights.Clone();
+                if (index >= 0 && index < changed.Length) changed[index] = value;
+                return changed;
+            }
             context = new ThinkContext(System.IO.File.ReadAllBytes(imagePath), System.IO.File.ReadAllText(flowsPath), natives, this);
             _camera = context;
+            // The program's own start (camInitExec), with r27 the camera flag as camEventExec gives it.
+            _camera.Set(0x801b, 0);
+            _camera.Script.InvokeHandler("init", null);
         }
         int file = _catalog.MonsterSetsFile(caller);
         if (file >= 0 && _catalog.InstalledPath($"battle/think/{file:000}") is { } thinkPath && _catalog.InstalledPath($"battle/think/{file:000}.flows") is { } thinkFlows)

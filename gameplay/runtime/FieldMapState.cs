@@ -1037,9 +1037,10 @@ public sealed class FieldMapState
     /// Each unit's model, place, and the weapons it carries: each one's model, the accessory it hangs on and whether it
     /// is drawn as the battle starts.
     /// </param>
-    public void StandBattle(int map, IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
+    public void StandBattle(int map, BattleSession.BattleLight light, IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
     {
         if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
+        _battleLight = light;
         _battleFrame = null;
         var (centre, toward) = BattleFrame();
         _battleFrame = (centre, toward);
@@ -1530,22 +1531,18 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// The light the actors stand in: the battle's while its map is drawn, else the studio's. The battle lights its units
-    /// with the studio's default lights (entryPhase00: xglLightSetDefault), its ambient raised to half and its third
-    /// parallel light left dark: the first parallel light 0.8 and the second 0.5, their directions the third rows of
-    /// Rx·Ry·Rz for the angles the defaults name (X -0.262, Y 0.531, Z -0.020 and X 2.356, Y 1.273, Z 3.142). They are
-    /// directions of the retail's world (nmlPacketAddParts takes them through the inverse of each part's place), so they
-    /// come into the battle's own axes (x toward the enemies, y up, z across) as its camera's points do, x turned round.
-    /// Against the longplay's first battle (920–924 s) the soldiers' yellow is (160, 116, 6) to its (159, 114, 24).
+    /// The light the actors stand in: the battle's while its map is drawn (<see cref="_battleLight"/>), else the
+    /// studio's. The battle's parallel lights' ways are directions of the retail's world (nmlPacketAddParts takes them
+    /// through the inverse of each part's place), so they come into the battle's own axes (x toward the enemies, y up,
+    /// z across) as its camera's points do, x turned round.
     /// </summary>
     private PortableVertexLight ActorLight()
     {
         if (!_battleMapShown || _battleFrame is not var (_, toward)) return VertexLight(StudioLight);
         var across = new Vector3(toward.Z, 0f, -toward.X);
         Vector3 World(Vector3 direction) => toward * direction.X + Vector3.UnitY * direction.Y + across * direction.Z;
-        return new PortableVertexLight(new Vector3(0.5f),
-            new[] { World(new Vector3(-0.494f, 0.249f, 0.833f)), World(new Vector3(-0.676f, 0.708f, -0.207f)), Vector3.Zero },
-            new[] { new Vector3(0.8f), new Vector3(0.5f), Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+        var ways = _battleLight.Directions.Select(way => World(way with { X = -way.X })).ToArray();
+        return new PortableVertexLight(_battleLight.Ambient, ways, _battleLight.Colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
     }
 
     /// <summary>The way the battle's light goes (1 darker, 2 back, 0 as it is) and its steps toward the dark, of 20.</summary>
@@ -1574,12 +1571,11 @@ public sealed class FieldMapState
     }
 
     /// <summary>
-    /// The battle map's colour, which multiplies the values the screen shows of its floor and backdrop. Measured from the
-    /// longplay's first battle (920.5 s, the same camera as the attack capture): its floor, backdrop band and sky are
-    /// uniformly (0.80, 0.83, 0.89) of saga's, while the units, lit by the studio light, already match. Where the retail
-    /// takes this colour from is not known (mapMulSet stays 1, and the battle sets no fog or light of its own).
+    /// The battle's light and its map's colour, as the battle map's camera program sets them
+    /// (<see cref="BattleSession.BattleLight"/>). Map 1's colour (0.80, 0.85, 0.90) is the one the longplay's first
+    /// battle shows its floor, backdrop band and sky at (920.5 s, measured (0.80, 0.83, 0.89) of saga's).
     /// </summary>
-    private static readonly Vector3 BattleMapColour = new(0.80f, 0.83f, 0.89f);
+    private BattleSession.BattleLight _battleLight = BattleSession.BattleLight.Default;
 
     /// <summary>The map's colour and the actors' ambient light as the dimming leaves them.</summary>
     private void ShowDimming()
@@ -1588,7 +1584,7 @@ public sealed class FieldMapState
         float share = 1f - 0.5f * _dimSteps / 20f;
         // The map's colour multiplies the values the screen shows (nmlModelSetMulColor), so it is passed as one. It is the
         // map model's own colour: the units, their faces and their weapons keep theirs.
-        var shown = BattleMapColour * share * 255f;
+        var shown = Vector3.Clamp(_battleLight.MapColour * share, Vector3.Zero, Vector3.One) * 255f;
         var units = _battleUnits.Where(unit => unit != null).Select(unit => unit!.Value.Actor).ToList();
         var kept = units.Concat(_faceLinks.Where(link => units.Contains(link.BodyId)).Select(link => link.FaceId)).Concat(_battleWeapons.Select(weapon => weapon.Actor));
         _portableField.SetFieldLight(new Rgba32((byte)MathF.Round(shown.X), (byte)MathF.Round(shown.Y), (byte)MathF.Round(shown.Z), 255), kept);
@@ -1623,6 +1619,7 @@ public sealed class FieldMapState
         _battleActors.Add(id);
         _portableField.SetActorVisible("0", false);
         _battleMapShown = true;
+        ApplyFog(_camera);
         foreach (var (_, nodeId) in _actorNodes)
             if (HiddenByBattle(nodeId) && _portableField.HasActor(nodeId)) _portableField.SetActorVisible(nodeId, false);
     }
@@ -1693,6 +1690,7 @@ public sealed class FieldMapState
     {
         if (_portableField == null) return;
         _battleMapShown = false;
+        ApplyFog(_camera);
         ApplyStageVisibility();
         foreach (string id in _battleActors)
         {
@@ -1731,10 +1729,15 @@ public sealed class FieldMapState
         FollowFaces();
     }
 
+    /// <remarks>
+    /// The battle's map is drawn without fog: the retail resets the global fog every frame (GameDrawSync's
+    /// nmlModelSetGlobalFogReset) and only the field's camera (GameCamera) sets it again from the camera's own, so the
+    /// longplay's Drone G1 arena (1918 s) is dark where the field before it, MC_VOK15, stands in white haze.
+    /// </remarks>
     private void ApplyFog(int camera)
     {
         if (_portableField == null) return;
-        (_fogs.TryGetValue(camera, out var fog) ? fog : default).Apply(_portableField, _mapShade);
+        (!_battleMapShown && _fogs.TryGetValue(camera, out var fog) ? fog : default).Apply(_portableField, _mapShade);
     }
 
     /// <summary>

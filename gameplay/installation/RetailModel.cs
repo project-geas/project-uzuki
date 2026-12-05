@@ -81,6 +81,9 @@ public static class RetailModel
     /// <summary>The material flags that draw a group's edge soft, and that make it turn solid at 0x7f.</summary>
     private const int SoftEdgeFlag = 0x4, SolidSoftEdgeFlag = 0x10;
 
+    /// <summary>The material flag that blends a group by its vertices' alpha.</summary>
+    private const int BlendFlag = 0x2;
+
     /// <summary>The material flag that gives a group a specular colour, and where the colour is.</summary>
     private const int SpecularFlag = 0x8, MaterialSpecular = 0xf0;
 
@@ -289,11 +292,11 @@ public static class RetailModel
                 surface.Uv.AddRange(part.Uv);
                 surface.Normals.AddRange(part.Normals);
                 float alpha = groups[index].Alpha;
-                if (alpha >= 0.999f)
+                if (alpha >= 0.999f && groups[index].Blended)
                     surface.Colors.AddRange(part.Colors);
                 else
                     foreach (var c in part.Colors)
-                        surface.Colors.Add(new SurfaceColor(c.R, c.G, c.B, c.A * alpha));
+                        surface.Colors.Add(new SurfaceColor(c.R, c.G, c.B, (groups[index].Blended ? c.A : 1f) * alpha));
                 // The bones the vertices follow, counted from the model's own lowest bone.
                 if (named)
                 {
@@ -600,6 +603,13 @@ public static class RetailModel
 
         /// <summary>Material diffuse opacity (<c>0..1</c>) from header offset <c>+0xc4</c>.</summary>
         public float Alpha { get; init; } = 1f;
+
+        /// <summary>
+        /// Whether the group blends by its vertices' alpha (material flag 0x2: the windows, an aquarium's surface, a
+        /// screen). The others are drawn solid whatever alpha their vertices carry: battle map 3's every block and the
+        /// walls and tables of MC_VOK15 hold alpha 0, and the longplay shows them solid (the Drone G1 arena, 1912 s).
+        /// </summary>
+        public bool Blended { get; init; }
 
         /// <summary>
         /// The texel alpha (the GS's, 0x80 a whole) at which the group's soft edge turns solid, zero for none. A group
@@ -977,6 +987,7 @@ public static class RetailModel
             // blocks with per-vertex normal indices are lit by point lights instead.
             Unshaded = map && (flags & NormalIndices) == 0,
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
+            Blended = (flags & BlendFlag) != 0,
             Diffuse = Diffuse(model, offset),
             Specular = (flags & SpecularFlag) == 0 ? Vector3.Zero : new Vector3(Float(model, offset + MaterialSpecular), Float(model, offset + MaterialSpecular + 4), Float(model, offset + MaterialSpecular + 8)),
             SpecularOwn = name.Contains("eye", StringComparison.Ordinal) || name.Contains("lenz", StringComparison.Ordinal),

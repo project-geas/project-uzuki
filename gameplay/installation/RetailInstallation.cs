@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 93;
+    public const int Schema = 95;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -428,7 +428,7 @@ public sealed class RetailInstallation
                     files[$"battle/think/{index:000}.flows"] = $"battle/think/{index:000}.json";
                 }
                 // The battle maps' cameras: a battle map's third section (at the offset in its fifth word) is a think
-                // program whose head names a zero-ended list of camera sets, each a zero-ended list of (camera event,
+                // program whose head names (its first halfword) a zero-ended list of camera sets, each a zero-ended list of (camera event,
                 // code offset) pairs, which camEventExec runs as the battle asks for each event.
                 Directory.CreateDirectory(Path.Combine(stage, "battle", "camera"));
                 for (int number = 0; number < 100; number++)
@@ -441,6 +441,8 @@ public sealed class RetailInstallation
                     if (start <= 0 || start >= map.Length) continue;
                     byte[] camera = map[start..];
                     var cameraEntries = new List<(string, int)>();
+                    // The program's own start, which camInitExec runs as the battle begins: the map's lights and colour.
+                    if (BitConverter.ToUInt16(camera, 2) is var init and > 0) cameraEntries.Add(("init", init));
                     int cameraSets = BitConverter.ToUInt16(camera, 0);
                     for (int set = 0; cameraSets + set * 2 + 2 <= camera.Length && BitConverter.ToUInt16(camera, cameraSets + set * 2) is var list and > 0; set++)
                         for (int pair = list; pair + 4 <= camera.Length && BitConverter.ToUInt16(camera, pair) is var cameraEvent and > 0; pair += 4)
