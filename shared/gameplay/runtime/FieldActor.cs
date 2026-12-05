@@ -175,6 +175,15 @@ public sealed class FieldActor
     /// </summary>
     public int Held { get; set; }
 
+    /// <summary>What a field enemy is doing (the retail's state, ext+0x48).</summary>
+    public EnemyState EnemyState { get; set; }
+
+    /// <summary>The thirty-a-second frames the enemy has been in its state (ext+0x44).</summary>
+    public int StateFrames { get; set; }
+
+    /// <summary>The frames the enemy has chased for (ext+0x6e).</summary>
+    public int ChaseFrames { get; set; }
+
     /// <summary>The frames the retail's own object has counted (the unit's halfword at 0xa8): how far the item box's lid has turned.</summary>
     public int Count { get; set; }
 
@@ -212,3 +221,9 @@ public sealed class FieldActor
         return width == 2 ? (short)value : value;
     }
 }
+
+/// <summary>
+/// What a field enemy is doing, by the retail's own numbers (ACT_updateEnemy's states): it stands, it has just seen the
+/// player, it chases them, or it has given up and goes back to where it stood.
+/// </summary>
+public enum EnemyState { Pause = 1, Threat = 2, Found = 5, Chase = 6 }

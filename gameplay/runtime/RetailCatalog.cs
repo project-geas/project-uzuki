@@ -47,6 +47,7 @@ public sealed class RetailCatalog : IDisposable
     {
         _verified.Clear();
         _effects.Clear();
+        _fieldSounds.Clear();
         DisposeDisc();
         try
         {
@@ -94,7 +95,7 @@ public sealed class RetailCatalog : IDisposable
                 var motions = new Dictionary<int, string>();
                 if (entry["motions"] is JsonNode packs)
                     foreach (var (buffer, pack) in packs.AsObject()) motions[int.Parse(buffer, CultureInfo.InvariantCulture)] = pack!.GetValue<string>();
-                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions);
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "");
             }
             Places = loaded;
 
@@ -119,6 +120,17 @@ public sealed class RetailCatalog : IDisposable
             return false;
         }
     }
+
+    /// <summary>The field set's sound <paramref name="number"/> as the game's own driver plays it; empty when it has none.</summary>
+    public byte[] FieldSound(int number)
+    {
+        string name = Installation.SystemSounds.FieldAsset(number);
+        if (!_assets.ContainsKey(name)) return Array.Empty<byte>();
+        if (!_fieldSounds.TryGetValue(number, out var wav)) _fieldSounds[number] = wav = File.ReadAllBytes(Asset(name));
+        return wav;
+    }
+
+    private readonly Dictionary<int, byte[]> _fieldSounds = new();
 
     /// <summary>Resolves an installed asset, rejecting it unless its SHA-256 digest matches the manifest.</summary>
     public string Asset(string name)
@@ -299,13 +311,14 @@ public sealed class RetailCatalog : IDisposable
         return parts;
     }
 
-    /// <summary>
-    /// The radius each type of field enemy is touched within (matumoto/enemy.dat's float at 0x1c of each type's record), in
-    /// metres; empty before schema 87.
-    /// </summary>
-    public float[] EnemyRadii() => InstalledPath("enemy_radii") is { } path
-        ? File.ReadAllLines(path).Select(line => float.Parse(line, CultureInfo.InvariantCulture)).ToArray()
-        : Array.Empty<float>();
+    /// <summary>The enemy presets of the set a place loads (<see cref="FieldPlace.Enemies"/>); empty when it has none.</summary>
+    public EnemyPreset[] EnemyPresets(string set) => set.Length > 0 && InstalledPath("enemies/" + set) is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(word => new EnemyPreset(
+            float.Parse(word[0], CultureInfo.InvariantCulture), float.Parse(word[1], CultureInfo.InvariantCulture),
+            float.Parse(word[2], CultureInfo.InvariantCulture), float.Parse(word[3], CultureInfo.InvariantCulture),
+            float.Parse(word[4], CultureInfo.InvariantCulture), int.Parse(word[5], CultureInfo.InvariantCulture),
+            int.Parse(word[6], CultureInfo.InvariantCulture), int.Parse(word[7], CultureInfo.InvariantCulture))).ToArray()
+        : Array.Empty<EnemyPreset>();
 
     /// <summary>
     /// The face each character (line n − 1 for character n) shows on a save: sprite table 4's entry (menu_save_face_n), as

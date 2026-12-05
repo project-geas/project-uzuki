@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 88;
+    public const int Schema = 90;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -188,15 +188,6 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllLines(Path.Combine(stage, "breakable_sizes.txt"), breakableSizes);
                 files["breakable_sizes"] = "breakable_sizes.txt";
-                // The radius each type of field enemy is touched within (matumoto/enemy.dat: a count, then a record of 0x40
-                // a type, its radius the float at 0x1c), a line a type: Enemy_Init gives it to the enemy's unit (+0x9e8),
-                // and ACT_updateEnemy meets the player when the two radii and 0.3 m more reach.
-                byte[] enemyTypes = data.Read("matumoto/enemy.dat");
-                var enemyRadii = new List<string>();
-                for (int type = 0, count = BitConverter.ToInt32(enemyTypes, 0); type < count && 4 + type * 0x40 + 0x40 <= enemyTypes.Length; type++)
-                    enemyRadii.Add(FormattableString.Invariant($"{BitConverter.ToSingle(enemyTypes, 4 + type * 0x40 + 0x1c)}"));
-                File.WriteAllLines(Path.Combine(stage, "enemy_radii.txt"), enemyRadii);
-                files["enemy_radii"] = "enemy_radii.txt";
                 // The maps by their numbers (a pointer to each one's name from 0x362858, a map's number its index, ending at a
                 // null pointer): Runtime.setLocation's MapChange2 loads the map its number names. A number the retail left
                 // without a map has an empty line.
@@ -503,7 +494,18 @@ public sealed class RetailInstallation
                 byte[] bank = data.Read("sound/sed/REGIST.SWD"), sequences = data.Read("sound/sed/REGIST.SED");
                 foreach (var (number, asset) in SystemSounds.Title)
                 {
-                    File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, bank, sequences, number));
+                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, bank, sequences, number);
+                    if (wav.Length == 0) throw new InvalidDataException($"System sound {number} is silent.");
+                    File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
+                    files[asset] = asset + ".wav";
+                }
+                byte[] fieldBank = data.Read(SystemSounds.FieldSet + ".SWD"), fieldSequences = data.Read(SystemSounds.FieldSet + ".SED");
+                foreach (int number in SystemSounds.Numbers(fieldSequences))
+                {
+                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, fieldBank, fieldSequences, number);
+                    if (wav.Length == 0) continue;
+                    string asset = SystemSounds.FieldAsset(number);
+                    File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
                     files[asset] = asset + ".wav";
                 }
 
@@ -552,6 +554,7 @@ public sealed class RetailInstallation
                 progress("Reading the game's places…");
                 var names = RetailNames.Read(executable);
                 var places = new JsonObject();
+                var enemySets = new SortedSet<string>(StringComparer.Ordinal);
                 var maps = new SortedSet<string>(StringComparer.Ordinal);
                 // The scripts of the places that show each map: the parts they hide by number are the map's own.
                 var mapScripts = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
@@ -613,6 +616,7 @@ public sealed class RetailInstallation
                     {
                         ["map"] = place.Map,
                         ["stage"] = place.Stage,
+                        ["enemies"] = place.Enemies,
                         ["actors"] = new JsonArray(held.Select(name => (JsonNode)name).ToArray()),
                         ["faces"] = faces,
                     };
@@ -625,6 +629,7 @@ public sealed class RetailInstallation
                     }
                     if (motions.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["motions"] = motions;
                     if (place.Map.Length > 0) maps.Add(place.Map);
+                    if (place.Enemies.Length > 0 && data.Contains($"matumoto/{place.Enemies}.dat")) enemySets.Add(place.Enemies);
                     if (place.Map.Length > 0 && place.Stage.Length > 0)
                     {
                         if (!mapScripts.TryGetValue(place.Map, out var shown)) mapScripts[place.Map] = shown = new SortedSet<string>(StringComparer.Ordinal);
@@ -632,6 +637,20 @@ public sealed class RetailInstallation
                     }
                 }
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
+                // The enemy presets each place loads (Enemy_LoadPreset: a count, then a record of 0x50 an enemy, which the
+                // enemy's argument 0x2c picks), a line a record: Enemy_Init gives the enemy its distances, speed, sight,
+                // radius, kind of behaviour and its counts from it.
+                foreach (string set in enemySets)
+                {
+                    byte[] presets = data.Read($"matumoto/{set}.dat");
+                    var lines = new List<string>();
+                    for (int at = 4, index = 0, count = BitConverter.ToInt32(presets, 0); index < count && at + 0x50 <= presets.Length; index++, at += 0x50)
+                        lines.Add(FormattableString.Invariant(
+                            $"{BitConverter.ToSingle(presets, at + 0x04)} {BitConverter.ToSingle(presets, at + 0x0c)} {BitConverter.ToSingle(presets, at + 0x10)} {BitConverter.ToSingle(presets, at + 0x14)} {BitConverter.ToSingle(presets, at + 0x1c)} {presets[at + 0x2e]} {BitConverter.ToUInt16(presets, at + 0x24)} {BitConverter.ToInt16(presets, at + 0x30)}"));
+                    Directory.CreateDirectory(Path.Combine(stage, "enemies"));
+                    File.WriteAllLines(Path.Combine(stage, "enemies", set + ".txt"), lines);
+                    files["enemies/" + set] = $"enemies/{set}.txt";
+                }
                 files["places"] = "places.json";
                 File.WriteAllText(Path.Combine(stage, "models.json"), new JsonObject { ["schema"] = 1, ["models"] = registry }.ToJsonString());
                 files["models"] = "models.json";

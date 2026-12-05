@@ -38,6 +38,12 @@ public sealed class RetailScene
     /// <summary>The stage script the place runs, the name the <c>script</c> command gives; empty when it runs none.</summary>
     public string Stage { get; }
 
+    /// <summary>
+    /// The set of enemy presets the place loads (its <c>loadene</c> command: <c>matumoto/NAME.dat</c>, Enemy_LoadPreset);
+    /// empty when it loads none.
+    /// </summary>
+    public string Enemies { get; }
+
     /// <summary>The ids of the actors the place holds, the names its <c>loadact</c> commands give.</summary>
     public IReadOnlyList<string> Actors { get; }
 
@@ -56,6 +62,7 @@ public sealed class RetailScene
         Commands = commands;
         Map = Argument("loadmap");
         Stage = Argument("script");
+        Enemies = Argument("loadene");
         var actors = new List<string>();
         var faces = new List<string>();
         foreach (var command in commands)

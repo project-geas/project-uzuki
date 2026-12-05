@@ -2387,7 +2387,7 @@ public sealed class FieldMapState
         string playerKey = _playerId.ToString();
         if (_playerId < 0 || !_portableField.HasActor(playerKey)) return;
         var playerPos = _portableField.ActorPosition(playerKey);
-        float dt = (float)Math.Min(delta, 0.05);
+        if (_physicsFrames % 2 == 0 && _postBattleGrace > 0) _postBattleGrace--;
         foreach (var (_, actor) in _loaded)
         {
             if (!actor.Enemy || actor.Gone || !actor.Visible || actor.TalkHandler.Length > 0) continue;
@@ -2404,17 +2404,109 @@ public sealed class FieldMapState
                 }
                 continue;
             }
-            var toPlayer = playerPos - actor.Position;
-            toPlayer.Y = 0f;
-            float distSq = toPlayer.LengthSquared();
-            if (distSq > 0.64f && distSq < 36f)
-            {
-                var dir = toPlayer / MathF.Sqrt(distSq);
-                actor.Position += dir * (1.8f * dt);
-                actor.Turn = new Vector3(actor.Turn.X, RadToDeg(MathF.Atan2(dir.X, dir.Z)), actor.Turn.Z);
-            }
+            if (_physicsFrames % 2 == 0) StepEnemy(actor, playerPos);
         }
     }
+
+    /// <summary>
+    /// One thirty-a-second step of a field enemy (ACT_updateEnemy). It stands (Enemy_Pause) until it sees the player
+    /// (Check_InsideFan: within its sight, inside its fan about where it faces, and within 3.2 m of the player's height;
+    /// Check_Discovery), starts at them for fourteen frames turned their way (Enemy_Found), then runs at them at its
+    /// speed (Enemy_Chase) until they get farther than it gives up at or its chase runs out, and walks back to where it
+    /// stood. Kinds 6 and 13 never see the player. The retail's line of sight past the map's walls and its patrol
+    /// routes are not followed: an enemy of a route stands where it was put.
+    /// </summary>
+    private void StepEnemy(FieldActor actor, Vector3 playerPos)
+    {
+        var preset = EnemyPresetOf(actor);
+        var home = actor.HomePosition ?? actor.Position;
+        var toPlayer = playerPos - actor.Position;
+        float distance = toPlayer.Length();
+        actor.StateFrames++;
+        switch (actor.EnemyState)
+        {
+            case EnemyState.Found:
+                FaceTowards(actor, toPlayer);
+                if (actor.StateFrames >= EnemyFoundFrames) SetEnemyState(actor, EnemyState.Chase);
+                return;
+            case EnemyState.Chase:
+                actor.ChaseFrames++;
+                if (distance >= preset.Lose || (preset.ChaseFrames != 0 && actor.ChaseFrames >= Math.Abs(preset.ChaseFrames)))
+                {
+                    SetEnemyState(actor, EnemyState.Threat);
+                    return;
+                }
+                // Far from the player it runs at its speed; within 0.1 m it walks, two thirds as fast.
+                MoveEnemy(actor, toPlayer, distance >= 0.1f ? preset.Speed : preset.Speed / 1.5f);
+                return;
+            case EnemyState.Threat:
+                var toHome = home - actor.Position;
+                toHome.Y = 0f;
+                if (toHome.Length() <= preset.Speed) { actor.Position = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Pause); }
+                else MoveEnemy(actor, toHome, preset.Speed / 1.5f);
+                break;
+            default:
+                if (actor.EnemyState != EnemyState.Pause) SetEnemyState(actor, EnemyState.Pause);
+                break;
+        }
+        if (preset.Kind is 6 or 13 || _postBattleGrace > 0 || preset.Sight <= 0f) return;
+        if (distance > preset.Sight || MathF.Abs(toPlayer.Y) >= EnemySightHeight) return;
+        float facing = DegToRad(actor.Turn.Y);
+        float toward = MathF.Atan2(toPlayer.X, toPlayer.Z);
+        float off = MathF.Abs(MathF.IEEERemainder(toward - facing, 2f * MathF.PI));
+        if (off > DegToRad(preset.Fan) * 0.5f) return;
+        SetEnemyState(actor, EnemyState.Found);
+    }
+
+    private static void SetEnemyState(FieldActor actor, EnemyState state)
+    {
+        actor.EnemyState = state;
+        actor.StateFrames = 0;
+        if (state == EnemyState.Chase) actor.ChaseFrames = 0;
+    }
+
+    private static void FaceTowards(FieldActor actor, Vector3 direction)
+    {
+        if (direction.X * direction.X + direction.Z * direction.Z < 1e-8f) return;
+        actor.Turn = new Vector3(actor.Turn.X, RadToDeg(MathF.Atan2(direction.X, direction.Z)), actor.Turn.Z);
+    }
+
+    private static void MoveEnemy(FieldActor actor, Vector3 direction, float step)
+    {
+        direction.Y = 0f;
+        float length = direction.Length();
+        if (length < 1e-4f) return;
+        FaceTowards(actor, direction);
+        actor.Position += direction / length * MathF.Min(step, length);
+    }
+
+    /// <summary>
+    /// The enemy's preset: the place's record its argument 0x2c picks, or, when the script gave it none (−1), the
+    /// distances and speed the script wrote into its own arguments (Enemy_Init).
+    /// </summary>
+    private EnemyPreset EnemyPresetOf(FieldActor actor)
+    {
+        int index = actor.GetArgument(EnemyTypeSlot, 4);
+        if (index >= 0 && index < _enemyPresets.Length) return _enemyPresets[index];
+        float Float(int offset) => BitConverter.Int32BitsToSingle(actor.GetArgument(offset, 4));
+        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), 0, 0);
+    }
+
+    /// <summary>The frames an enemy stares at the player it has just seen (the Found state's count, 14).</summary>
+    private const int EnemyFoundFrames = 14;
+
+    /// <summary>
+    /// The thirty-a-second frames after a battle that no enemy sees or meets the player (the player's +0x9f0, 75): the
+    /// field it comes back to does not begin another battle at once.
+    /// </summary>
+    private const int PostBattleGrace = 75;
+
+    private int _postBattleGrace;
+
+    /// <summary>How far above or below an enemy it still sees the player ($gp−0x79ac).</summary>
+    private const float EnemySightHeight = 3.2f;
+
+    private EnemyPreset[] _enemyPresets = Array.Empty<EnemyPreset>();
 
     private void ApplyShadows()
     {
@@ -2609,15 +2701,16 @@ public sealed class FieldMapState
         if (_catalog == null || _catalog.SoundMoveWav.Length == 0) return;
         _audio ??= _audioProvider?.Invoke();
         if (_audio == null) return;
-        var wav = (id & 1) == 0 ? _catalog.SoundConfirmWav : _catalog.SoundMoveWav;
+        // The id names the set (its high half: 0 the system's, 1 the field's REGISTCF) and the sound in it. The field's set
+        // is the game's own; of the system's, the title's sounds stand for the rest.
+        var wav = (id >> 16) == 1 && _catalog.FieldSound(id & 0xffff) is { Length: > 0 } field ? field
+            : (id & 0xffff) switch { 1 => _catalog.SoundConfirmWav, 4 => _catalog.SoundPauseWav, _ => (id & 1) == 0 ? _catalog.SoundConfirmWav : _catalog.SoundMoveWav };
         float linear = Math.Clamp(volume / 127f, 0.05f, 1f);
-        _audio.PlayWav("sfx", wav, 20f * MathF.Log10(linear));
+        // Each sound plays in its own voice, as the driver's do: a shot does not cut off the aim's sound.
+        _audio.PlayWav($"sfx{id}", wav, 20f * MathF.Log10(linear));
     }
 
-    private void StopSoundEffect(int id)
-    {
-        if (id == LastSoundEffect) _audio?.Stop("sfx");
-    }
+    private void StopSoundEffect(int id) => _audio?.Stop($"sfx{id}");
 
     /// <summary>The kind of object the retail's Driller crane is (<c>ST0140</c>, <c>ST0160</c>: <c>PartsSlot = 20</c>).</summary>
     private const int DrillParts = 20;
@@ -3096,6 +3189,7 @@ public sealed class FieldMapState
                 // are taken away, and the place's script is told of it with the number the script gave it.
                 actor.Broken = true;
                 actor.Count = 0;
+                PlayBrokenSound(actor);
                 BurstTrap(actor, actor.GetArgument(TrapEffectSlot, 4));
                 ClearUnitEffects(actor);
                 int call = actor.GetArgument(CallSlot, 2);
@@ -3122,6 +3216,18 @@ public sealed class FieldMapState
     /// A crate's set-up (InitMapKoware, GetPartsSize): one the script gave no effect bursts into its kind's (the size
     /// table's word at 0x24); one of the map's own units stands where its part of the map does (GetPartsPos).
     /// </summary>
+    /// <summary>
+    /// The sound of a broken object (UwamonoBrokenSe): the script's own (0x34) when it gave one, otherwise by the object's
+    /// make (its byte 0x32): 0x10006 for 1, 0x10007 for 2 and 0x10003 for the rest.
+    /// </summary>
+    private void PlayBrokenSound(FieldActor actor)
+    {
+        int own = actor.GetArgument(OpenSoundSlot, 4);
+        PlaySoundEffect(own != -1 ? own : (sbyte)actor.GetArgument(MakeSlot, 1) switch { 1 => 0x10006, 2 => 0x10007, _ => 0x10003 }, 127);
+    }
+
+    private const int MakeSlot = 0x32;
+
     private void SetUpCrate(FieldActor actor)
     {
         int kind = actor.GetArgument(SerialSlot, 2);
@@ -3193,6 +3299,18 @@ public sealed class FieldMapState
             }
             actor.Step = flag == 1 ? 3 : 1;
             actor.Count = 0;
+            // A shot trap sounds by what it does to the enemies (fire and burn 0x10003, its electric 0x10004, 0x10005,
+            // and its 0x4000000 0x1000a); one without hits, and one the script bursts, sounds as a broken object.
+            int sound = flag != 1 ? 0 : actor.Hits switch
+            {
+                var h when (h & 0x400000) != 0 => 0x10004,
+                var h when (h & 0x800000) != 0 => 0x10005,
+                var h when (h & 0x3000000) != 0 => 0x10003,
+                var h when (h & 0x4000000) != 0 => 0x1000a,
+                _ => 0,
+            };
+            if (sound != 0) PlaySoundEffect(sound, 127);
+            else PlayBrokenSound(actor);
             BurstTrap(actor, flag == 1 ? actor.GetArgument(TrapEffectSlot, 4) : TrapPuffEffect);
             actor.Visible = false;
             ClearUnitEffects(actor);
@@ -3694,7 +3812,7 @@ public sealed class FieldMapState
     private const float CursorScale = 0.55f, CursorLargest = 2f;
 
     /// <summary>The sound an object coming into reach plays, and the sound of turning the aim (AimMapUnit).</summary>
-    private const int ReachSound = 0x10001, TurnAimSound = 3;
+    private const int ReachSound = 0x10001, TurnAimSound = 3, ShotSound = 0x10002;
 
     /// <summary>The object the shot is aimed at (AimMapUnit's target), or null.</summary>
     public FieldActor? AimTarget { get; private set; }
@@ -3852,6 +3970,7 @@ public sealed class FieldMapState
         if (from == null && AimTarget is { } aimed)
         {
             aimed.SetArgument(BrokenSlot, 1, 1);
+            PlaySoundEffect(ShotSound, 127);
             return true;
         }
         Vector3 origin = from is { } f ? f : CurrentPlayerPosition();
@@ -3873,6 +3992,7 @@ public sealed class FieldMapState
         }
         if (best == null) return false;
         best.SetArgument(BrokenSlot, 1, 1);
+        PlaySoundEffect(ShotSound, 127);
         return true;
     }
 
@@ -4137,15 +4257,14 @@ public sealed class FieldMapState
     private const float EncounterReach = 0.3f;
     /// <summary>How far above or below the player an enemy still meets it ($gp−0x7b28).</summary>
     private const float EncounterHeight = 1.9f;
-    private float[]? _enemyRadii;
 
     /// <summary>
     /// Checks for forced <c>JumpBattle</c> stages (bit 0x08 at argument offset 108, e.g. ST9001..ST9026) or player
     /// contact with a visible field enemy (<c>xeno/Enepc</c>) carrying battle groups (&gt;= 0) in its eight halfwords from argument offset 80; as the retail's
     /// Check_Encount, the battle takes one of them at random. ACT_updateEnemy tests every enemy's touch, whether it runs
     /// its own state or its script's commands: it meets the player within the two radii and 0.3 m more, measured
-    /// in three dimensions, and less than 1.9 m above or below. An enemy's radius is its type's (Enemy_Init); an enemy
-    /// of no type keeps the one its arguments give it at 64.
+    /// in three dimensions, and less than 1.9 m above or below. An enemy's radius is its preset's (Enemy_Init); an enemy
+    /// of no preset keeps the one its arguments give it at 64. For 75 frames after a battle no enemy meets the player.
     /// </summary>
     public void CheckEncounters(Vector3? from = null)
     {
@@ -4165,12 +4284,13 @@ public sealed class FieldMapState
                 _battleOnStage = true;
                 return;
             }
-            if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0) continue;
+            if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0 || _postBattleGrace > 0) continue;
             Vector3 pos = WorldPosition(actor);
             if (MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
             {
                 int bonus = ((actor.Hits & EnemyBurnt) != 0 ? 2 : 0) | ((actor.Hits & EnemyElectric) != 0 ? 1 : 0) | ((actor.Hits & EnemySealed) != 0 ? 4 : 0);
                 PendingBattle = new BattleTrigger(group, mode, actor, bonus);
+                _postBattleGrace = PostBattleGrace;
                 _battleOnStage = false;
                 return;
             }
@@ -4179,9 +4299,7 @@ public sealed class FieldMapState
 
     private float EnemyRadius(FieldActor actor)
     {
-        _enemyRadii ??= _catalog?.EnemyRadii() ?? Array.Empty<float>();
-        int type = actor.GetArgument(EnemyTypeSlot, 4);
-        return type >= 0 && type < _enemyRadii.Length ? _enemyRadii[type] : BitConverter.Int32BitsToSingle(actor.GetArgument(EnemyRadiusSlot, 4));
+        return EnemyPresetOf(actor).Radius;
     }
 
     /// <summary>
@@ -4210,6 +4328,7 @@ public sealed class FieldMapState
         // Where the map's own units stand, for the script's objects of them to stand there as it makes them.
         _mapPartPlaces.Clear();
         foreach (var (part, stands) in catalog.MapParts(found.Map)) _mapPartPlaces[part] = stands;
+        _enemyPresets = catalog.EnemyPresets(found.Enemies);
         // The faces the place loads are the faces of its characters.
         _faces.Clear();
         foreach (var (character, face) in found.Faces) _faces[character] = face;

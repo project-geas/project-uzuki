@@ -33,8 +33,12 @@ public sealed class FieldPlace
     /// </summary>
     public IReadOnlyDictionary<int, string> Motions { get; }
 
-    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions)
+    /// <summary>The set of enemy presets the place loads ("MC_ENS"); empty when it loads none.</summary>
+    public string Enemies { get; }
+
+    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions, string enemies)
     {
+        Enemies = enemies;
         Motions = motions;
         Id = id;
         Map = map;
