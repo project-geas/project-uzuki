@@ -331,6 +331,21 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// What a unit may leave when it falls (monsGainSet, from the same record as <see cref="Gained"/>): the chances, of a
+    /// hundred, of its common item (byte 0x0a) and its rare one (0x0b), and each one's kind (0x0d, 0x0e: 0 the items,
+    /// 1 to 3 the equipment) and number within its kind (0x10, 0x11; none when 0).
+    /// </summary>
+    public readonly record struct Spoils(int CommonChance, int RareChance, int CommonKind, int RareKind, int CommonItem, int RareItem);
+
+    /// <summary>What unit <paramref name="number"/> may leave when it falls, or null when the table has no record of it.</summary>
+    public Spoils? Left(int number)
+    {
+        int at = Section(13) + (number - 33) * 20;
+        if (number < 33 || Section(13) == 0 || at + 20 > _data.Length) return null;
+        return new Spoils(_data[at + 0x0a], _data[at + 0x0b], _data[at + 0x0d], _data[at + 0x0e], _data[at + 0x10], _data[at + 0x11]);
+    }
+
+    /// <summary>
     /// Character <paramref name="number"/>'s growth (the table's section 15, dataParaTblGet): sixteen halfwords, the
     /// eight statistics a character grows from (strength, vitality, ether attack, ether defence, dexterity, evasion,
     /// HP and EP) and then the eight it grows toward by level 99; null when the table has no such character.

@@ -22,8 +22,12 @@ public sealed class RetailFontMetrics
     private readonly int[] _left;
     private readonly int[] _width;
 
-    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width)
+    /// <summary>The glyph of the full-width times sign, '×', or -1 when the font has none.</summary>
+    private readonly int _times;
+
+    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width, int times = -1)
     {
+        _times = times;
         CellWidth = cellWidth;
         CellHeight = cellHeight;
         Columns = columns;
@@ -40,7 +44,8 @@ public sealed class RetailFontMetrics
         return new RetailFontMetrics(cellWidth, cellHeight, columns,
             ReadArray(metrics["ascii"]!.AsArray()),
             ReadArray(metrics["left"]!.AsArray()),
-            ReadArray(metrics["width"]!.AsArray()));
+            ReadArray(metrics["width"]!.AsArray()),
+            metrics["times"] is { } times ? (int)times : -1);
     }
 
     private static int[] ReadArray(JsonArray array)
@@ -50,7 +55,7 @@ public sealed class RetailFontMetrics
         return values;
     }
 
-    public int GlyphOf(char ch) => ch >= 0x20 && ch - 0x20 < _ascii.Length ? _ascii[ch - 0x20] : -1;
+    public int GlyphOf(char ch) => ch == '\u00d7' ? _times : ch >= 0x20 && ch - 0x20 < _ascii.Length ? _ascii[ch - 0x20] : -1;
 
     public int MeasureChar(char ch)
     {

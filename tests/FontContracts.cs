@@ -50,8 +50,11 @@ public partial class FontContracts : Node
             var executable = new RetailExecutable(image.ReadFile("SLUS_204.69"));
             var (atlas, metrics) = font.ExportProportional(executable);
             if (atlas.Width != RetailFontInstaller.ProportionalColumns * RetailFontInstaller.CellWidth
-                || atlas.Height != (RetailFontInstaller.ProportionalCount / RetailFontInstaller.ProportionalColumns) * RetailFontInstaller.CellHeight)
+                || atlas.Height != (RetailFontInstaller.ProportionalCount / RetailFontInstaller.ProportionalColumns + 1) * RetailFontInstaller.CellHeight)
                 throw new InvalidOperationException($"Proportional font atlas is {atlas.Width}x{atlas.Height}.");
+            // The times sign the result screen counts items with follows the proportional glyphs, a whole cell wide and inked.
+            if ((int?)metrics["times"] != RetailFontInstaller.ProportionalCount || System.Linq.Enumerable.All(font.Glyph(RetailFontInstaller.TimesSign), p => p == 0))
+                throw new InvalidOperationException("The font's times sign is missing.");
             var ascii = metrics["ascii"]!.AsArray();
             var lefts = metrics["left"]!.AsArray();
             var widths = metrics["width"]!.AsArray();

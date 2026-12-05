@@ -42,6 +42,9 @@ public sealed class BattleSession
     /// and its T, E and S points, which the points slot multiplies.
     /// </summary>
     private RetailUnitTable.Gain _gained;
+
+    /// <summary>The items the fallen enemies have left, each a kind and a number within it, in the order they fell.</summary>
+    private readonly List<(int Kind, int Item)> _spoils = new();
     private readonly HashSet<BattleCombatant> _counted = new();
 
     /// <summary>What each party member took from the last battle won, in party order (calcResult), for the result screen.</summary>
@@ -1359,6 +1362,7 @@ public sealed class BattleSession
         _slotShown = -1;
         _orderShown = null;
         _gained = default;
+        _spoils.Clear();
         _counted.Clear();
         _rewards.Clear();
         RewardMoney = 0;
@@ -1851,6 +1855,13 @@ public sealed class BattleSession
             int times = slot == BattleEventSlotKind.PointsX2 ? _pointsTimes : 1;
             _gained = new RetailUnitTable.Gain(_gained.Experience + gain.Experience, _gained.Money + gain.Money,
                 _gained.Tech + gain.Tech * times, _gained.Ether + gain.Ether * times, _gained.Skill + gain.Skill * times);
+            // monsGainSet: a roll of a hundred under the rare chance leaves the rare item; otherwise a second roll under
+            // the common chance leaves the common one. An item its kind's table does not hold (itemGrpChk) is none.
+            if (_state.Units.Left(fallen.CharacterId) is not { } spoils) continue;
+            var (kind, item) = Dice.Next(100) < spoils.RareChance ? (spoils.RareKind, spoils.RareItem)
+                : Dice.Next(100) < spoils.CommonChance ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
+            int held = kind switch { 0 => 0x49, 1 => 0x74, 2 => 0xb3, 3 => 0xb5, _ => 0 };
+            if (item > 0 && item < held) _spoils.Add((kind, item));
         }
 
         if (_enemies.All(e => !e.Alive))
@@ -1859,6 +1870,8 @@ public sealed class BattleSession
             // rest, rounded down.
             RewardMoney = _gained.Money;
             _state?.AddGold(_gained.Money);
+            // calcResult: each item the fallen left goes into the party's bag, one at a time (dataBoxInc).
+            foreach (var (kind, item) in _spoils) _state?.AddItem(item, 1, kind);
             int standing = Math.Max(1, _party.Count(p => p.Alive));
             foreach (var member in _party)
             {
@@ -2582,11 +2595,31 @@ public sealed class BattleSession
                 }
             }
         }
-        else
+        else if (_spoils.Count == 0)
         {
             screen.Fill(false, 112, 128, 288, 28);
             screen.Edge(112, 128, 288, 28);
             screen.Text("No items.", 228, 131);
+        }
+        else
+        {
+            // tskSeisanItem: a window naming what was won, its words 64 in, and under it one 24 high a row (and 6) at
+            // 160, each row its number, the item's name 44 in and a times sign and how many 221 in. The longplay's Drone
+            // G2 leaves an Ether Pack so (2116.3 s), its windows 136 across.
+            screen.Fill(false, 136, 128, 288, 28);
+            screen.Edge(136, 128, 288, 28);
+            screen.Text("Item acquired!", 200, 129);
+            var listed = _spoils.Distinct().Select(spoil => (spoil, _spoils.Count(other => other == spoil))).ToList();
+            float high = 24 * listed.Count + 6;
+            screen.Fill(false, 136, 160, 288, high);
+            screen.Edge(136, 160, 288, high);
+            for (int row = 0; row < listed.Count; row++)
+            {
+                var ((kind, item), count) = listed[row];
+                screen.Text($"{row + 1}", 141, 161 + 24 * row);
+                screen.Text(_catalog?.ItemName(kind, item) ?? "", 180, 161 + 24 * row);
+                screen.Text($"\u00d7{count}", 357, 161 + 24 * row);
+            }
         }
         screen.Offset = System.Numerics.Vector2.Zero;
         screen.Quad("result_circle", 386, 422, 16, 17, white);
