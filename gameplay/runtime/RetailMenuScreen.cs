@@ -236,10 +236,12 @@ public sealed class RetailMenuScreen
 
     public float TextWidth(string text) => _font == null ? 0f : MessageLayout.Layout(text, _font, 480, 8) is { Count: > 0 } lines ? lines[0].Width : 0f;
 
-    public Vector2 Text(string text, float x, float y, Vector4? tint = null, bool edged = false, int width = 480, int pitch = 0)
+    public Vector2 Text(string text, float x, float y, Vector4? tint = null, bool edged = false, int width = 480, int pitch = 0, int last = 0)
     {
         if (_font == null || !_pictures.TryGetValue(FontPicture, out var atlas)) return new Vector2(x, y);
-        var lines = MessageLayout.Layout(text, _font, width, 8);
+        // With last, only that many of the text's final rows: a full window that has scrolled on.
+        IReadOnlyList<LaidOutLine> lines = MessageLayout.Layout(text, _font, width, last > 0 ? int.MaxValue : 8);
+        if (last > 0 && lines.Count > last) lines = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Skip(lines, lines.Count - last));
         int step = pitch > 0 ? pitch : _font.CellHeight;
         foreach (bool face in edged ? new[] { false, true } : new[] { true })
             for (int row = 0; row < lines.Count; row++)

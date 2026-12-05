@@ -134,6 +134,14 @@ public partial class FieldContracts : Node
             for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             if (!field.Message.Contains("trigger a battle", StringComparison.Ordinal))
                 throw new InvalidOperationException($"The place 210's window should show the map unit's second message, but shows '{field.Message}'.");
+            // The message fills the window's three rows and waits; the button scrolls it on to its last row without
+            // answering the script (the longplay, 815 to 821 s).
+            if (field.Message.Contains("soldier to start the battle", StringComparison.Ordinal))
+                throw new InvalidOperationException($"The full window should hold the message's last row back, but shows '{field.Message}'.");
+            field.Press(FieldWindow.ConfirmKey);
+            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!field.Message.Contains("soldier to start the battle", StringComparison.Ordinal) || field.Signal != 0)
+                throw new InvalidOperationException($"The button should scroll the window on without a signal, but it shows '{field.Message}' with the signal {field.Signal}.");
             // The player answers the map unit again, and the control is theirs again.
             field.Press(FieldWindow.ConfirmKey);
             for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);

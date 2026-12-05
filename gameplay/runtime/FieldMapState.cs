@@ -2794,7 +2794,7 @@ public sealed class FieldMapState
                 TextPadding: fieldWindow ? WindowTextPadding : null, FontSize: fieldWindow ? WindowFontSize : 0, LineHeight: fieldWindow ? WindowLineHeight : 0f,
                 MarkerAfterText: fieldWindow, MarkerTint: fieldWindow ? WindowMarkerTint : null, MarkerSize: fieldWindow ? WindowMarkerSize : null));
             string lettering = window.Lettering.TrimEnd('\r', '\n');
-            if (lettered) WindowLetters(window, window.Speaker.Length > 0 ? $"{window.Speaker}\n{lettering}" : lettering, pos.Value, size.Value);
+            if (lettered) WindowLetters(window, lettering, pos.Value, size.Value);
             else _portableField.HideScreenQuads(WindowLettersKey);
             _windowOpen = true;
         }
@@ -2859,7 +2859,10 @@ public sealed class FieldMapState
         _windowQuads.Clear();
         var screen = new RetailMenuScreen(_windowQuads, _windowPictures, _catalog.SystemFont);
         float x = (pos.X + WindowTextPadding.X) * Across, y = (pos.Y + WindowTextPadding.Y) * Down;
-        var end = screen.Text(body, x, y, edged: true, width: (int)((size.X - 2f * WindowTextPadding.X) * Across), pitch: (int)(WindowLineHeight * Down));
+        var end = screen.Text(body, x, y, edged: true, width: (int)((size.X - 2f * WindowTextPadding.X) * Across), pitch: (int)(WindowLineHeight * Down), last: FieldWindow.RowsShown);
+        // The speaker's name stands over the box, at its left edge, so the box keeps its three lines for the message
+        // (place 230's "Shion", longplay 1124 s).
+        if (window.Speaker.Length > 0) screen.Text(window.Speaker, pos.X * Across + WindowSpeakerOffset.X, y + WindowSpeakerOffset.Y, edged: true);
         // The marker's bar bobs through its four frames at 7.5 a second.
         if (window.Waiting) screen.Quad($"menu_marker_{_windowFrame / 8 % 4}", end.X + WindowMarkerGap.X, end.Y + WindowMarkerGap.Y, 16, 16, System.Numerics.Vector4.One);
         _windowFrame++;
@@ -2870,6 +2873,23 @@ public sealed class FieldMapState
         _portableField.ShowScreenQuads(WindowLettersKey, _windowQuads, fresh, System.Numerics.Vector2.Zero);
         if (fresh != null) _windowGiven.UnionWith(fresh.Keys);
     }
+
+    /// <summary>
+    /// Gives a field window the font and row width its letters are laid out in, so it fills its rows as the retail's
+    /// does; a window with a size of its own (the battle's) shows all it is given.
+    /// </summary>
+    private FieldWindow? Fit(FieldWindow? window)
+    {
+        if (window == null || _catalog == null || window.Width > 0 && window.Height > 0) return window;
+        var location = window.X > 0 || window.Y > 0 ? new Vector2(window.X, window.Y) : DefaultWindowLocation;
+        float across = location == DefaultWindowLocation ? (DefaultWindowRight - location.X) / 2f : MathF.Max(RetailScreen.X / 2f - location.X, 120f);
+        window.Font = _catalog.SystemFont;
+        window.RowWidth = (int)((across - 2f * WindowTextPadding.X) * (512f / 320f));
+        return window;
+    }
+
+    /// <summary>Where the speaker's name stands, from the box's left edge across and from its first line down, in the 512-by-448 frame.</summary>
+    private static readonly System.Numerics.Vector2 WindowSpeakerOffset = new(3f, -36f);
 
     /// <summary>Where the window's marker stands from the end of the last line, in the 512-by-448 frame.</summary>
     private static readonly System.Numerics.Vector2 WindowMarkerGap = new(8f, 8f);
@@ -3781,8 +3801,8 @@ public sealed class FieldMapState
                 Window = window;
                 call.Reference = window;
             },
-            ["xeno/util/Window.print([Ljava/lang/String;I)V"] = (_, call) => WindowOf(call)?.Print(Lines(call)),
-            ["xeno/util/Window.print(Ljava/lang/String;)V"] = (_, call) => WindowOf(call)?.Print(new[] { call.References[0] as string ?? "" }),
+            ["xeno/util/Window.print([Ljava/lang/String;I)V"] = (_, call) => Fit(WindowOf(call))?.Print(Lines(call)),
+            ["xeno/util/Window.print(Ljava/lang/String;)V"] = (_, call) => Fit(WindowOf(call))?.Print(new[] { call.References[0] as string ?? "" }),
             ["xeno/util/Window.clear()V"] = (_, call) => WindowOf(call)?.Clear(),
             ["xeno/util/Window.close()V"] = (_, call) => WindowOf(call)?.Close(),
             // The signal the player gave to the window: the retail's own getter takes it away as it reads it.
@@ -3960,7 +3980,19 @@ public sealed class FieldMapState
                 Defocus.ClipNear = call.Floats[0]; Defocus.ClipFar = call.Floats[1];
                 _portableField?.SetCameraPerspective(_shownField = _cameraFov, _shownNear = _cameraNear, _cameraFar);
             },
-            ["xeno/Camera.setMode(I)V"] = (_, call) => _cameraMode = call.Ints[0],
+            // Mode 0 hands the screen back to the place's own camera: place 230's tutorial shows the building through its
+            // script camera and returns to the field camera with "Now then, let's start the mission." (longplay 1148 s).
+            ["xeno/Camera.setMode(I)V"] = (_, call) =>
+            {
+                _cameraMode = call.Ints[0];
+                if (_cameraMode != 0 || !_scriptedCamera) return;
+                _scriptedCamera = false;
+                _cameraTransMove = null;
+                _cameraRotateMove = null;
+                _cameraViewMove = null;
+                _cameraFovMove = null;
+                UseCamera(_camera, snap: true);
+            },
             ["xeno/Camera.resetFog(I)V"] = (_, call) => { _fogs.Remove(call.Ints[0]); if (call.Ints[0] == _camera) ApplyFog(_camera); },
             ["xeno/Camera.change()V"] = (_, _) => { _scriptedCamera = true; ApplyScriptedCamera(); },
             ["xeno/Camera.changeID(III)V"] = (_, call) => { _scriptedCamera = false; UseCamera(call.Ints[0]); },

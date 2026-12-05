@@ -69,6 +69,18 @@ public sealed class FieldWindow
     /// <summary>The key the window waits for; zero when it waits for none.</summary>
     private int _wait;
 
+    /// <summary>
+    /// Whether the window waits because it is full, not because the message asks it to: the player's button lets it
+    /// scroll on without giving the script a signal.
+    /// </summary>
+    private bool _full;
+
+    /// <summary>The rows of laid-out text the window may hold before it waits for the player to read them.</summary>
+    private int _rowsAllowed = RowsShown;
+
+    /// <summary>The text of the message the window has not shown yet because the window filled before it.</summary>
+    private Part? _held;
+
     /// <summary>Whether the message has ended.</summary>
     private bool _ended;
 
@@ -104,6 +116,18 @@ public sealed class FieldWindow
 
     /// <summary>How high the window draws itself, as the retail's window names the height.</summary>
     public float Height { get; set; }
+
+    /// <summary>The rows of text the field's window shows at once.</summary>
+    public const int RowsShown = 3;
+
+    /// <summary>
+    /// The font the window's letters are laid out in; with it the window fills a row at a time, waits for the
+    /// button when it is full and then scrolls on. A window without one (the battle's) shows all it is given.
+    /// </summary>
+    public RetailFontMetrics? Font { get; set; }
+
+    /// <summary>How wide a row of the window's text may be, in the font's units.</summary>
+    public int RowWidth { get; set; } = 480;
 
     /// <summary>
     /// Shows a message: the lines the script names, with the retail's own codes in them. The window shows the text
@@ -143,7 +167,11 @@ public sealed class FieldWindow
         if (_wait == 0) return;
         // A page that waits for any key at all goes on with any key; a page that waits for the button waits for it.
         if (_wait != AnyKey && _wait != key) return;
-        Signal = _wait;
+        // A full window scrolls on to the rest of the message: the retail's place-230 tutorial holds "This place is
+        // an imaginary space…" at three rows with its marker, and after the button the fourth row scrolls in (1133 s).
+        if (_full) _rowsAllowed += RowsShown;
+        else Signal = _wait;
+        _full = false;
         _wait = 0;
         Take();
     }
@@ -169,9 +197,10 @@ public sealed class FieldWindow
     /// </summary>
     private void Take()
     {
-        while (_queue.Count > 0)
+        while (_held != null || _queue.Count > 0)
         {
-            Part part = _queue.Dequeue();
+            Part part = _held ?? _queue.Dequeue();
+            _held = null;
             switch (part.Kind)
             {
                 case "label": _speaker = part.Text; break;
@@ -180,8 +209,8 @@ public sealed class FieldWindow
                     _wait = part.Number;
                     _pages.Add(new Page(_speaker, _buffer.ConvertAll(Plain), part.Number));
                     return;
-                case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; break;
-                case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; _queue.Clear(); return;
+                case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; _rowsAllowed = RowsShown; break;
+                case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; _rowsAllowed = RowsShown; _queue.Clear(); return;
                 case "color":
                     if (_lineOpen && _buffer.Count > 0) _buffer[^1] += $"/[color({part.Text})]";
                     else _colours += $"/[color({part.Text})]";
@@ -193,13 +222,53 @@ public sealed class FieldWindow
                     break;
                 case "":
                     if (part.Text.Length == 0) break;
-                    if (_lineOpen && _buffer.Count > 0) _buffer[^1] += part.Text;
-                    else { _buffer.Add(_colours + part.Text); _lineOpen = true; }
-                    _colours = "";
+                    string text = part.Text;
+                    if (Font != null)
+                    {
+                        // The text goes in a word at a time until the next word would take the window past the rows it
+                        // may hold; the rest waits for the button.
+                        int fits = 0;
+                        while (fits < text.Length)
+                        {
+                            int next = text.IndexOfAny(WordEnds, fits);
+                            next = next < 0 ? text.Length : next + 1;
+                            if (Rows(text[..next]) > _rowsAllowed) break;
+                            fits = next;
+                        }
+                        if (fits < text.Length && (fits > 0 || _buffer.Count > 0))
+                        {
+                            if (fits > 0) Append(text[..fits]);
+                            _held = part with { Text = text[fits..] };
+                            _full = true;
+                            _wait = ConfirmKey;
+                            return;
+                        }
+                    }
+                    Append(text);
                     break;
                 default: break;
             }
         }
+    }
+
+    /// <summary>What ends a word of the message: a space, or the line's end within it.</summary>
+    private static readonly char[] WordEnds = { ' ', '\n' };
+
+    /// <summary>Adds text to the line the window is writing, or starts a line with it.</summary>
+    private void Append(string text)
+    {
+        if (_lineOpen && _buffer.Count > 0) _buffer[^1] += text;
+        else { _buffer.Add(_colours + text); _lineOpen = true; }
+        _colours = "";
+    }
+
+    /// <summary>The rows the window's text would be laid out in with <paramref name="more"/> written after it.</summary>
+    private int Rows(string more)
+    {
+        var lines = new List<string>(_buffer);
+        if (_lineOpen && lines.Count > 0) lines[^1] += more;
+        else lines.Add(_colours + more);
+        return MessageLayout.Layout(string.Join("\n", lines), Font!, RowWidth, int.MaxValue).Count;
     }
 
     /// <summary>A line of the window without its colour codes.</summary>
