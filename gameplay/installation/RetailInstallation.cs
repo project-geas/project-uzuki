@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 102;
+    public const int Schema = 103;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1592,6 +1592,24 @@ public sealed class RetailInstallation
         yield return ("battle_order_kind_2", Cut(stat, Map + 192, 0, 20, 24));
         yield return ("battle_order_glow", Cut(stat, Map + 216, 64, 28, 33));
         yield return ("battle_order_frame", Cut(stat, Map + 192, 32, 25, 29));
+        // The boost display (menuBoostObjDrawSel, menuBoostObjDrawCha), in the order strip's texture: its plate 94 by 32 at
+        // 154, 96; the tab over it, 24 by 14 at 128, 32; the frame round a member who may boost, 24 by 32 at 128, 0; and the
+        // frame round the boosted unit's face, 24 by 28 at 192, 32. The ring that turns behind a waiting boost is two
+        // quads with palette 0 (the map's), each the texels 16 to 45 across and 65 to 125 down, the left one turned half
+        // round: here one picture, the right half the texels and the left their half-turn.
+        yield return ("battle_boost_plate", Cut(stat, Map + 154, 96, 94, 32));
+        yield return ("battle_boost_tab", Cut(stat, Map + 128, 32, 24, 14));
+        yield return ("battle_boost_frame", Cut(stat, Map + 128, 0, 24, 32));
+        yield return ("battle_boost_held", Cut(stat, Map + 192, 32, 24, 28));
+        var half = Cut(atlas, Map + 16, 65, 29, 60);
+        var ring = new byte[58 * 60 * 4];
+        for (int y = 0; y < 60; y++)
+            for (int x = 0; x < 29; x++)
+            {
+                Buffer.BlockCopy(half.Pixels, (y * 29 + x) * 4, ring, (y * 58 + 29 + x) * 4, 4);
+                Buffer.BlockCopy(half.Pixels, ((59 - y) * 29 + 28 - x) * 4, ring, (y * 58 + x) * 4, 4);
+            }
+        yield return ("battle_boost_ring", new RasterImage(58, 60, RasterFormat.Rgba8, ring));
 
         // menuFontPut's letters: the character its table (at 0xa46af8, pointed to from 0xa3f7d8) holds at index i is the
         // 10-by-18 cell i of a 25-wide grid from texel 512 (menuFontEnvMake's slot 11, block 0x3880), coloured with the

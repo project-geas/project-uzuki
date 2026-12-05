@@ -2909,7 +2909,7 @@ public sealed class BattleSession
         for (int row = 0; row < Installation.RetailInstallation.BattleStatusIconRows; row++)
             for (int column = 0; column < Installation.RetailInstallation.BattleStatusIconColumns; column++) yield return $"battle_status_{column}_{row}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
-        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
+        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame", "battle_boost_plate", "battle_boost_tab", "battle_boost_frame", "battle_boost_held", "battle_boost_ring" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
         foreach (string name in RetailMenuScreen.Pictures()) yield return name;
@@ -3116,6 +3116,35 @@ public sealed class BattleSession
             }
             else Put("battle_order_frame", faceX - 2, faceY - 2, 24, 28);
             slot++;
+        }
+        // The boost display (menuBoostObjDraw) at 260, 404. A unit waiting in the boost slot shows over the plate: a ring
+        // behind it, 60 across, about 310, 382, turned 2 degrees back each step (menuBoostObj), its face 40 across and 34
+        // up in the frame. Otherwise, while R1 or R2 is held (menuBoostDisp), the plate, its tab 36 across and 20 up, and
+        // each member who may boost: its face at 12, 38 or 64 across and 28, 56 or 28 up, in a frame of its button's colour
+        // (the square's 0x60, 0, 0x60; the triangle's 0, 0x60, 0; the circle's 0x60, 0, 0).
+        const int BoostX = 260, BoostY = 404;
+        string OrderFace(BattleCombatant unit) =>
+            unit.CharacterId is >= 1 and <= 12 && _party.Contains(unit) ? $"battle_order_face_{unit.CharacterId - 1}" : $"battle_order_kind_{unit.Kind}";
+        if (_boosted is { } waiting)
+        {
+            _statusQuads.Add(new PortableScreenQuad("battle_boost_ring", new System.Numerics.Vector2((BoostX + 50 - 30) * Across, (BoostY - 22 - 30) * Down),
+                new System.Numerics.Vector2(60 * Across, 60 * Down), RotationRadians: -0.0349f * (_statusFrame / 2) % (2f * MathF.PI)));
+            Put("battle_boost_plate", BoostX, BoostY, 94, 32);
+            Put(OrderFace(waiting), BoostX + 40, BoostY - 34, 20, 24);
+            Put("battle_boost_held", BoostX + 38, BoostY - 36, 24, 28);
+        }
+        else if (BoostHeld && !entering)
+        {
+            Put("battle_boost_plate", BoostX, BoostY, 94, 32);
+            Put("battle_boost_tab", BoostX + 36, BoostY - 20, 24, 14);
+            int[] boostDx = { 12, 38, 64 }, boostDy = { -28, -56, -28 };
+            var boostTints = new[] { new System.Numerics.Vector4(0.75f, 0f, 0.75f, 1f), new System.Numerics.Vector4(0f, 0.75f, 0f, 1f), new System.Numerics.Vector4(0.75f, 0f, 0f, 1f) };
+            for (int place = 0; place < Math.Min(3, _party.Count); place++)
+            {
+                if (!CanBoost(_party[place])) continue;
+                Put(OrderFace(_party[place]), BoostX + boostDx[place], BoostY + boostDy[place], 20, 24);
+                Put("battle_boost_frame", BoostX + boostDx[place] - 2, BoostY + boostDy[place] - 4, 24, 32, boostTints[place]);
+            }
         }
         // The line to the target (menuTgtLineDisp, menuSelLine): from 128 across and 4 above the map's top, 58 to the left,
         // then down to the middle of the target's triangle, a pixel wide, in green while the target can be reached.
