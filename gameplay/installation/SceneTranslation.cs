@@ -584,6 +584,12 @@ public sealed class SceneTranslation
             && (arguments[0].Expression is JsonObject { } literal && literal["i"] is JsonValue written ? Flow.Number(written) : flow.NumberOf(arguments[0].Expression, flow.Steps)) is >= 0 and var part)
             _stageParts.Add(part);
 
+        // An object numbered below 0x1000 is one of the map's own units (Unit_CreateUwamono): its part of the map is
+        // kept apart, for the field to stand it where the part is and to take the part away when it breaks.
+        if (type == "xeno/Uwamono" && name == "<init>" && descriptor.StartsWith("(IS", StringComparison.Ordinal) && arguments.Length >= 2
+            && (arguments[0].Expression is JsonObject { } unitLiteral && unitLiteral["i"] is JsonValue unitWritten ? Flow.Number(unitWritten) : flow.NumberOf(arguments[0].Expression, flow.Steps)) is > 0 and < 0x1000 and var unitPart)
+            _stageParts.Add(unitPart);
+
         // Chr.talkto and Chr.touchto bind a stage method by constant name.
         if (signature is "xeno/Chr.talkto(Ljava/lang/String;)V" or "xeno/Chr.touchto(Ljava/lang/String;)V"
             && arguments.Length == 1 && arguments[0].Constant is { Length: > 0 } handler && _interactionSet.Add(handler))

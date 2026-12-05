@@ -312,9 +312,21 @@ public static class RetailModel
         // coordinates cross from one copy of its window into the next, and each piece is drawn from the window itself.
         foreach (var surface in list)
             if (surface.WrapU || surface.WrapV) CutAtWindows(surface);
+        // Where each part kept apart stands (GetPartsPos): its matrix's translation, and its turn about y from the
+        // matrix's third row (atan2 of its x and z).
+        var places = new SortedDictionary<int, (Vector3 Position, float Yaw)>();
+        if (apartParts != null)
+            foreach (int part in apartParts)
+            {
+                int at = Word(model, PartMatrices) + part * 64;
+                if (part < 0 || at < 0 || at + 64 > model.Length || !groups.Any(group => group.Part == part)) continue;
+                places[part] = (new Vector3(Float(model, at + 0x30), Float(model, at + 0x34), Float(model, at + 0x38)),
+                    MathF.Atan2(Float(model, at + 0x20), Float(model, at + 0x28)));
+            }
         return new Model(groups, list, samples, bindings, lowest)
         {
             Bounds = new Vector4(Float(model, ModelBounds), Float(model, ModelBounds + 4), Float(model, ModelBounds + 8), Float(model, ModelBounds + 12)),
+            PartPlaces = places,
         };
     }
 
@@ -727,6 +739,9 @@ public static class RetailModel
         /// (nmlModelCalcSpecularClip).
         /// </summary>
         public Vector4 Bounds { get; init; }
+
+        /// <summary>Where each part kept apart stands: its place and its turn about y in radians (GetPartsPos).</summary>
+        public IReadOnlyDictionary<int, (Vector3 Position, float Yaw)> PartPlaces { get; init; } = new Dictionary<int, (Vector3, float)>();
 
         public Model(IReadOnlyList<Group> groups, IReadOnlyList<Surface> surfaces, int samples, IReadOnlyList<RetailJoint.JointTransform> bindings, int boneBase)
         {

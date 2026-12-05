@@ -106,6 +106,9 @@ public sealed class FieldMapState
     /// <summary>The value the place's map typically shows (<see cref="RetailFog.Shade"/>), which its fog is fitted to.</summary>
     private float _mapShade = 0.5f;
     private readonly Dictionary<int, int[]> _mapGroups = new();
+
+    /// <summary>Where each part of the map kept apart stands, and its turn about y in degrees (GetPartsPos).</summary>
+    private readonly Dictionary<int, (Vector3 Position, float Yaw)> _mapPartPlaces = new();
     private readonly Dictionary<string, Dictionary<int, int[]>> _actorGroups = new();
     private readonly HashSet<int> _hiddenMapGroups = new();
     private bool _mapVisible = true;
@@ -3042,7 +3045,7 @@ public sealed class FieldMapState
     /// <summary>The number the retail knows the model of its own trigger by: the trigger is taken away without a word.</summary>
     private const int TriggerModel = 0x7012;
 
-    /// <summary>The frames the retail's broken crate is still drawn for.</summary>
+    /// <summary>The frames the retail's broken crate is still drawn for before it is hidden.</summary>
     private const int CrateFrames = 3;
 
     /// <summary>The frames the retail's broken trap is still drawn for.</summary>
@@ -3089,20 +3092,46 @@ public sealed class FieldMapState
             if (parts != CrateParts) continue;
             if (!actor.Broken)
             {
-                // The object is broken: the place's script is told of it with the number the script gave the object.
+                // The crate is broken (MAP_updateUnitKoware): it bursts into its effect where it stands, its own effects
+                // are taken away, and the place's script is told of it with the number the script gave it.
                 actor.Broken = true;
+                actor.Count = 0;
+                BurstTrap(actor, actor.GetArgument(TrapEffectSlot, 4));
+                ClearUnitEffects(actor);
                 int call = actor.GetArgument(CallSlot, 2);
                 if (call != -1) Script?.Break(call);
-                // The engine takes the broken crate away itself.
-                actor.Frames = CrateFrames;
-            }
-            if (actor.Frames > 0)
-            {
-                actor.Frames--;
                 continue;
             }
-            if (actor.Frames < 0) continue;
-            actor.Gone = true;
+            // It is drawn for three frames more, then hidden, its part of the map with it (nmlModelSetPartsVisible), and
+            // taken away once its frames (0x3c) are counted.
+            if (!tick) continue;
+            actor.Count++;
+            if (actor.Count >= CrateFrames && actor.Visible)
+            {
+                actor.Visible = false;
+                if (actor.ModelId is > 0 and < MapUnitLimit && _mapPartPlaces.ContainsKey(actor.ModelId)) SetStageVisible(actor.ModelId, false);
+            }
+            if (actor.Count > actor.GetArgument(TrapFramesSlot, 4)) actor.Gone = true;
+        }
+    }
+
+    /// <summary>The objects numbered below this are the map's own units, each standing for a part of the map (Unit_CreateUwamono).</summary>
+    private const int MapUnitLimit = 0x1000;
+
+    /// <summary>
+    /// A crate's set-up (InitMapKoware, GetPartsSize): one the script gave no effect bursts into its kind's (the size
+    /// table's word at 0x24); one of the map's own units stands where its part of the map does (GetPartsPos).
+    /// </summary>
+    private void SetUpCrate(FieldActor actor)
+    {
+        int kind = actor.GetArgument(SerialSlot, 2);
+        _breakableSizes ??= _catalog?.BreakableSizes() ?? Array.Empty<(int, Vector3)>();
+        var traps = _catalog?.BreakableTraps() ?? Array.Empty<(int Hits, int Effect)>();
+        if (actor.GetArgument(TrapEffectSlot, 4) == -1 && kind >= 0 && kind < traps.Length) actor.SetArgument(TrapEffectSlot, traps[kind].Effect, 4);
+        if (actor.ModelId is > 0 and < MapUnitLimit && _mapPartPlaces.TryGetValue(actor.ModelId, out var place))
+        {
+            actor.Position = place.Position;
+            actor.Turn = new Vector3(0f, place.Yaw, 0f);
         }
     }
 
@@ -3121,10 +3150,10 @@ public sealed class FieldMapState
     /// <summary>The effect a trap the script finishes with bursts into, whatever its kind.</summary>
     private const int TrapPuffEffect = 0x259;
 
-    /// <summary>The kind of the trap set-up's own records begin at: models 0x7001 to 0x7004 the first four, the rest the fifth.</summary>
     /// <summary>The frames a hit enemy stands in its damage (Enemy_Damage_Explosion), and the stun a burn adds (+0x4e).</summary>
     private const int EnemyDamageFrames = 30, EnemyBurnFrames = 300;
 
+    /// <summary>The kind of the trap set-up's own records begin at: models 0x7001 to 0x7004 the first four, the rest the fifth.</summary>
     private const int TrapKinds = 127, OtherTrapKind = TrapKinds + 4;
 
     /// <summary>
@@ -4177,6 +4206,9 @@ public sealed class FieldMapState
         Defocus = new DefocusState();
         ApplyFade();
         _points = Points(catalog, found.Map);
+        // Where the map's own units stand, for the script's objects of them to stand there as it makes them.
+        _mapPartPlaces.Clear();
+        foreach (var (part, stands) in catalog.MapParts(found.Map)) _mapPartPlaces[part] = stands;
         // The faces the place loads are the faces of its characters.
         _faces.Clear();
         foreach (var (character, face) in found.Faces) _faces[character] = face;
@@ -5294,6 +5326,13 @@ public sealed class FieldMapState
         // char/pc/* in models.json); only object-range ids (>= 0x5000, obj/*) carry a drawn map-object model.
         // Unit_CreateUwamono loads no model of its own for the item boxes and their contents (0x7000 to 0x7013): the
         // box routine draws those (place 260's gold bag, 0x700b, stays unseen in its closed box).
+        // An object numbered below 0x1000 is the map's own unit for that part: a second object of the same number finds
+        // the unit the first one did (Unit_CreateUwamono searches the map's units for it), so both are one object.
+        if (id is > 0 and < MapUnitLimit && _loaded.FirstOrDefault(held => held.Actor.Breakable && held.Actor.ModelId == id).Actor is { } shared)
+        {
+            _cast[peer] = shared;
+            return;
+        }
         string? model = id >= 0x5000 && id is not (>= 0x7000 and <= 0x7013) ? _catalog?.Model(id) : null;
         var actor = new FieldActor { Model = model ?? "", ModelId = id, Serial = _cast.Count + 1, Breakable = true };
         _cast[peer] = actor;
@@ -5310,6 +5349,8 @@ public sealed class FieldMapState
         {
             var position = new Vector3(SceneScript.Number(peer, "px"), SceneScript.Number(peer, "py"), SceneScript.Number(peer, "pz"));
             var turn = new Vector3(SceneScript.Number(peer, "rx"), SceneScript.Number(peer, "ry"), SceneScript.Number(peer, "rz"));
+            // An object numbered below 0x1000 is one of the map's own units (Unit_CreateUwamono finds the unit the map
+            // made for that part, 0x47ad20), and stands where its part of the map does.
             actor.Position = position;
             actor.Turn = turn;
             // The retail's trap set-up hides a trap of model 0x7000 or 0x7012 and makes it one the shot cannot aim at (the
@@ -5322,6 +5363,7 @@ public sealed class FieldMapState
                 if (actor.ModelId == TriggerModel) actor.SetArgument(ShapeSlot, 1, 0);
             }
             else if (actor.Breakable && actor.GetArgument(PartsSlot, 2) == TrapParts && actor.ModelId is not (>= 0x7014 and <= 0x7032)) SetUpTrap(actor);
+            else if (actor.Breakable && actor.GetArgument(PartsSlot, 2) == CrateParts) SetUpCrate(actor);
             if (actor.Model.Length == 0 && UwamonoModel(actor) is { Length: > 0 } drawn) actor.Model = drawn;
             // An object the disc holds no model of is there, but there is nothing of it to draw.
             if (actor.Model.Length == 0) continue;

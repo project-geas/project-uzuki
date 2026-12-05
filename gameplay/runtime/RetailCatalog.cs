@@ -283,6 +283,23 @@ public sealed class RetailCatalog : IDisposable
         : Array.Empty<(int, int)>();
 
     /// <summary>
+    /// Where each part of a map kept apart stands, by its number: its place and its turn about y in degrees; empty for a
+    /// map with none, and before schema 88.
+    /// </summary>
+    public Dictionary<int, (System.Numerics.Vector3 Position, float Yaw)> MapParts(string map)
+    {
+        var parts = new Dictionary<int, (System.Numerics.Vector3, float)>();
+        if (InstalledPath($"map/{map}/parts") is not { } path) return parts;
+        foreach (var line in File.ReadAllLines(path))
+        {
+            var fields = line.Split('\t');
+            var at = fields[1].Split(' ').Select(word => float.Parse(word, CultureInfo.InvariantCulture)).ToArray();
+            parts[int.Parse(fields[0], CultureInfo.InvariantCulture)] = (new System.Numerics.Vector3(at[0], at[1], at[2]), float.Parse(fields[2], CultureInfo.InvariantCulture));
+        }
+        return parts;
+    }
+
+    /// <summary>
     /// The radius each type of field enemy is touched within (matumoto/enemy.dat's float at 0x1c of each type's record), in
     /// metres; empty before schema 87.
     /// </summary>

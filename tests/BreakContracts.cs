@@ -90,14 +90,15 @@ public partial class BreakContracts : Node
             if (door.Broken || door.Gone)
                 throw new InvalidOperationException("The place 140's door was broken by the flag that breaks a crate.");
 
-            // The engine takes the broken crate of the retail away itself, after the frames the retail counts.
+            // The engine takes the broken crate of the retail away itself, after the frames the retail counts: its word at 0x3c,
+            // thirty a second (MAP_updateUnitKoware).
             var other = crates.First(actor => actor.GetArgument(48, 2) == 1);
             other.SetArgument(0, 2, 2);
             other.SetArgument(4, 1, 1);
             await Settle();
             if (other.Gone)
                 throw new InvalidOperationException("The broken crate was taken away before the retail's own count of frames.");
-            await Settle(3);
+            for (int frame = 0; frame < other.GetArgument(0x3c, 4) * 2 + 6; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!other.Gone)
                 throw new InvalidOperationException("The broken crate was not taken away after the retail's own count of frames.");
 

@@ -409,7 +409,9 @@ public partial class FieldContracts : Node
             // The shot is the player's from the places before (Runtime.setShootFlag, setShootRange), which the sweep has left off.
             field.State.ShootEnabled = true;
             field.State.ShootRange = 5f;
-            field.Field.Actors[field.PlayerNode].Position = new Vector3(crate.Position.X + 1.5f, crate.Position.Y, crate.Position.Z);
+            // The player stands on the side away from the door the map's own unit 158 makes, which is nearer the crate's
+            // other side.
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(crate.Position.X, crate.Position.Y, crate.Position.Z + 1.5f);
             for (int frame = 0; frame < 10; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             if (field.AimTarget != crate)
                 throw new InvalidOperationException($"The player beside crate {crate.Serial} should aim at it, not at {field.AimTarget?.Serial.ToString() ?? "nothing"} (shot {field.State.ShootEnabled}, range {field.State.ShootRange}, height {field.State.ShootHeightCheck}, control {field.HasControl}, crate at {crate.Position} visible {crate.Visible} kind {crate.GetArgument(2, 2)} word {crate.GetArgument(0x44, 4)}).");

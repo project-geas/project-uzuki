@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 87;
+    public const int Schema = 88;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -787,10 +787,11 @@ public sealed class RetailInstallation
                     // The field's aim cursor (DrawActiveCursol): 0x2e2 round what can be shot, 0x2e3 round the aimed one.
                     effects.Add(0x2e2);
                     effects.Add(0x2e3);
-                    // The traps' bursts (the trap set-up's records from kind 127 on, the word at 0x24) and the puff of one the
+                    // The bursts of the objects the player breaks (the size table's word at 0x24: the crates' kinds, which
+                    // GetPartsSize gives them, and the trap set-up's records from kind 127 on) and the puff of a trap the
                     // script finishes with (0x259); an enemy's hits: the screen's word of a burn, a stun or a seal (0x2e5,
                     // 0x2e4, 0x2e6) and the hit on the enemy itself (0x2e0, 0x2df, 0x2e1).
-                    for (uint kind = 127; kind < 256; kind++)
+                    for (uint kind = 0; kind < 256; kind++)
                     {
                         byte[] record = executable.Data(0x36e000 + kind * 0x30, 0x30);
                         if (record[0] is not (1 or 2)) break;
@@ -1068,6 +1069,15 @@ public sealed class RetailInstallation
         foreach (var surface in surfaces)
             if (plain.Contains(surface.TextureName)) surface.TextureName = "";
         using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(map, surfaces).Write(output);
+        // Where the parts kept apart stand, a line each: the part, its place and its turn about y in degrees. The retail
+        // stands a unit of the map's own (an object numbered below 0x1000) where its part is (GetPartsPos).
+        if (model.PartPlaces.Count > 0)
+        {
+            string parts = $"map/{map}/parts.txt";
+            File.WriteAllLines(Path.Combine(stage, parts), model.PartPlaces.Select(place => FormattableString.Invariant(
+                $"{place.Key}\t{place.Value.Position.X} {place.Value.Position.Y} {place.Value.Position.Z}\t{place.Value.Yaw * 180f / MathF.PI}")));
+            files[$"map/{map}/parts"] = parts;
+        }
     }
 
     /// <summary>
