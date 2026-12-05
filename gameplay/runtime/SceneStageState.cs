@@ -433,6 +433,7 @@ public sealed class SceneStageState
         _portableField.ControlEnabled = false;
         _portableField.PrepareEnvironment();
         _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+        _fog = null;
         _portableField.SetCameraPerspective(DefaultField, _cameraNear, _cameraFar);
         Defocus = new DefocusState();
         ApplyCamera();
@@ -698,7 +699,7 @@ public sealed class SceneStageState
             _portableField.SetCameraPerspective(_activeCamera.Field, _cameraNear, _cameraFar);
         };
         natives["xeno/Camera.setFog(IFFFFIIII)V"] = (_, call) => SetFog(call);
-        natives["xeno/Camera.resetFog(I)V"] = (_, _) => _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f);
+        natives["xeno/Camera.resetFog(I)V"] = (_, _) => { _fog = null; _portableField.SetDepthFog(new Rgba32(0, 0, 0, 255), 100000f, 200000f); };
         // The camera's smooth moves: the points it passes, and the times it passes them at.
         natives["xeno/Camera.transSPL([FI)V"] = (scene, call) => ResolveCamera(call.This).TransMove = Spline(call.References[0] as float[], scene.Tick);
         natives["xeno/Camera.transSPL([FIII)V"] = (scene, call) => ResolveCamera(call.This).TransMove = Spline(call.References[0] as float[], scene.Tick);
@@ -1669,7 +1670,7 @@ public sealed class SceneStageState
     /// <summary>
     /// Gives each character and each face the share of its highlights the retail gives it for how large it draws on the
     /// screen (<see cref="HighlightNone"/>): a face, a small model of its own, loses its highlights at a few metres where
-    /// the body it rides on keeps them.
+    /// the body it rides on keeps them. Fog fades them further, by as much as it covers the model's centre.
     /// </summary>
     private void FadeHighlights()
     {
@@ -1693,6 +1694,9 @@ public sealed class SceneStageState
             float depth = -Vector3.Dot(centre - view.Position, view.Forward);
             float share = depth <= view.Near ? 1f
                 : Math.Clamp((HighlightScale * HighlightNone * bounds.W * size / (depth * lens) - HighlightNone) / (HighlightFull - HighlightNone), 0f, 1f);
+            // In fog the highlights fade with the share of the model the fog leaves (nmlModelEntry: the strength is
+            // multiplied by the GS fog value at the model's centre, F/255).
+            if (_fog is { } fog) share *= 1f - fog.Density(MathF.Max(depth, view.Near));
             if (_highlights.TryGetValue(actor, out float given) && MathF.Abs(given - share) < 1e-3f) return;
             if (_portableField.SetActorSpecular(actor, share)) _highlights[actor] = share;
         }
@@ -1998,7 +2002,15 @@ public sealed class SceneStageState
         else _playFrame = MathF.Min(_playFrame + _playSpeed, _playEnd);
     }
 
-    private void SetFog(NativeCall call) => RetailFog.Of(call).Apply(_portableField, _stageMaps.TryGetValue(Map, out var map) ? map.Shade : 0.5f);
+    private void SetFog(NativeCall call)
+    {
+        var fog = RetailFog.Of(call);
+        _fog = fog.Shown ? fog : null;
+        fog.Apply(_portableField, _stageMaps.TryGetValue(Map, out var map) ? map.Shade : 0.5f);
+    }
+
+    /// <summary>The scene's fog, while it has one.</summary>
+    private RetailFog? _fog;
 
     private void SetStageVisible(int group, bool visible)
     {
