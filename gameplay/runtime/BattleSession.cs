@@ -2167,7 +2167,25 @@ public sealed class BattleSession
         // calcStatAtk: the technique's status, unless its record spares the target's kind, takes when the target may hold
         // it and a roll of a hundred (from one) comes within its chance, twice as likely against a target holding group
         // 1's 0x8.
+        // An attack command (unitCmdAtk) names a weapon slot: an enemy's is none (cmdThinksetSub's −1), a member's its
+        // first (keyCmd2wno), none when that slot is empty. With a slot, a unit flagged 0x40 or of characters 0xbb to
+        // 0xc2 strikes with the slot's attribute when its weapon carries a status; anyone else only when the technique
+        // asks (halfword 2's 0x4000), with the weapon's own technique's status for 0x2000 and otherwise the attribute's.
         var status = units.Status(technique);
+        var (weapon, attribute) = _party.Contains(attacker) ? units.WeaponSlot(attacker.CharacterId, 0) : (0, 0);
+        if (weapon != 0)
+        {
+            int source = units.StatusSource(technique);
+            bool special = ((attacker.Record?.Flags ?? 0) & 0x40) != 0 || attacker.CharacterId is >= 0xbb and < 0xc3;
+            if (special ? units.WeaponStatus(weapon).Status : (source & 0x4000) != 0)
+            {
+                if (!special && (source & 0x2000) != 0)
+                    status = units.Status(units.WeaponStatus(weapon).Technique) with
+                    { SparesBiological = status.SparesBiological, SparesGnosis = status.SparesGnosis, SparesMechanical = status.SparesMechanical };
+                else if (units.Attribute(attribute) is { } given)
+                    status = status with { Group = given.Group, Chance = given.Chance, Bits = given.Bits };
+            }
+        }
         int kind = target.Record?.Flags ?? 0;
         bool spared = (kind & 0x4000) != 0 && status.SparesBiological || (kind & 0x2000) != 0 && status.SparesGnosis
             || (kind & 0x1000) != 0 && status.SparesMechanical;

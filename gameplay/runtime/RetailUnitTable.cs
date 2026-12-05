@@ -323,6 +323,51 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// Where an ordinary attack with technique <paramref name="technique"/> takes its status from (calcStatAtk reads its
+    /// record's halfword 2): 0x4000 the weapon slot's, then 0x2000 from the weapon's own technique rather than the slot's
+    /// attribute.
+    /// </summary>
+    public int StatusSource(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? BitConverter.ToUInt16(_data, at + 2) & 0x6000 : 0;
+    }
+
+    /// <summary>
+    /// Character <paramref name="character"/>'s default weapon slot <paramref name="slot"/> (dataDefEquipGet, 6 bytes a
+    /// slot): its weapon (halfword 0) and the attribute set on it (halfword 4), which the battle copies to calcUP's 0x5e
+    /// and 0x6a.
+    /// </summary>
+    public (int Weapon, int Attribute) WeaponSlot(int character, int slot)
+    {
+        int at = Section(17) + (character - 1) * 32 + 6 * slot;
+        if (character < 1 || slot is < 0 or > 2 || Section(17) <= 0 || at + 6 > _data.Length) return (0, 0);
+        return (BitConverter.ToInt16(_data, at), BitConverter.ToInt16(_data, at + 4));
+    }
+
+    /// <summary>
+    /// Weapon <paramref name="weapon"/>'s own technique (its record's halfword 0x14) and whether it carries a status
+    /// (byte 0x10, calcAttWpnChk).
+    /// </summary>
+    public (int Technique, bool Status) WeaponStatus(int weapon)
+    {
+        int at = Section(7) + (weapon - 1) * 32;
+        if (weapon < 1 || Section(7) <= 0 || at + 32 > _data.Length) return (0, false);
+        return (BitConverter.ToInt16(_data, at + 0x14), _data[at + 0x10] != 0);
+    }
+
+    /// <summary>
+    /// The status attribute <paramref name="attribute"/> sets (dataAttGet: the table's word 10, 14 bytes an attribute):
+    /// its group (byte 2), chance (byte 3) and bits (halfword 4); null for none.
+    /// </summary>
+    public (int Group, int Chance, int Bits)? Attribute(int attribute)
+    {
+        int at = Section(10) + (attribute - 1) * 14;
+        if (attribute < 1 || Section(10) <= 0 || at + 14 > Section(11)) return null;
+        return ((sbyte)_data[at + 2], (sbyte)_data[at + 3], BitConverter.ToUInt16(_data, at + 4));
+    }
+
+    /// <summary>
     /// The statuses unit <paramref name="number"/> cannot be given, a mask for each group (its record's halfwords from
     /// 0x24, which the battle copies to calcUP and calcStatProtectGet reads).
     /// </summary>
