@@ -1584,6 +1584,25 @@ public sealed class BattleSession
                         if (UnitOf(number) != null) largest = Math.Max(largest, UnitParameter(number, 13));
                     context.Set(call.Ints[0], largest);
                 },
+                // STAT_GET, STAT_SET and STAT_RESET (cmdStatGet, cmdStatSet, cmdStatReset): a group's statuses of a unit
+                // among a mask (calcStatGet) into a register, giving it a group's bits as timed statuses (calcStatSet,
+                // the register taking whether they took), and taking them away (calcStatReset).
+                ["think/STAT_GET(IIII)V"] = (_, call) =>
+                {
+                    int group = context!.Value(call.Ints[1]), mask = context.Value(call.Ints[2]);
+                    context.Set(call.Ints[0], UnitOf(context.Value(call.Ints[3])) is { } unit && group is >= 0 and < 8
+                        ? (unit.Statuses[group] | unit.LastingStatuses[group]) & mask & 0xffff : 0);
+                },
+                ["think/STAT_SET(IIII)V"] = (_, call) =>
+                {
+                    int group = context!.Value(call.Ints[1]), bits = context.Value(call.Ints[2]);
+                    context.Set(call.Ints[0], UnitOf(context.Value(call.Ints[3])) is { } unit && group is >= 0 and < 9 && SetStatus(unit, group, bits) ? 1 : 0);
+                },
+                ["think/STAT_RESET(III)V"] = (_, call) =>
+                {
+                    int group = context!.Value(call.Ints[0]), bits = context.Value(call.Ints[1]);
+                    if (UnitOf(context.Value(call.Ints[2])) is { } unit && group is >= 0 and < 9) ResetStatus(unit, group, bits);
+                },
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
                 ["think/LIGHT_AMB(III)V"] = (_, call) => Light = Light with { Ambient = Hundredths(call, 0) },
                 ["think/LIGHT_COL(IIII)V"] = (_, call) => Light = Light with { Colours = Replaced(Light.Colours, context!.Value(call.Ints[0]), Hundredths(call, 1)) },
@@ -2138,13 +2157,19 @@ public sealed class BattleSession
         // defence by quarters first: Phys Atk Down (group 0's 0x100, or group 4's 0x1000) and Phys Def Down (group 0's
         // 0x80, or group 4's 0x400) take a quarter off, Ether Atk Down (group 1's 0x800) too; the attacker's Focus Ether
         // Atk (group 3's 0x20) adds a quarter to its ether attack and takes one off the target's ether defence, its Focus
-        // Ether Def (0x10) the other way round. (Group 7's enemy scalings are not modelled.)
+        // Ether Def (0x10) the other way round. Then a target holding group 7's 0x4000 or 0x2000 adds a quarter of its
+        // ether defence or vitality for each fallen unit on its side (calcDeadUnitNum, the EE's three-operand mult), and
+        // an attacker holding group 7's 0x400 strikes harder the less HP it has: strength × (14 − HP ÷ (MaxHP ÷ 10)) ÷ 4.
         int strength = from.Strength, vitality = to.Vitality, etherAttack = from.EtherAttack, etherDefence = to.EtherDefense;
         if (Holds(attacker, 0, 0x100) || Holds(attacker, 4, 0x1000)) strength -= strength / 4;
         if (Holds(target, 0, 0x80) || Holds(target, 4, 0x400)) vitality -= vitality / 4;
         if (Holds(attacker, 1, 0x800)) etherAttack -= etherAttack / 4;
         if (Holds(attacker, 3, 0x20)) { etherAttack += etherAttack / 4; etherDefence -= etherDefence / 4; }
         else if (Holds(attacker, 3, 0x10)) { etherAttack -= etherAttack / 4; etherDefence += etherDefence / 4; }
+        int fallen = (_party.Contains(target) ? _party : _enemies).Count(unit => !unit.Alive);
+        if (Holds(target, 7, 0x4000)) etherDefence += etherDefence / 4 * fallen;
+        if (Holds(target, 7, 0x2000)) vitality += vitality / 4 * fallen;
+        if (Holds(attacker, 7, 0x400) && attacker.MaxHp / 10 != 0) strength = strength * (14 - attacker.Hp / (attacker.MaxHp / 10)) / 4;
         int damage;
         if (units.Special(technique)) damage = 5 * etherAttack * power / 20 - 4 * (etherDefence + target.Equipment.EtherDefence);
         else
