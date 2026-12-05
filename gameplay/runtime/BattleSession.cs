@@ -790,6 +790,9 @@ public sealed class BattleSession
     /// <summary>The HP each member has lost to strikes still on their way, which its panel keeps showing.</summary>
     private readonly Dictionary<BattleCombatant, int> _unstruck = new();
 
+    /// <summary>The HP and EP each member's panel shows, which move toward the member's own.</summary>
+    private readonly Dictionary<BattleCombatant, (float Hp, float Ep)> _panelShown = new();
+
     /// <summary>Whether an enemy's think code is choosing its turn, whose messages wait for the turn to come up.</summary>
     private bool _enemyThinking;
 
@@ -1359,6 +1362,7 @@ public sealed class BattleSession
         _moves.Clear();
         _shows.Clear();
         _unstruck.Clear();
+        _panelShown.Clear();
         _messagesHeld = 0;
         _showFrames = 0;
         _motions.Clear();
@@ -1729,6 +1733,7 @@ public sealed class BattleSession
         _entryFrames = 0;
         _shows.Clear();
         _unstruck.Clear();
+        _panelShown.Clear();
         _messagesHeld = 0;
         _showFrames = 0;
         _resultPending = false;
@@ -2290,6 +2295,20 @@ public sealed class BattleSession
             _overlay?.Hide();
         }
         _statusFrame++;
+        // menuStatObj: each panel's figures move an eighth of the way to the member's HP and EP each step of 30 a second,
+        // and stand on them once within half; the digits drop the fraction. The longplay's Shion counts 102, 99, 96, 94
+        // ... and holds 81 five steps before 80 (2157.6 s).
+        foreach (var member in _party)
+        {
+            float hp = Math.Min(member.MaxHp, member.Hp + _unstruck.GetValueOrDefault(member)), ep = member.Ep;
+            var (shownHp, shownEp) = _panelShown.TryGetValue(member, out var was) ? was : (hp, ep);
+            if ((_statusFrame & 1) == 0)
+            {
+                shownHp = MathF.Abs(hp - shownHp) < 0.5f ? hp : shownHp + (hp - shownHp) * 0.125f;
+                shownEp = MathF.Abs(ep - shownEp) < 0.5f ? ep : shownEp + (ep - shownEp) * 0.125f;
+            }
+            _panelShown[member] = (shownHp, shownEp);
+        }
         if (_panelWait > 0) _panelWait--;
         else
         {
@@ -2351,10 +2370,11 @@ public sealed class BattleSession
             Put("battle_label_ep", x + 48, y + 16, 18, 12);
             Put("battle_label_ap", x + 48, y + 34, 18, 12);
             Put("battle_label_bg", x + 48, y + 50, 18, 12);
-            Number(Math.Min(member.MaxHp, member.Hp + _unstruck.GetValueOrDefault(member)), 4, false, x + 66, y);
+            var (panelHp, panelEp) = _panelShown.TryGetValue(member, out var panel) ? panel : (member.Hp, member.Ep);
+            Number((int)panelHp, 4, false, x + 66, y);
             Put("battle_slash", x + 118, y + 2, 8, 16);
             Number(member.MaxHp, 4, true, x + 126, y + 2);
-            Number(member.Ep, 2, false, x + 90, y + 17);
+            Number((int)panelEp, 2, false, x + 90, y + 17);
             Put("battle_slash", x + 118, y + 19, 8, 16);
             Number(member.MaxEp, 2, true, x + 126, y + 19);
             int ap = _apUnshown is { } held && held.Member == member ? member.Ap - held.Ap : member.Ap;
