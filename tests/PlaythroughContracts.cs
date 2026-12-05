@@ -267,24 +267,21 @@ public partial class PlaythroughContracts : Node
             await Frames(3);
             if (field.Jump != null)
                 throw new InvalidOperationException($"Place 230 bounced immediately on spawn to {field.Jump}.");
-            for (int step = 0; step < 60 && field.Window is { Open: true }; step++)
+            // The lab's intro talks and asks (its menus are answered with their first item) until the player has control.
+            for (int step = 0; step < 3000 && !(field.HasControl && field.Window is not { Open: true }); step++)
             {
-                if (field.Window.Waiting)
-                {
-                    Input.ParseInputEvent(new InputEventAction { Action = "ps_circle", Pressed = true });
-                    await Frames(1);
-                    Input.ParseInputEvent(new InputEventAction { Action = "ps_circle", Pressed = false });
-                }
-                await Frames(1);
+                if (field.Menu is { Ended: false, Items.Count: > 0 } menu) menu.Choose();
+                else if (field.Window is { Open: true, Waiting: true }) field.Press(FieldWindow.ConfirmKey);
+                await Frames(2);
             }
             // Find a non-zero floor group triangle in MC_VOK23 and step the player onto it to trigger the door jump
             // (ST0230.entered waits 30 ticks for the door effect before calling jumpCF(240, 5)).
-            var exitPos = GroupTrianglePoint(content, "MC_VOK23");
+            var exitPos = GroupTrianglePoint(content, "MC_VOK23", 1);
             if (exitPos is { } door)
             {
-                field.Field.Actors["1"].Position = door;
-                for (int step = 0; step < 60 && field.Jump == null; step++) await Frames(1);
-                GD.Print($"PLAY: Stepped onto MC_VOK23 floor group -> jump={field.Jump}");
+                field.Field.Actors[field.PlayerNode].Position = door;
+                for (int step = 0; step < 240 && field.Jump == null; step++) await Frames(1);
+                GD.Print($"PLAY: Stepped onto MC_VOK23 floor group -> jump={field.Jump} at {door}");
                 if (field.Jump is not { Event: false } nextRoom)
                     throw new InvalidOperationException("Stepping onto MC_VOK23 exit floor group did not jump to the next room.");
                 field.Show(content, nextRoom.Place, nextRoom.Entrance);
@@ -296,9 +293,10 @@ public partial class PlaythroughContracts : Node
             // (240 -> 250 -> 240 -> 260 -> 240 -> 220) via real floor-group door transitions!
             if (field.BreakableActors.Count > 0)
             {
-                var crate = field.BreakableActors[0];
+                // The first object the player can see and shoot (the place's invisible trigger points are not shot).
+                var crate = field.BreakableActors.First(actor => actor.Visible && !actor.Broken);
                 bool shot = field.Shoot(crate.Position);
-                for (int step = 0; step < 10 && !crate.Gone; step++) await Frames(1);
+                for (int step = 0; step < 30 && !crate.Gone; step++) await Frames(1);
                 GD.Print($"PLAY: Shot crate in Place 240 (shot={shot}, broken={crate.Broken}, gone={crate.Gone})");
                 if (!shot || !crate.Broken)
                     throw new InvalidOperationException($"Failed to break crate in Place 240 (shot={shot}, broken={crate.Broken}).");
@@ -309,8 +307,14 @@ public partial class PlaythroughContracts : Node
                 if (GroupTrianglePoint(content, "MC_VOK24", group) is not { } doorPt) continue;
                 field.Show(content, 240, 6);
                 await Frames(2);
-                field.Field.Actors["1"].Position = doorPt;
-                for (int step = 0; step < 60 && field.Jump == null; step++) await Frames(1);
+                for (int step = 0; step < 600 && !(field.HasControl && field.Window is not { Open: true }); step++)
+                {
+                    if (field.Menu is { Ended: false, Items.Count: > 0 } menu) menu.Choose();
+                    else if (field.Window is { Open: true, Waiting: true }) field.Press(FieldWindow.ConfirmKey);
+                    await Frames(2);
+                }
+                field.Field.Actors[field.PlayerNode].Position = doorPt;
+                for (int step = 0; step < 240 && field.Jump == null; step++) await Frames(1);
                 if (field.Jump is { Event: false } dest && visitedWoglinde.Add(dest.Place))
                 {
                     field.Show(content, dest.Place, dest.Entrance);
@@ -334,7 +338,8 @@ public partial class PlaythroughContracts : Node
                 GD.Print($"PLAY: Elsa Place 390 TalkNPC1 attempt={attempt} talked={shopTalked} visible={shopNpc.Visible}");
                 if (!shopTalked)
                     throw new InvalidOperationException($"Elsa Place 390 TalkNPC1 attempt {attempt} failed to start (stuck wait?).");
-                for (int step = 0; step < 240 && field.PendingShop < 0; step++)
+                // The script may wait (ST0390 waits 30 ticks after its last window before it opens the shop).
+                for (int step = 0, idle = 0; step < 1500 && field.PendingShop < 0; step++)
                 {
                     if (field.Menu is { Items.Count: > 0, Ended: false } sm)
                     {
@@ -346,7 +351,7 @@ public partial class PlaythroughContracts : Node
                     {
                         field.Press(FieldWindow.ConfirmKey);
                     }
-                    else if (step > 5 && field.Window is not { Open: true } && field.HasControl)
+                    else if (field.Window is not { Open: true } && field.HasControl && ++idle > 90)
                     {
                         break;
                     }
