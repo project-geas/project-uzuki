@@ -49,6 +49,26 @@ public sealed class SceneStageState
     private readonly Dictionary<string, int> _models = new();
     /// <summary>The surfaces of each model, by the group of the retail's model they belong to.</summary>
     private readonly Dictionary<string, Dictionary<int, int[]>> _modelGroups = new();
+
+    /// <summary>The sphere of each model the scene has loaded (<see cref="RetailAsset.Bounds"/>), by its name.</summary>
+    private readonly Dictionary<string, Vector4> _modelBounds = new();
+
+    /// <summary>The share of its highlights each actor was last given, so an unchanged share is not given again.</summary>
+    private readonly Dictionary<string, float> _highlights = new();
+
+    /// <summary>
+    /// The retail's highlight fade (nmlModelCalcSpecularClip): a model's size on the screen, its GS depth times its
+    /// radius over the tangent of half the field of view, below 62582 shows no highlight, above 147523 all of it, and
+    /// between them a share that grows evenly.
+    /// </summary>
+    private const float HighlightNone = 62582f, HighlightFull = 147523f;
+
+    /// <summary>
+    /// The GS depth of a point one metre in front of the camera, over <see cref="HighlightNone"/>: the retail's depth
+    /// scale is its own, and this is fitted to the longplay (Shion's face keeps most of its highlight 1.26 m away in
+    /// SCE01002's close-up, about a third 1.77 m away in its wide shot).
+    /// </summary>
+    private const float HighlightScale = 4.12f;
     /// <summary>The actor each peer holds its model in, by the peer the script keeps it in.</summary>
     private readonly Dictionary<object, string> _peers = new();
 
@@ -313,7 +333,7 @@ public sealed class SceneStageState
     /// The face of a character: the actor it is drawn in and the rig its own bones move in. The face hangs on the head
     /// of the character and turns with it.
     /// </summary>
-    private sealed record CharacterFace(string Actor, RetailRigState Rig);
+    private sealed record CharacterFace(string Actor, RetailRigState Rig, string Model);
 
     /// <summary>
     /// Shows a place of the game: the map it names, and the pictures the map is drawn with. The characters the scene's
@@ -339,7 +359,7 @@ public sealed class SceneStageState
         _onClearPointLights = onClearPointLights;
         Map = place?.Map ?? "";
         _textures.Clear();
-        _peers.Clear(); _screens.Clear(); _facePeers.Clear(); _bound.Clear(); _models.Clear(); _modelGroups.Clear(); _characters.Clear();
+        _peers.Clear(); _screens.Clear(); _facePeers.Clear(); _bound.Clear(); _models.Clear(); _modelBounds.Clear(); _highlights.Clear(); _modelGroups.Clear(); _characters.Clear();
         _rigs.Clear(); _faces.Clear(); _skeletons.Clear();
         _gazes.Clear(); _effects.Clear(); _signals.Clear(); _flags.Clear(); _motionFlags.Clear(); _pivots.Clear();
         _parents.Clear(); _held.Clear(); _heldUnits.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
@@ -731,7 +751,7 @@ public sealed class SceneStageState
         var rig = new RetailRigState(skeleton);
         _portableField.BindActorRig(drawn, rig.BuildPortableRest());
         SyncRig(drawn, rig);
-        _faces[actor] = new CharacterFace(drawn, rig);
+        _faces[actor] = new CharacterFace(drawn, rig, face);
     }
 
     /// <summary>
@@ -1176,6 +1196,7 @@ public sealed class SceneStageState
         if (!_portableField.LoadModels(models, _textures)) throw new InvalidOperationException($"The engine refused the model {name}.");
         index = _portableField.LoadedModels - 1;
         _models[name] = index;
+        _modelBounds[name] = held.Bounds;
         // The groups of the retail's model, and the surfaces of the engine's model that draw them. A surface that draws
         // several groups at once — a map's, which the retail draws as one model — names no group, and no group of it can
         // be shown or hidden on its own.
@@ -1552,11 +1573,44 @@ public sealed class SceneStageState
             if (!MotionPaused(actor)) face.Rig.Advance();
         // The characters look at what their scripts tell them to look at.
         Look();
+        FadeHighlights();
         foreach (var screen in _screens.Values) AdvanceScreen(screen);
         // The screen's effects are carried on with the script that asks for them.
         if (Defocus != null && _overlay != null) Defocus.Present(_overlay);
         Defocus?.Present(_portableField);
         AdvanceFade();
+    }
+
+    /// <summary>
+    /// Gives each character and each face the share of its highlights the retail gives it for how large it draws on the
+    /// screen (<see cref="HighlightNone"/>): a face, a small model of its own, loses its highlights at a few metres where
+    /// the body it rides on keeps them.
+    /// </summary>
+    private void FadeHighlights()
+    {
+        if (_portableField.GetCameraView() is not { } view) return;
+        float lens = MathF.Tan(DegToRad(view.FovDegrees) / 2f);
+        if (lens <= 0f) return;
+        foreach (var character in _characters)
+        {
+            var at = _portableField.ActorPosition(character.Actor);
+            float size = MathF.Max(character.Scale.X, MathF.Max(character.Scale.Y, character.Scale.Z));
+            Highlight(character.Actor, character.Model, at, size);
+            if (_faces.TryGetValue(character.Actor, out var face)) Highlight(face.Actor, face.Model, at, size);
+        }
+
+        void Highlight(string actor, string model, Vector3 at, float size)
+        {
+            if (!_modelBounds.TryGetValue(model, out var bounds) || bounds.W <= 0f) return;
+            // The sphere's centre is in the model's own space, which for a face is its character's.
+            var centre = at + new Vector3(bounds.X, bounds.Y, bounds.Z) * size;
+            // The view's forward axis is its basis Z, which points behind the camera.
+            float depth = -Vector3.Dot(centre - view.Position, view.Forward);
+            float share = depth <= view.Near ? 1f
+                : Math.Clamp((HighlightScale * HighlightNone * bounds.W * size / (depth * lens) - HighlightNone) / (HighlightFull - HighlightNone), 0f, 1f);
+            if (_highlights.TryGetValue(actor, out float given) && MathF.Abs(given - share) < 1e-3f) return;
+            if (_portableField.SetActorSpecular(actor, share)) _highlights[actor] = share;
+        }
     }
 
     /// <summary>

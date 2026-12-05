@@ -84,6 +84,9 @@ public static class RetailModel
     /// <summary>The material flag that gives a group a specular colour, and where the colour is.</summary>
     private const int SpecularFlag = 0x8, MaterialSpecular = 0xf0;
 
+    /// <summary>Where a model holds its sphere: centre x, y, z and radius, four floats.</summary>
+    private const int ModelBounds = 0x90;
+
     /// <summary>
     /// Where the material holds how many more times its lit program squares each light's L·R (VU1 1008.x, the loop at
     /// 0x1dd0): the specular falls off as max(0, L·R) to the power 2^(count + 1).
@@ -309,7 +312,10 @@ public static class RetailModel
         // coordinates cross from one copy of its window into the next, and each piece is drawn from the window itself.
         foreach (var surface in list)
             if (surface.WrapU || surface.WrapV) CutAtWindows(surface);
-        return new Model(groups, list, samples, bindings, lowest);
+        return new Model(groups, list, samples, bindings, lowest)
+        {
+            Bounds = new Vector4(Float(model, ModelBounds), Float(model, ModelBounds + 4), Float(model, ModelBounds + 8), Float(model, ModelBounds + 12)),
+        };
     }
 
     /// <summary>
@@ -706,6 +712,13 @@ public static class RetailModel
         /// one. The skin joint of a bone is the bone's number less this.
         /// </summary>
         public int BoneBase { get; }
+
+        /// <summary>
+        /// The sphere the model's maker gave it (model +0x90): its centre in x, y and z, in the model's own space, and its
+        /// radius in w. The retail fades a model's highlights by how large it draws on the screen
+        /// (nmlModelCalcSpecularClip).
+        /// </summary>
+        public Vector4 Bounds { get; init; }
 
         public Model(IReadOnlyList<Group> groups, IReadOnlyList<Surface> surfaces, int samples, IReadOnlyList<RetailJoint.JointTransform> bindings, int boneBase)
         {

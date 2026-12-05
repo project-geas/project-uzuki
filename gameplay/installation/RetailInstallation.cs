@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 81;
+    public const int Schema = 82;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1095,7 +1095,7 @@ public sealed class RetailInstallation
         if (sheet == null)
         {
             foreach (var surface in converted.Surfaces) surface.TextureName = "";
-            using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, converted.Surfaces, converted.Samples).Write(output);
+            using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, converted.Surfaces, converted.Samples) { Bounds = converted.Bounds }.Write(output);
             return;
         }
         var pictures = new RetailSheet(sheet, host.Graphics);
@@ -1142,7 +1142,7 @@ public sealed class RetailInstallation
         }
         foreach (var surface in surfaces)
             if (plain.Contains(surface.TextureName)) surface.TextureName = "";
-        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, surfaces, converted.Samples).Write(output);
+        using (var output = File.Create(Path.Combine(stage, file))) new RetailAsset(asset, surfaces, converted.Samples) { Bounds = converted.Bounds }.Write(output);
     }
 
     /// <summary>

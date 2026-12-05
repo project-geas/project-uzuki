@@ -13,7 +13,7 @@ namespace Wol.Games.Saga.Installation;
 /// it, one file each.
 /// </summary>
 /// <remarks>
-/// The file holds the model's name and, for every surface, the name of its picture, whether the retail draws it
+/// The file holds the model's name, its skin joints and its sphere and, for every surface, the name of its picture, whether the retail draws it
 /// plain, the group of the retail's model the surface belongs to — or none, when the surface draws several groups at
 /// once — and the vertices, texture coordinates, colours and normals of its triangles. A surface without normals of
 /// its own is lit by the faces' own, as the retail draws it.
@@ -26,7 +26,7 @@ public sealed class RetailAsset
     public const string Magic = "XSGM";
 
     /// <summary>The version of the file the installation writes.</summary>
-    public const byte Version = 9;
+    public const byte Version = 10;
 
     /// <summary>The group number that means the surface draws no group of the retail's own.</summary>
     private const ushort NoGroup = ushort.MaxValue;
@@ -39,6 +39,9 @@ public sealed class RetailAsset
     /// character's chains. Zero for a model that is not skinned, such as a map.
     /// </summary>
     public int Samples { get; }
+
+    /// <summary>The sphere the retail gives the model (<see cref="RetailModel.Model.Bounds"/>): centre, then radius.</summary>
+    public Vector4 Bounds { get; init; }
 
     /// <summary>The surfaces the model is drawn in.</summary>
     public IReadOnlyList<RetailModel.Surface> Surfaces { get; }
@@ -65,6 +68,7 @@ public sealed class RetailAsset
         string name = reader.ReadString();
         int samples = reader.ReadInt32();
         if (samples < 0) throw new InvalidDataException("The installed model holds a negative number of skin joints.");
+        var bounds = new Vector4(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         int count = reader.ReadInt32();
         if (count < 0) throw new InvalidDataException("The installed model holds a negative number of surfaces.");
         var surfaces = new List<RetailModel.Surface>();
@@ -108,7 +112,7 @@ public sealed class RetailAsset
             }
             surfaces.Add(surface);
         }
-        return new RetailAsset(name, surfaces, samples);
+        return new RetailAsset(name, surfaces, samples) { Bounds = bounds };
     }
 
     /// <summary>
@@ -123,6 +127,7 @@ public sealed class RetailAsset
         writer.Write(Version);
         writer.Write(Name);
         writer.Write(Samples);
+        writer.Write(Bounds.X); writer.Write(Bounds.Y); writer.Write(Bounds.Z); writer.Write(Bounds.W);
         writer.Write(Surfaces.Count);
         foreach (var surface in Surfaces)
         {
