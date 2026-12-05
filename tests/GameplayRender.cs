@@ -80,6 +80,9 @@ public partial class GameplayRender : Node
             // The Ether screen (longplay 2231 s), its Use step's list and the target the ether is cast on (2233 s).
             Press("ps_down"); await Frames(3);
             Press("ps_circle"); await Frames(3);
+            // It first asks which member (longplay 1986 s).
+            await Capture(Path.Combine(outDir, "saga-live-2c0-ether-pick.png"), "EtherPick");
+            Press("ps_circle"); await Frames(3);
             await Capture(Path.Combine(outDir, "saga-live-2c-ether.png"), "Ether");
             Press("ps_circle"); await Frames(3);
             Press("ps_circle"); await Frames(3);
@@ -94,7 +97,7 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-2d2-ether-points.png"), "EtherPoints");
             Press("ps_circle"); await Frames(3);
             await Capture(Path.Combine(outDir, "saga-live-2d3-ether-points-menu.png"), "EtherPointsMenu");
-            for (int back = 0; back < 3; back++) { Press("ps_cross"); await Frames(3); }
+            for (int back = 0; back < 4; back++) { Press("ps_cross"); await Frames(3); }
             // The Tech Attacks screen (longplay 1574 s) and its Use T.Pts step (1563 s).
             // The T.Pts the longplay's Shion has after the first battle (1562 s), once the place has made her from the unit table.
             title.Field.State.Vitals(title.Field.State.LeaderMember).TechPoints = 23;

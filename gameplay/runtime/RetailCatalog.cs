@@ -449,15 +449,15 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>
     /// The Ether screen's words: its title, its steps' suffixes, its entries, its points' label, their help and the help's
     /// end; then the Use E.Pts step's: its Evolve and Transfer suffixes, its menu's entries, their help (a line each) and
-    /// the line that refuses a step short of E.Pts.
+    /// the line that refuses a step short of E.Pts; and the help of the step that first picks the member.
     /// </summary>
     public sealed record EtherMenuText(string Title, string[] Steps, string[] Entries, string Points, string[] Help, string HelpEnd,
-        string[] PointSteps, string[] PointEntries, string[] PointHelp, string NotEnough);
+        string[] PointSteps, string[] PointEntries, string[] PointHelp, string NotEnough, string Pick);
 
-    /// <summary>The Ether screen's words, or null before schema 62.</summary>
-    public EtherMenuText? EtherMenu() => InstalledPath("menu_ether") is { } path && File.ReadAllLines(path) is { Length: >= 12 } lines
+    /// <summary>The Ether screen's words, or null before schema 96.</summary>
+    public EtherMenuText? EtherMenu() => InstalledPath("menu_ether") is { } path && File.ReadAllLines(path) is { Length: >= 13 } lines
         ? new EtherMenuText(lines[0], lines[1].Split('\t'), lines[2].Split('\t'), lines[3], lines[4].Split('\t'), lines[5],
-            lines[6].Split('\t'), lines[7].Split('\t'), new[] { lines[8], lines[9], lines[10] }.Select(help => help.Replace('\t', '\n')).ToArray(), lines[11])
+            lines[6].Split('\t'), lines[7].Split('\t'), new[] { lines[8], lines[9], lines[10] }.Select(help => help.Replace('\t', '\n')).ToArray(), lines[11], lines[12])
         : null;
 
     /// <summary>The Ether screen's tree: each character's first ethers and each ether's evolutions, or null before schema 62.</summary>

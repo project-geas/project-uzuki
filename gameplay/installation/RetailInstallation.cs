@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 95;
+    public const int Schema = 96;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -223,6 +223,8 @@ public sealed class RetailInstallation
                     Pointed(0x4c7e54).Replace('\n', '\t'),
                     Pointed(0x4c7e58).Replace('\n', '\t'),
                     Pointed(0x4c7fa0),
+                    // The help of the step that first picks the member (MenuEtherInfoMain's table at 0x4db278).
+                    Pointed(0x4db278),
                 });
                 files["menu_ether"] = "menu_ether.txt";
                 // The ether tree (EtherTreeObjectSet): each character's first ethers, up to four bytes a character at

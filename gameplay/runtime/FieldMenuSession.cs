@@ -66,7 +66,7 @@ public sealed class FieldMenuSession
     /// evolving each takes, its menu (Evolve, Transfer, Cancel), its choice of the evolution to learn on the tree, or its
     /// choice of the member to teach the ether to.
     /// </summary>
-    private enum EtherStep { None, Menu, List, Target, Points, PointsMenu, Evolve, Transfer }
+    private enum EtherStep { None, Pick, Menu, List, Target, Points, PointsMenu, Evolve, Transfer }
     private EtherStep _ether;
 
     /// <summary>The Ether screen's tree, as the installation holds it (schema 62), or null to leave it out.</summary>
@@ -361,7 +361,7 @@ public sealed class FieldMenuSession
     public void TurnMember(int step)
     {
         int count = Members().Count;
-        if (!MenuOpen || !(_ether is EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List || _chars) || count == 0) return;
+        if (!MenuOpen || !(_ether is EtherStep.Pick or EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List || _chars) || count == 0) return;
         if (_chars) _charsSince = _frame;
         _etherMember = ((_etherMember + step) % count + count) % count;
         _etherChoice = 0;
@@ -441,7 +441,8 @@ public sealed class FieldMenuSession
             case "medica":
                 if (EtherMenu == null || Members().Count == 0) break;
                 ConfirmSoundRequested?.Invoke();
-                _ether = EtherStep.Menu;
+                // The screen first asks which member (MenuEtherInfoMain, longplay 1986 s), the leader's window marked.
+                _ether = EtherStep.Pick;
                 _etherCursor = 0;
                 _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
                 break;
@@ -578,6 +579,7 @@ public sealed class FieldMenuSession
         {
             var members = Members();
             int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
+            if (_ether == EtherStep.Pick) { TurnMember(step); return; }
             if (_ether == EtherStep.Menu) _etherCursor = Wrap(_etherCursor, EtherMenu?.Entries.Length ?? 0);
             else if (_ether is EtherStep.List or EtherStep.Points) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
             else if (_ether == EtherStep.PointsMenu) _pointsCursor = Wrap(_pointsCursor, EtherMenu?.PointEntries.Length ?? 0);
@@ -708,14 +710,19 @@ public sealed class FieldMenuSession
             var ethers = _state.Vitals(user).Ethers;
             switch (_ether)
             {
-                // Use opens the member's list; Cancel goes back to the main menu. Set and Use E.Pts are not built yet.
+                case EtherStep.Pick:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Menu;
+                    _etherCursor = 0;
+                    break;
+                // Use opens the member's list; Cancel goes back to the pick. Set is not built yet.
                 case EtherStep.Menu when _etherCursor == 0 && ethers.Count > 0:
                     ConfirmSoundRequested?.Invoke();
                     _ether = EtherStep.List;
                     _etherChoice = 0;
                     break;
                 case EtherStep.Menu when _etherCursor == (EtherMenu?.Entries.Length ?? 4) - 1:
-                    _ether = EtherStep.None;
+                    _ether = EtherStep.Pick;
                     break;
                 // Use E.Pts opens the member's list beside its tree, which slides in from the right.
                 case EtherStep.Menu when _etherCursor == 2 && ethers.Count > 0 && EtherTree != null:
@@ -810,7 +817,8 @@ public sealed class FieldMenuSession
         else if (_ether == EtherStep.PointsMenu) _ether = EtherStep.Points;
         else if (_ether == EtherStep.Points) _ether = EtherStep.Menu;
         else if (_ether == EtherStep.List) _ether = EtherStep.Menu;
-        else if (_ether == EtherStep.Menu) _ether = EtherStep.None;
+        else if (_ether == EtherStep.Menu) _ether = EtherStep.Pick;
+        else if (_ether == EtherStep.Pick) _ether = EtherStep.None;
         else if (_minigamesView) { _minigamesView = false; _cursor = 3; _status = ""; }
         else if (_optionsView) { _optionsView = false; _cursor = 8; _status = ""; }
         else CloseMenu();
@@ -1588,7 +1596,21 @@ public sealed class FieldMenuSession
         var v = _state.Vitals(user);
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
 
-        TitleBand(screen, _ether == EtherStep.Menu ? text.Title : text.Title + (text.Steps.Length > 0 ? text.Steps[0] : ""));
+        TitleBand(screen, _ether is EtherStep.Pick or EtherStep.Menu ? text.Title : text.Title + (text.Steps.Length > 0 ? text.Steps[0] : ""));
+
+        if (_ether == EtherStep.Pick)
+        {
+            // The members' windows across the top where the Characters screen's pick stands them (longplay 1986 s, the
+            // same rows), the arrow at the one the cursor stands on; no square's hint here.
+            for (int index = 0; index < members.Count; index++)
+            {
+                (float x, float y) = PickPlaces[Math.Min(index, PickPlaces.Length - 1)];
+                MemberWindow(screen, x, y, members[index], "Combatant", exp: false);
+                if (members[index] == user) screen.Quad(arrow, x + 2, y + 30, 16, 16, white);
+            }
+            HelpPanel(screen, text.Pick);
+            return;
+        }
 
         if (_ether == EtherStep.Menu)
         {
