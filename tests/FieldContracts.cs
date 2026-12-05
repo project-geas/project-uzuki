@@ -131,7 +131,7 @@ public partial class FieldContracts : Node
             field.Press(FieldWindow.ConfirmKey);
             if (field.Signal != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException($"The player's answer should be the signal {FieldWindow.ConfirmKey}, not {field.Signal}.");
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!field.Message.Contains("trigger a battle", StringComparison.Ordinal))
                 throw new InvalidOperationException($"The place 210's window should show the map unit's second message, but shows '{field.Message}'.");
             // The message fills the window's three rows and waits; the button scrolls it on to its last row without
@@ -139,12 +139,12 @@ public partial class FieldContracts : Node
             if (field.Message.Contains("soldier to start the battle", StringComparison.Ordinal))
                 throw new InvalidOperationException($"The full window should hold the message's last row back, but shows '{field.Message}'.");
             field.Press(FieldWindow.ConfirmKey);
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!field.Message.Contains("soldier to start the battle", StringComparison.Ordinal) || field.Signal != 0)
                 throw new InvalidOperationException($"The button should scroll the window on without a signal, but it shows '{field.Message}' with the signal {field.Signal}.");
             // The player answers the map unit again, and the control is theirs again.
             field.Press(FieldWindow.ConfirmKey);
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!field.HasControl)
                 throw new InvalidOperationException("The player should have the control of their actor once the map unit has answered them.");
             if (!field.Field.ControlEnabled)
@@ -361,7 +361,7 @@ public partial class FieldContracts : Node
             float yaw = Mathf.DegToRad(box.Turn.Y);
             field.Field.Actors[field.PlayerNode].Position = new Vector3(box.Position.X - 0.7f * Mathf.Sin(yaw), box.Position.Y, box.Position.Z - 0.7f * Mathf.Cos(yaw));
             ((FieldScene)field.Field).ActorHeadings[field.PlayerNode] = yaw;
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!field.Core.HandleKey(FieldWindow.ConfirmKey))
                 throw new InvalidOperationException($"The circle in front of item box {serial} should open it.");
             for (int frame = 0; frame < 2000 && box.Step != 3; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -423,7 +423,7 @@ public partial class FieldContracts : Node
             var raising = field.ItemBoxes.FirstOrDefault(other => (sbyte)other.GetArgument(5, 1) >= 0)
                 ?? throw new InvalidOperationException("Place 180 should hold an item box with a special symbol.");
             var special = field.BreakableActors.First(other => other.Serial == (sbyte)raising.GetArgument(5, 1));
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (special.Visible) throw new InvalidOperationException("A special symbol should stay hidden in its shut box.");
             float low = special.Position.Y;
             raising.SetArgument(4, 1, 1);
