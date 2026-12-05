@@ -827,6 +827,9 @@ public sealed class BattleSession
     /// <summary>The HP, EP, AP and boost points each member's panel shows, which move toward the member's own.</summary>
     private readonly Dictionary<BattleCombatant, (float Hp, float Ep, float Ap, float Boost)> _panelShown = new();
 
+    /// <summary>The status each panel shows (menuStatObj's +0x78 group and +0x7c mask) and the steps until it moves on.</summary>
+    private readonly Dictionary<BattleCombatant, (int Group, int Mask, int Wait)> _statusShown = new();
+
     /// <summary>Whether an enemy's think code is choosing its turn, whose messages wait for the turn to come up.</summary>
     private bool _enemyThinking;
 
@@ -2227,6 +2230,54 @@ public sealed class BattleSession
             ? _party.Any(member => (member.Statuses[group] & mask) != 0)
             : unit.Holds(group, mask);
 
+    /// <summary>
+    /// The timed statuses of a group the unit holds among <paramref name="mask"/> (calcStatGetNorm): group 3's 0x1 and
+    /// group 6's 0x800 count when any party member holds them.
+    /// </summary>
+    private int TimedStatuses(BattleCombatant unit, int group, int mask) =>
+        group == 3 && (mask & 0x1) != 0 || group == 6 && (mask & 0x800) != 0
+            ? _party.Aggregate(0, (held, member) => held | member.Statuses[group]) & mask
+            : unit.Statuses[group] & mask;
+
+    /// <summary>
+    /// The first status of a group's icon list among <paramref name="bits"/> (menuStatIconChk), or null: the panels show
+    /// it and its icon.
+    /// </summary>
+    private (int Group, int Mask, int U, int V, string Name)? StatusIcon(int group, int bits)
+    {
+        if (_statusTable == null || bits == 0) return null;
+        foreach (var status in _statusTable.Names)
+            if (status.Group == group && (status.Mask & bits) != 0) return status;
+        return null;
+    }
+
+    /// <summary>
+    /// Steps a panel's shown status as menuStatObj does each step of 30 a second: with no timed status in groups 0 to 6
+    /// it shows none (group 7's 0x8000); otherwise every 30 steps it moves on to the next status the member holds that has
+    /// an icon, the lower bits of its group first, then the next groups from 0x4000 down, round to its own group again.
+    /// </summary>
+    private void StepShownStatus(BattleCombatant member)
+    {
+        var (group, mask, wait) = _statusShown.TryGetValue(member, out var was) ? was : (7, 0x8000, 0);
+        if (Enumerable.Range(0, 7).All(g => TimedStatuses(member, g, 0x7fff) == 0)) { _statusShown[member] = (7, 0x8000, wait); return; }
+        if (wait <= 0 && mask != 0)
+        {
+            wait = 30;
+            if (StatusIcon(group, TimedStatuses(member, group, mask)) == null) (group, mask) = (7, 0x8000);
+            int from = group, bit = mask >> 1;
+            bool found = false;
+            for (int step = 0; step < 8 && !found; step++, bit = 0x4000)
+            {
+                int g = (from + step) % 8;
+                for (int b = bit; b != 0 && !found; b >>= 1)
+                    if (StatusIcon(g, TimedStatuses(member, g, b)) != null) { (group, mask, found) = (g, b, true); }
+            }
+            for (int b = 0x4000; b != 0 && !found; b >>= 1)
+                if (StatusIcon(from, TimedStatuses(member, from, b)) != null) { (group, mask, found) = (from, b, true); }
+        }
+        _statusShown[member] = (group, mask, wait - 1);
+    }
+
     /// <summary>The names of the statuses the unit holds, as the panels call them, each in brackets.</summary>
     private string StatusNames(BattleCombatant unit) => _statusTable == null ? "" : string.Concat(_statusTable.Names
         .Where(status => status.Group < 8 && unit.Holds(status.Group, status.Mask)).Select(status => $" [{status.Name}]").Distinct());
@@ -2670,6 +2721,8 @@ public sealed class BattleSession
         for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
         for (int frame = 0; frame < 6; frame++) yield return $"battle_cursor_{frame}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
+        for (int row = 0; row < Installation.RetailInstallation.BattleStatusIconRows; row++)
+            for (int column = 0; column < Installation.RetailInstallation.BattleStatusIconColumns; column++) yield return $"battle_status_{column}_{row}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
@@ -2720,7 +2773,10 @@ public sealed class BattleSession
             float ap = _apUnshown is { } held && held.Member == member ? member.Ap - held.Ap : member.Ap;
             var figures = _panelShown.TryGetValue(member, out var was) ? was : (Hp: hp, Ep: ep, Ap: ap, Boost: boost);
             if ((_statusFrame & 1) == 0)
+            {
                 figures = (Toward(figures.Hp, hp, 0.125f), Toward(figures.Ep, ep, 0.125f), Toward(figures.Ap, ap, 0.25f), Toward(figures.Boost, boost, 0.125f));
+                StepShownStatus(member);
+            }
             _panelShown[member] = figures;
         }
         if (_panelWait > 0) _panelWait--;
@@ -2797,6 +2853,9 @@ public sealed class BattleSession
             Number(member.BoostGauge, 1, true, x + 130, y + 48);
             // The points toward the next boost (menuBpBarPut): a bar a pixel a point, 4 high, from 73 across and 54 down.
             if ((int)bar > 0) Put("", x + 73, y + 54, (int)bar, 4, new System.Numerics.Vector4(1f, 32 / 255f, 128 / 255f, 1f));
+            // The status it shows (menuStatIconPut): its icon, 22 by 24 at 144 across and 50 down.
+            if (_statusShown.TryGetValue(member, out var shownStatus) && StatusIcon(shownStatus.Group, shownStatus.Mask) is { } icon)
+                Put($"battle_status_{icon.U / 22}_{icon.V / 24}", x + 144, y + 50, 22, 24);
         }
         // The map stands on whole pixels down the screen, where its markers and figures are placed.
         int mapTop = (int)_mapTop;
@@ -2913,6 +2972,16 @@ public sealed class BattleSession
             foreach (char character in target.Name)
             {
                 if (_glyphs.Contains(character)) Put($"battle_glyph_{(int)character}", letter, 92 + 3, 10, 18);
+                letter += 10;
+            }
+        }
+        // While its command is chosen, the member's shown status is named at 8, 104 (menuStatNamePut).
+        if (active != null && choosing && mapOpen && !entering && _statusShown.TryGetValue(active, out var named) && StatusIcon(named.Group, named.Mask) is { } status)
+        {
+            float letter = 8;
+            foreach (char character in status.Name)
+            {
+                if (_glyphs.Contains(character)) Put($"battle_glyph_{(int)character}", letter, 104, 10, 18);
                 letter += 10;
             }
         }

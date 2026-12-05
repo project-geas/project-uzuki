@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 100;
+    public const int Schema = 101;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1421,6 +1421,9 @@ public sealed class RetailInstallation
     /// <summary>The battle overlay's status sheet.</summary>
     public const string BattleHudSheet = "yamamoto/stat/stat.xtx";
 
+    /// <summary>How many columns and rows of 22-by-24 status icons the battle's status sheet holds (statTbl's u and v).</summary>
+    public const int BattleStatusIconColumns = 6, BattleStatusIconRows = 4;
+
     /// <summary>The battle overlay's target cursor sheet.</summary>
     public const string BattleCursorSheet = "yamamoto/stat/cur.xtx";
 
@@ -1498,6 +1501,11 @@ public sealed class RetailInstallation
         // byte 0x2e000): its plate, 132 by 24 at 124, 0, and the words HI-CRITICAL, 97 by 16 at 155, 25.
         var icons = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2e000) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
         yield return ("battle_crit_plate", Cut(icons, 124, 0, 132, 24));
+        // The status icons (menuStatIconPut, in the same colours): 22 by 24 cells from the sheet's corner, six across and
+        // four down, named by column and row; statTbl's u and v pick one.
+        for (int row = 0; row < BattleStatusIconRows; row++)
+            for (int column = 0; column < BattleStatusIconColumns; column++)
+                yield return ($"battle_status_{column}_{row}", Cut(icons, 22 * column, 24 * row, 22, 24));
         yield return ("battle_crit_hi", Cut(icons, 155, 25, 97, 16));
         // Its other form names the points slot's multiplier: POINT, 65 by 16 at 177, 42, and ×2, ×4 or ×10, 24 by 16 each
         // from 177, 59.
@@ -1635,8 +1643,9 @@ public sealed class RetailInstallation
     /// <summary>
     /// The battle's statuses, as the battle overlay holds them. First nine lines of sixteen numbers: the turns a status
     /// lasts once set (calcStatDefTurnGet's signed bytes at 0xa3d8f8, group g's bit i at 16g + i, −1 until cured), the
-    /// ninth only reached past a group's last bit. Then a line for each status the panels name, its group, its mask and
-    /// its name: statTbl (pointers from 0xa3f448) lists each group's icons as 12-byte entries, a mask first, and
+    /// ninth only reached past a group's last bit. Then a line for each status the panels name, its group, its mask, its
+    /// icon's cell on the status sheet (u, v) and its name: statTbl (pointers from 0xa3f448) lists each group's icons as
+    /// 12-byte entries, a mask, then the icon's u and v (menuStatIconPut), and
     /// statNameTbl (0xa42050) names entry n of group g (menuStatNamePut, dataStatNameGet).
     /// </summary>
     public static IEnumerable<string> StatusTable(byte[] overlay)
@@ -1655,7 +1664,7 @@ public sealed class RetailInstallation
             {
                 int name = OverlayOffset(overlay, Word(names + 4 * entry));
                 string text = System.Text.Encoding.Latin1.GetString(overlay, name, Array.IndexOf(overlay, (byte)0, name) - name);
-                yield return FormattableString.Invariant($"{group} {mask} {text}");
+                yield return FormattableString.Invariant($"{group} {mask} {Word(list + 12 * entry + 4)} {Word(list + 12 * entry + 8)} {text}");
             }
         }
     }

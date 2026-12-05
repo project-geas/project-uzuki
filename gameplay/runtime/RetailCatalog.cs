@@ -249,9 +249,10 @@ public sealed class RetailCatalog : IDisposable
 
     /// <summary>
     /// The battle's statuses: the turns each lasts once set, group g's bit i at 16g + i (−1 until cured; the ninth
-    /// group's are only reached past a group's last bit), and the name each status the panels show goes by.
+    /// group's are only reached past a group's last bit), and for each status the panels show, its icon's cell on the
+    /// status sheet (u and v) and the name it goes by.
     /// </summary>
-    public sealed record StatusTable(sbyte[] Turns, (int Group, int Mask, string Name)[] Names);
+    public sealed record StatusTable(sbyte[] Turns, (int Group, int Mask, int U, int V, string Name)[] Names);
 
     /// <summary>The battle's statuses, or null when the installation holds none.</summary>
     public StatusTable? Statuses()
@@ -260,8 +261,8 @@ public sealed class RetailCatalog : IDisposable
         string[] lines = File.ReadAllLines(path);
         if (lines.Length < 9) return null;
         var turns = lines.Take(9).SelectMany(line => line.Split(' ')).Select(value => sbyte.Parse(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-        var names = lines.Skip(9).Select(line => line.Split(' ', 3)).Select(part => (int.Parse(part[0], System.Globalization.CultureInfo.InvariantCulture),
-            int.Parse(part[1], System.Globalization.CultureInfo.InvariantCulture), part[2])).ToArray();
+        static int Number(string text) => int.Parse(text, System.Globalization.CultureInfo.InvariantCulture);
+        var names = lines.Skip(9).Select(line => line.Split(' ', 5)).Select(part => (Number(part[0]), Number(part[1]), Number(part[2]), Number(part[3]), part[4])).ToArray();
         return turns.Length == 144 ? new StatusTable(turns, names) : null;
     }
 
