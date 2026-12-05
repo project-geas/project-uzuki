@@ -61,14 +61,14 @@ public sealed class SceneStageState
     /// radius over the tangent of half the field of view, below 62582 shows no highlight, above 147523 all of it, and
     /// between them a share that grows evenly.
     /// </summary>
-    private const float HighlightNone = 62582f, HighlightFull = 147523f;
+    internal const float HighlightNone = 62582f, HighlightFull = 147523f;
 
     /// <summary>
     /// The GS depth of a point one metre in front of the camera, over <see cref="HighlightNone"/>: the retail's depth
     /// scale is its own, and this is fitted to the longplay (Shion's face keeps most of its highlight 1.26 m away in
     /// SCE01002's close-up, about a third 1.77 m away in its wide shot).
     /// </summary>
-    private const float HighlightScale = 4.12f;
+    internal const float HighlightScale = 4.12f;
     /// <summary>The actor each peer holds its model in, by the peer the script keeps it in.</summary>
     private readonly Dictionary<object, string> _peers = new();
 

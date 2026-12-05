@@ -103,6 +103,15 @@ public sealed class FieldMapState
     private readonly Dictionary<int, bool> _cameraPedestalHokan = new();
     private readonly Dictionary<int, RetailFog> _fogs = new();
 
+    /// <summary>
+    /// The sphere of each actor's model (<see cref="RetailAsset.Bounds"/>), by the actor, for the highlight fade; the
+    /// menu's own characters are left out, as they are drawn by the menu's camera.
+    /// </summary>
+    private readonly Dictionary<string, Vector4> _actorBounds = new(StringComparer.Ordinal);
+
+    /// <summary>The share of its highlights each actor was last given, so an unchanged share is not given again.</summary>
+    private readonly Dictionary<string, float> _highlights = new(StringComparer.Ordinal);
+
     /// <summary>The value the place's map typically shows (<see cref="RetailFog.Shade"/>), which its fog is fitted to.</summary>
     private float _mapShade = 0.5f;
     private readonly Dictionary<int, int[]> _mapGroups = new();
@@ -539,6 +548,8 @@ public sealed class FieldMapState
         _faceLinks.Clear();
         _lids.Clear();
         _rigs.Clear();
+        _actorBounds.Clear();
+        _highlights.Clear();
         _rigTickAccum = 0;
         _motions = found.Stage.Length > 0 && catalog.MotionPack(found.Stage) is { } motions ? new RetailMotion.Pack(motions) : null;
         _playerMotions = Player != null && PlayerFieldPack(Player.Model) is { Length: > 0 } cfName && catalog.MotionPack(cfName) is { } cfBytes
@@ -554,6 +565,7 @@ public sealed class FieldMapState
             string bodyId = number.ToString();
             modelBindings.Add((bodyId, player.Model));
             var held = catalog.Actor(player.Model);
+            _actorBounds[bodyId] = held.Bounds;
             prefix = $"actor/{player.Model}/";
             foreach (var surface in held.Surfaces)
                 if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
@@ -574,6 +586,7 @@ public sealed class FieldMapState
             _actorNodes[fieldActor] = bodyId;
             modelBindings.Add((bodyId, fieldActor.Model));
             var held = catalog.Actor(fieldActor.Model);
+            _actorBounds[bodyId] = held.Bounds;
             prefix = $"actor/{fieldActor.Model}/";
             var actorGroups = new Dictionary<int, List<int>>();
             for (int surfaceIndex = 0; surfaceIndex < held.Surfaces.Count; surfaceIndex++)
@@ -1095,6 +1108,7 @@ public sealed class FieldMapState
         if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) return null;
         _battleActors.Add(id);
         _portableField.SetActorBasisTransform(id, at, basis);
+        if (lightSet != MenuLightSet) _actorBounds[id] = held.Bounds;
         if (Skeleton(model) is { } skeleton)
         {
             var rig = new RetailRigState(skeleton, carried);
@@ -1695,6 +1709,8 @@ public sealed class FieldMapState
         foreach (string id in _battleActors)
         {
             _rigs.Remove(id);
+            _actorBounds.Remove(id);
+            _highlights.Remove(id);
             _portableField.RemoveActor(id);
         }
         _faceLinks.RemoveAll(link => _battleActors.Contains(link.Item1));
@@ -4457,6 +4473,7 @@ public sealed class FieldMapState
         _faceLinks.Add((bodyId, faceId));
         modelBindings.Add((faceId, face));
         var held = catalog.Actor(face);
+        _actorBounds[faceId] = held.Bounds;
         string prefix = $"actor/{face}/";
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
@@ -4557,6 +4574,35 @@ public sealed class FieldMapState
         // script, which places its actors, waits.
         FollowFaces();
         FollowWeapons();
+        FadeHighlights();
+    }
+
+    /// <summary>
+    /// Gives each actor the share of its highlights the retail gives it for how large it draws on the screen
+    /// (nmlModelCalcSpecularClip, as the cutscene stage gives it, see <see cref="SceneStageState"/>): a battle's units,
+    /// a few metres off, and the case Shion carries draw without the highlights a close-up shows. Fog fades them further,
+    /// by as much as it covers the model's centre.
+    /// </summary>
+    private void FadeHighlights()
+    {
+        if (_portableField == null || _portableField.GetCameraView() is not { } view) return;
+        float lens = MathF.Tan(DegToRad(view.FovDegrees) / 2f);
+        if (lens <= 0f) return;
+        RetailFog? fog = !_battleMapShown && _fogs.TryGetValue(_camera, out var cameraFog) ? cameraFog : null;
+        foreach (var (actor, bounds) in _actorBounds)
+        {
+            if (bounds.W <= 0f || !_portableField.HasActor(actor)) continue;
+            // The sphere's centre is in the model's own space, which for a face is its character's.
+            var centre = _portableField.ActorPosition(actor) + new Vector3(bounds.X, bounds.Y, bounds.Z);
+            // The view's forward axis is its basis Z, which points behind the camera.
+            float depth = -Vector3.Dot(centre - view.Position, view.Forward);
+            float share = depth <= view.Near ? 1f
+                : Math.Clamp((SceneStageState.HighlightScale * SceneStageState.HighlightNone * bounds.W / (depth * lens) - SceneStageState.HighlightNone)
+                    / (SceneStageState.HighlightFull - SceneStageState.HighlightNone), 0f, 1f);
+            if (fog is { } shown) share *= 1f - shown.Density(MathF.Max(depth, view.Near));
+            if (_highlights.TryGetValue(actor, out float given) && MathF.Abs(given - share) < 1e-3f) continue;
+            if (_portableField.SetActorSpecular(actor, share)) _highlights[actor] = share;
+        }
     }
 
     /// <summary>The motion packs the place's actors play, by name.</summary>
