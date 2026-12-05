@@ -63,8 +63,12 @@ public sealed class SceneTranslation
     public IReadOnlyCollection<int> StageParts => _stageParts;
     private readonly SortedSet<int> _stageParts = new();
 
-    /// <summary>The methods the engine calls into the scene's script, with the number each of them takes.</summary>
-    private static readonly (string Name, string Descriptor)[] EngineCalls = { ("entered", "(I)V"), ("broken", "(I)V") };
+    /// <summary>
+    /// The methods the engine calls into the scene's script, with the numbers each of them takes: the player enters one
+    /// of the place's objects, breaks one of them, or reaches one of the map's event points (KickEvent: the kind of the
+    /// caller, 100 for the player, and the number of the pair of points).
+    /// </summary>
+    private static readonly (string Name, string Descriptor, int Numbers)[] EngineCalls = { ("entered", "(I)V", 1), ("broken", "(I)V", 1), ("KickEvent", "(II)V", 2) };
 
     /// <summary>The method descriptors <c>Chr.talkto</c> and <c>Chr.touchto</c> handlers declare on stage classes.</summary>
     private static readonly string[] InteractionDescriptors =
@@ -133,18 +137,19 @@ public sealed class SceneTranslation
         }
         TranslateThreads();
 
-        // The methods the engine calls into the script: the player enters one of the place's objects, or breaks one of
-        // them. The retail's own engine finds these on the scene's class and calls them with the number of the object.
-        // Each of them is a flow of its own, whose first number is the number the engine gives.
-        foreach (var (method, descriptor) in EngineCalls)
+        // The methods the engine calls into the script. The retail's own engine finds these on the scene's class and
+        // calls them with its numbers. Each of them is a flow of its own, whose first numbers are the numbers the engine
+        // gives, in order.
+        foreach (var (method, descriptor, numbers) in EngineCalls)
         {
             if (main.Method(method, descriptor)?.Code == null) continue;
             var entry = new Flow(this);
             int owner = entry.Local('A');
-            int given = entry.Local('I');
+            var given = new Value[numbers];
+            for (int number = 0; number < numbers; number++) given[number] = new Value(Local(entry.Local('I'), 'I'), 'I', "I");
             string done = entry.Label("end");
             Invoke(new Frame(entry, main, null, null), false, name, method, descriptor,
-                new Value(Local(owner, 'A'), 'A', name), new[] { new Value(Local(given, 'I'), 'I', "I") }, done, null);
+                new Value(Local(owner, 'A'), 'A', name), given, done, null);
             if (!entry.Open) entry.Begin(done);
             entry.End("complete");
             _pending.Add((entry, $"{Scene}.{method}"));

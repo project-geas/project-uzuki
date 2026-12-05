@@ -466,6 +466,18 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"The climber should step off onto the balcony at 9.04 m, not stand at {landed} (climbing {field.Core.Climbing}).");
             GD.Print($"FIELD_CONTRACTS_OK: place 230's ladder is climbed in {ticks} frames and left onto the balcony at {landed}");
 
+            // The balcony's event line (the map's event points, pair 1: z = 5, walked over) calls ST0230's KickEvent(100, 1),
+            // which walks the player on and gives Shion's word on choosing with L1 and R1 (msg_2F).
+            for (float z = landed.Z; z > 4.6f; z -= 0.05f)
+            {
+                field.Field.Actors[field.PlayerNode].Position = new Vector3(landed.X, landed.Y, z);
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            }
+            for (int frame = 0; frame < 600 && !(field.Message ?? "").Contains("L1 and R1"); frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (!(field.Message ?? "").Contains("L1 and R1"))
+                throw new InvalidOperationException($"Walking over place 230's balcony line should give Shion's word on L1 and R1, not '{field.Message}'.");
+            GD.Print("FIELD_CONTRACTS_OK: place 230's balcony line calls KickEvent and gives the L1 and R1 word");
+
             GetTree().Quit(0);
         }
         catch (Exception error)

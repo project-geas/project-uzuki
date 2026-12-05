@@ -1850,6 +1850,8 @@ public sealed class FieldMapState
     {
         _groups = Array.Empty<int>();
         _group = 0;
+        _eventPoint = -1;
+        _eventFrom = null;
         if (!catalog.HasAsset($"map/{map}.groups")) return;
         using var document = JsonDocument.Parse(catalog.Groups(map));
         var groups = document.RootElement.GetProperty("groups");
@@ -3407,6 +3409,7 @@ public sealed class FieldMapState
         if (OverlayOpen || key == 0) return false;
         // The retail's own input counts the buttons the player presses.
         _button = key;
+        if (key == FieldWindow.ConfirmKey) _eventPress = true;
         if (Menu is { } menu && menu.Items.Count > 0 && !menu.Ended)
         {
             if (key == KeyUp) menu.Move(-1);
@@ -3760,6 +3763,111 @@ public sealed class FieldMapState
         if (group > 0) script.Enter(group - 1);
     }
 
+    /// <summary>The locator group that holds the map's event points (Check_Locater reads section 0x207), in pairs.</summary>
+    private const int EventPointGroup = 7;
+    /// <summary>The runtime bits that stop the event points: 0x8000 (the player's move skips them) and 0x400.</summary>
+    private const int EventPointsOff = 0x8400;
+    /// <summary>
+    /// The kinds of the event points, by the facing of a pair's first point (Get_LocaterType): a facing strictly
+    /// between the two bounds of entry k is kind k. Kind 1 is a line the player faces and presses circle at, 2 a line
+    /// the player walks over, 3 a circle and 5 a square the player presses circle in, 4 a square whose centre the player
+    /// also faces, and 6 a square the player walks into.
+    /// </summary>
+    private static readonly float[] EventKindBounds = { -3.2f, -3f, -2.4f, -2.2f, -1.6f, -1.4f, -0.8f, -0.6f, -0.1f, 0.1f, 0.6f, 0.8f, 1.4f, 1.6f, 2.2f, 2.3f };
+    /// <summary>The pair the player was last found at (-1 for none): a point walked over or into calls the script once.</summary>
+    private int _eventPoint = -1;
+    /// <summary>Where the player stood at the last check: a line is walked over between the two.</summary>
+    private Vector3? _eventFrom;
+    /// <summary>Whether the player pressed circle since the last check.</summary>
+    private bool _eventPress;
+
+    /// <summary>
+    /// Checks the map's event points as the retail's player move does (Check_Locater), each tick: the first pair the
+    /// player is at calls the script's KickEvent with 100 and the number of the pair, by its kind when circle is pressed
+    /// or when the player has just come to it.
+    /// </summary>
+    private void CheckEventPoints()
+    {
+        bool pressed = _eventPress;
+        _eventPress = false;
+        if (_playerId < 0 || _portableField == null || !_portableField.HasActor(_playerId.ToString())) { _eventFrom = null; return; }
+        var position = _portableField.ActorPosition(_playerId.ToString());
+        var from = _eventFrom ?? position;
+        _eventFrom = position;
+        if ((State.Mask & EventPointsOff) != 0 || _ladderState != 0 || _points.Length <= EventPointGroup) return;
+        float heading = _portableField.ActorHeading(_playerId.ToString());
+        var points = _points[EventPointGroup];
+        int found = -1, kind = -1;
+        for (int pair = 0; pair * 2 + 1 < points.Length && pair < 50; pair++)
+        {
+            int at = EventKind(points[pair * 2].Yaw);
+            if (!AtEventPoint(at, points[pair * 2].Position, points[pair * 2 + 1].Position, from, position, heading)) continue;
+            found = pair;
+            kind = at;
+            break;
+        }
+        int last = _eventPoint;
+        _eventPoint = found;
+        if (found < 0) return;
+        bool kick = kind switch
+        {
+            1 or 3 or 5 => pressed,
+            4 => pressed && FacesEventPoint(points[found * 2].Position, position, heading),
+            2 or 6 => last != found,
+            _ => false,
+        };
+        if (kick) Script?.Kick(100, found);
+    }
+
+    /// <summary>The kind of an event point by the facing of its pair's first point; -1 for none.</summary>
+    private static int EventKind(float facing)
+    {
+        for (int kind = 0; kind < EventKindBounds.Length / 2; kind++)
+            if (EventKindBounds[kind * 2] < facing && facing < EventKindBounds[kind * 2 + 1]) return kind;
+        return -1;
+    }
+
+    /// <summary>
+    /// Whether the player is at a pair of event points (Check_InsideID), on the floor's plane: over a line, a step ahead
+    /// for the line pressed at and the step since the last check for the one walked over; within the circle about the
+    /// first point through the second; or within the square about the first point whose half side reaches the second.
+    /// </summary>
+    private static bool AtEventPoint(int kind, Vector3 first, Vector3 second, Vector3 from, Vector3 position, float heading)
+    {
+        float reach = MathF.Sqrt((second.X - first.X) * (second.X - first.X) + (second.Z - first.Z) * (second.Z - first.Z));
+        switch (kind)
+        {
+            case 1: return Crosses(first, second, position, position + new Vector3(MathF.Sin(heading), 0f, MathF.Cos(heading)));
+            case 2: return Crosses(first, second, from, position);
+            case 3: return !(reach < MathF.Sqrt((position.X - first.X) * (position.X - first.X) + (position.Z - first.Z) * (position.Z - first.Z)));
+            case 4 or 5 or 6:
+                return !(position.X < first.X - reach) && !(first.X + reach < position.X) && !(position.Z < first.Z - reach) && !(first.Z + reach < position.Z);
+            default: return false;
+        }
+    }
+
+    /// <summary>Whether two lines on the floor's plane cross (Check_CrossingOver): each one's ends lie on either side of the other.</summary>
+    private static bool Crosses(Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        => Side(a, b, c) != Side(a, b, d) && Side(c, d, a) != Side(c, d, b);
+
+    /// <summary>Which side of the line from <paramref name="a"/> to <paramref name="b"/> a point lies on (CheckPointLine): 1, 2, or 0 on it.</summary>
+    private static int Side(Vector3 a, Vector3 b, Vector3 point)
+    {
+        float cross = (b.X - a.X) * (point.Z - a.Z) - (b.Z - a.Z) * (point.X - a.X);
+        return cross > 0f ? 1 : cross < 0f ? 2 : 0;
+    }
+
+    /// <summary>
+    /// Whether the player faces a square's centre (Check_InsideFan with no wall test): within 50 m of it and turned to
+    /// it within 30 degrees either way.
+    /// </summary>
+    private static bool FacesEventPoint(Vector3 centre, Vector3 position, float heading)
+    {
+        if ((centre - position).Length() > 50f) return false;
+        float turn = MathF.IEEERemainder(MathF.Atan2(centre.X - position.X, centre.Z - position.Z) - heading, MathF.Tau);
+        return MathF.Abs(turn) <= MathF.PI / 6f;
+    }
+
     /// <summary>
     /// The retail's own numbering of the keys: sixty-four for the button the player presses, sixty-five for the one
     /// that takes a step back, and the four directions after that.
@@ -3780,7 +3888,7 @@ public sealed class FieldMapState
         if (++_physicsFrames % 2 == 0) _scriptTicks = Math.Min(_scriptTicks + 1, 2);
         _windowSteps = Math.Min(_windowSteps + 1, 4);
         if (_playerId < 0 || OverlayOpen) return;
-        if (_physicsFrames % 2 == 0) StepLadder();
+        if (_physicsFrames % 2 == 0) { StepLadder(); CheckEventPoints(); }
         int camera = ZoneAt();
         if (camera != 0 && camera != _camera) UseCamera(camera);
         if (!_scriptedCamera && _cameras.TryGetValue(_camera, out var activePreset)
