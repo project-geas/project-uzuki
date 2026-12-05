@@ -1060,12 +1060,11 @@ public sealed class SceneStageState
     {
         if (script == null) return;
         var effect = EffectOf(script);
-        // The retail rewinds the effect when it is shown, so that it plays from its beginning, and does nothing at all
-        // when it is hidden.
-        if (!shown) return;
-        effect.Shown = true;
-        effect.Sim.Rewind();
-        effect.Sim.Shown = true;
+        // The retail rewinds the effect when it is shown, so that it plays from its beginning, and clears its shown
+        // flag when it is hidden (Effect.disp: sefRewindEffectCf and +0xa9a = 1, or +0xa9a = 0).
+        effect.Shown = shown;
+        if (shown) effect.Sim.Rewind();
+        effect.Sim.Shown = shown;
     }
 
     /// <summary>Stops an effect and lets the retail's library clear it.</summary>

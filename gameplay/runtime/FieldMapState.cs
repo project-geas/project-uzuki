@@ -5125,7 +5125,16 @@ public sealed class FieldMapState
             // flags the retail's own setter keeps.
             ["xeno/Effect.call(I)V"] = (_, call) => EffectOf(call)?.Called = true,
             ["xeno/Effect.clearEffect()V"] = (_, call) => { if (EffectOf(call) is { } effect) { effect.Called = false; effect.Shown = false; effect.Sim.Clear(); _portableField?.ClearEffectBillboards(effect.GroupId); } },
-            ["xeno/Effect.disp(Z)V"] = (_, call) => { if (call.Ints[0] != 0 && EffectOf(call) is { } effect) { effect.Shown = true; effect.Sim.Rewind(); effect.Sim.Shown = true; } },
+            // Shown, the effect starts over; hidden, it is drawn no more until it is shown again (Effect.disp clears
+            // +0xa9a): ST0241 swaps its red lamps for blue ones as the lock opens, and TikaTika blinks the blue one.
+            ["xeno/Effect.disp(Z)V"] = (_, call) =>
+            {
+                if (EffectOf(call) is not { } effect) return;
+                bool shown = call.Ints[0] != 0;
+                effect.Shown = shown;
+                if (shown) effect.Sim.Rewind();
+                effect.Sim.Shown = shown;
+            },
             ["xeno/Effect.setTranslate()V"] = (_, call) => { if (EffectOf(call) is { } effect) { effect.Translate = new Vector3(SceneScript.Number(call.This, "px"), SceneScript.Number(call.This, "py"), SceneScript.Number(call.This, "pz")); } },
             ["xeno/Effect.setRotate()V"] = (_, call) => { if (EffectOf(call) is { } effect) { effect.Rotate = new Vector3(SceneScript.Number(call.This, "rx"), SceneScript.Number(call.This, "ry"), SceneScript.Number(call.This, "rz")); } },
             ["xeno/Effect.setScale(FFF)V"] = (_, call) => { if (EffectOf(call) is { } effect) { effect.Scale = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); effect.Sim.Size = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); } },
