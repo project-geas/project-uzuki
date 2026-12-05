@@ -2251,36 +2251,6 @@ public sealed class BattleSession
                 if (Holds(target, 6, 0x800)) damage -= damage / 4;
             }
         }
-        // calcCrit: an attack command's technique, a special one too, strikes critically one time in ten, five in ten
-        // in the critical event slot, or eight in ten once the user has struck critically this turn (the HI-CRITICAL),
-        // for three halves of the damage; calcTurnEnd clears the streak.
-        // A strike on the target's weakness (its record's halfword 0x18 against the technique's attribute, halfword 0x12,
-        // whose low five bits the attacker's group 3 0x4000, 0x2000 or 0x1000 make 0x10, 0x8 or 0x4: calcAtrChg) always
-        // strikes critically. Then 50 more for technique 15 on a target whose record's 0x1c holds 0x400 of 0xc00, or for a
-        // target whose 0x1c holds 0x4000, 0x2000 or 0x1000 when the technique's byte 8, 9 or 0x0a is 4; 70 more once
-        // against a target holding group 4's 0x10, which it spends; and what the attacker's skills add (calcSkill 0x4000,
-        // 0x8000); at most 100. A target holding group 2's 0x8 is never struck critically, and no roll is taken. (Group
-        // 7's 0x200 with calcSlotAChk, 50, is not modelled.)
-        int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
-        int struck = units.TechniqueAttribute(technique);
-        if (Holds(attacker, 3, 0x4000)) struck = struck & ~0x1f | 0x10;
-        else if (Holds(attacker, 3, 0x2000)) struck = struck & ~0x1f | 0x8;
-        else if (Holds(attacker, 3, 0x1000)) struck = struck & ~0x1f | 0x4;
-        if ((units.Field(target.CharacterId, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
-        int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
-        if (technique == 15 && (targetKind & 0xc00) == 0x400) chance += 50;
-        else if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 4 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 4
-            || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 4) chance += 50;
-        if (Holds(target, 4, 0x10)) { ResetStatus(target, 4, 0x10); chance += 70; }
-        if (_party.Contains(attacker)) chance += units.SkillBonus(attacker.CharacterId, 0x4000, 0x8000);
-        chance = Math.Min(100, chance);
-        if (!Holds(target, 2, 0x8) && Dice.Next(100) + 1 <= chance)
-        {
-            damage = damage * 3 / 2;
-            attacker.CriticalStreak = true;
-            Critical = true;
-        }
-        if (target.Guarding) damage -= damage * 20 / 100;
         // calcStat: an ether technique (the record's sixth byte) on a target holding Ether Bomb (group 0's 0x20) does
         // twice as much and spends it. Reverse (group 0's 0x10) turns the strike into a recovery (calcRevHit), which HP
         // Half (group 0's 0x8) halves; it comes back as damage below nought. A strike that damages: group 7's 0x40 moves
@@ -2337,6 +2307,73 @@ public sealed class BattleSession
         {
             if (!CanAct(target)) target.Stocked = false;
             _cured = (status.Group, status.Group == 8 ? 0xffff : status.Bits);
+        }
+        // calcCrit: an attack command's technique, a special one too, strikes critically one time in ten, five in ten
+        // in the critical event slot, or eight in ten once the user has struck critically this turn (the HI-CRITICAL),
+        // for three halves of the damage; calcTurnEnd clears the streak.
+        // A strike on the target's weakness (its record's halfword 0x18 against the technique's attribute, halfword 0x12,
+        // whose low five bits the attacker's group 3 0x4000, 0x2000 or 0x1000 make 0x10, 0x8 or 0x4: calcAtrChg) always
+        // strikes critically. Then 50 more for technique 15 on a target whose record's 0x1c holds 0x400 of 0xc00, or for a
+        // target whose 0x1c holds 0x4000, 0x2000 or 0x1000 when the technique's byte 8, 9 or 0x0a is 4; 70 more once
+        // against a target holding group 4's 0x10, which it spends; and what the attacker's skills add (calcSkill 0x4000,
+        // 0x8000); at most 100. A target holding group 2's 0x8 is never struck critically, and no roll is taken. (Group
+        // 7's 0x200 with calcSlotAChk, 50, is not modelled.)
+        int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
+        int struck = units.TechniqueAttribute(technique);
+        if (Holds(attacker, 3, 0x4000)) struck = struck & ~0x1f | 0x10;
+        else if (Holds(attacker, 3, 0x2000)) struck = struck & ~0x1f | 0x8;
+        else if (Holds(attacker, 3, 0x1000)) struck = struck & ~0x1f | 0x4;
+        if ((units.Field(target.CharacterId, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
+        int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
+        if (technique == 15 && (targetKind & 0xc00) == 0x400) chance += 50;
+        else if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 4 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 4
+            || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 4) chance += 50;
+        if (Holds(target, 4, 0x10)) { ResetStatus(target, 4, 0x10); chance += 70; }
+        if (_party.Contains(attacker)) chance += units.SkillBonus(attacker.CharacterId, 0x4000, 0x8000);
+        chance = Math.Min(100, chance);
+        if (!Holds(target, 2, 0x8) && Dice.Next(100) + 1 <= chance)
+        {
+            damage = damage * 3 / 2;
+            attacker.CriticalStreak = true;
+            Critical = true;
+        }
+        if (target.Guarding) damage -= damage * 20 / 100;
+        // calcSpec, unless Reverse has already made the strike a recovery: a target whose record's 0x1c holds 0x200 takes
+        // the strike as a recovery (calcRevHit); a target whose 0x1c holds 0x4000, 0x2000 or 0x1000 takes half when the
+        // technique's byte 8, 9 or 0x0a is 2. The strike's element (the low five bits calcAtrChg leaves) meets the
+        // target's resistances (its record's halfword 0x1a, with group 6's elements as a quarter's resistance: 0x2100):
+        // under 0x4000 the target absorbs it, as a recovery, and under 0x2000 it resists, the amount whole or nought for
+        // 0x800, a quarter for 0x400, a half for 0x200 and three quarters for 0x100. Then a member's skills take their
+        // share of a hundred off (calcSkill 0x2000 with 0x8000, and with the element's bits shifted up eight).
+        if (damage >= 0)
+        {
+            int element = units.TechniqueAttribute(technique);
+            if (Holds(attacker, 3, 0x4000)) element = 0x10;
+            else if (Holds(attacker, 3, 0x2000)) element = 0x8;
+            else if (Holds(attacker, 3, 0x1000)) element = 0x4;
+            element &= 0x1f;
+            bool recovery = (targetKind & 0x200) != 0;
+            if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 2 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 2
+                || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 2) damage /= 2;
+            int resistance = units.Field(target.CharacterId, 0x1a, 2) & 0xffff;
+            int elements = (target.Statuses[6] | target.LastingStatuses[6]) & 0x1f;
+            if (elements != 0) resistance |= elements | 0x2100;
+            if ((resistance & element) != 0 && (resistance & 0x6000) != 0)
+            {
+                bool absorbs = (resistance & 0x4000) != 0;
+                if ((resistance & 0x800) != 0) damage = absorbs ? damage : 0;
+                else if ((resistance & 0x400) != 0) damage /= 4;
+                else if ((resistance & 0x200) != 0) damage /= 2;
+                else if ((resistance & 0x100) != 0) damage = damage / 4 * 3;
+                if (absorbs) recovery = true;
+            }
+            if (_party.Contains(target))
+            {
+                if (units.SkillBonus(target.CharacterId, 0x2000, 0x8000) is > 0 and var guard) damage -= damage * guard / 100;
+                if (units.SkillBonus(target.CharacterId, 0x2000, element << 8) is > 0 and var ward) damage -= damage * ward / 100;
+            }
+            damage = Math.Max(0, damage);
+            if (recovery) damage = -damage;
         }
         return damage;
     }
