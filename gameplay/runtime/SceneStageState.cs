@@ -333,7 +333,35 @@ public sealed class SceneStageState
     /// The face of a character: the actor it is drawn in and the rig its own bones move in. The face hangs on the head
     /// of the character and turns with it.
     /// </summary>
-    private sealed record CharacterFace(string Actor, RetailRigState Rig, string Model);
+    private sealed record CharacterFace(string Actor, RetailRigState Rig, string Model)
+    {
+        /// <summary>
+        /// The tick until which the face speaks: the end of the last lip motion the script played on it. The retail's
+        /// lip motions come from the scene's FLS packs, which the disc does not hold; the face moves its jaw with the
+        /// voice while one would play.
+        /// </summary>
+        public long Speaking { get; set; } = -1;
+    }
+
+    /// <summary>
+    /// The bone of a face that opens its mouth (the mouth's inside and chin follow it) and the bone of the lower teeth
+    /// that hangs from it, in the faces Shion and Allen speak with. A face built another way (KOS-MOS's) keeps its jaw.
+    /// </summary>
+    private const int FaceJaw = 13, FaceLowerTeeth = 15;
+
+    /// <summary>
+    /// How far the jaw opens at the voice's loudest, in radians, and the loudness (RMS of 16-bit samples over a tick)
+    /// at which it opens that far: fitted to the longplay, where Shion's mouth opens on the voice's bursts ("Hey,
+    /// Allen...", 1018.5 to 1019.2 s).
+    /// </summary>
+    private const float JawOpen = 0.14f, JawLoudness = 6000f;
+
+    /// <summary>The voice's loudness on each tick since it started, and the tick it started on; empty for none.</summary>
+    private float[] _voiceLoudness = [];
+    private long _voiceTick;
+
+    /// <summary>The script's clock as the stage last advanced to it.</summary>
+    private long _tick;
 
     /// <summary>
     /// Shows a place of the game: the map it names, and the pictures the map is drawn with. The characters the scene's
@@ -428,6 +456,13 @@ public sealed class SceneStageState
             natives["xeno/util/Runtime.setDefocus(II[I)V"] = (_, call) => Defocus.Set(call.Ints[0], call.Ints[1], call.References[0] as int[]);
             natives["xeno/util/Runtime.setDefocusQuick(IIII)V"] = (_, call) => Defocus.Quick(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]);
             natives["xeno/util/Runtime.setDefocusParam(III)V"] = (_, call) => Defocus.Number(call.Ints[0], call.Ints[1], call.Ints[2]);
+        }
+        // The voice the script starts plays where the caller binds it; the stage notes its loudness, which the speaking
+        // faces' jaws follow.
+        foreach (string signature in new[] { "xeno/Sound.streamPlay(IIII)V", "xeno/Sound.streamPlay(II)V" })
+        {
+            var playing = natives.GetValueOrDefault(signature);
+            natives[signature] = (scene, call) => { playing?.Invoke(scene, call); Voice(call.Ints[0], call.Ints[1]); };
         }
         // The peer of an object is the object itself: the game keeps a character in the script that made it.
         // A MAPUnit peer holds the map's sky, which scene scripts turn and move.
@@ -1441,7 +1476,16 @@ public sealed class SceneStageState
         // A face plays its own motions on its own rig; it is not a character of the scene.
         if (FaceRig(actor) is { } face)
         {
-            if (_motions == null || motion.Id == int.MinValue || ((motion.Id >> 8) & 0xff) == 0) return;
+            if (_motions == null || motion.Id == int.MinValue) return;
+            // A motion of the face's own pack 0 is a lip motion of the scene's FLS pack, which the disc lacks: the face
+            // speaks for the frames it would play.
+            if (((motion.Id >> 8) & 0xff) == 0)
+            {
+                foreach (var speaker in _faces.Values)
+                    if (speaker.Actor == actor)
+                        speaker.Speaking = motion.End > motion.Start ? _tick + (long)((motion.End - motion.Start) / Math.Max(motion.Speed, 0.01f)) : -1;
+                return;
+            }
             int faceEntry = (motion.Id - 1) & 0xff;
             if (faceEntry >= _motions.Count || _motions.Motions[faceEntry] is not { } faceCurve) return;
             if (!RetailJoint.SkeletonMatches(faceCurve.Name, face.Skeleton)) return;
@@ -1554,6 +1598,7 @@ public sealed class SceneStageState
     /// <param name="tick">The script's clock, in ticks.</param>
     public void Advance(long tick)
     {
+        _tick = tick;
         foreach (var studio in _cameras.Values)
         {
             if (studio.TransMove != null) studio.Position = studio.TransMove.At(tick);
@@ -1573,12 +1618,52 @@ public sealed class SceneStageState
             if (!MotionPaused(actor)) face.Rig.Advance();
         // The characters look at what their scripts tell them to look at.
         Look();
+        Speak();
         FadeHighlights();
         foreach (var screen in _screens.Values) AdvanceScreen(screen);
         // The screen's effects are carried on with the script that asks for them.
         if (Defocus != null && _overlay != null) Defocus.Present(_overlay);
         Defocus?.Present(_portableField);
         AdvanceFade();
+    }
+
+    /// <summary>
+    /// The voice a script starts (<c>Sound.streamPlay</c>): its loudness on each tick, which a speaking face's jaw follows.
+    /// </summary>
+    private void Voice(int id, int rate)
+    {
+        _voiceLoudness = [];
+        if (_catalog?.DecodeDiscVoice(id, rate) is not { } voice || voice.SampleRate <= 0 || voice.Channels <= 0) return;
+        int frame = voice.Channels * 2, perTick = Math.Max(1, voice.SampleRate / 30), frames = voice.Pcm.Length / frame;
+        var loudness = new float[(frames + perTick - 1) / perTick];
+        for (int tick = 0; tick < loudness.Length; tick++)
+        {
+            double sum = 0; int count = 0;
+            for (int sample = tick * perTick; sample < Math.Min(frames, (tick + 1) * perTick); sample++, count++)
+            {
+                int left = BitConverter.ToInt16(voice.Pcm, sample * frame);
+                sum += (double)left * left;
+            }
+            loudness[tick] = count > 0 ? (float)Math.Sqrt(sum / count) : 0f;
+        }
+        _voiceLoudness = loudness;
+        _voiceTick = _tick;
+    }
+
+    /// <summary>
+    /// Opens the jaw of each speaking face by the voice's loudness on this tick, and closes the rest.
+    /// </summary>
+    private void Speak()
+    {
+        foreach (var face in _faces.Values)
+        {
+            var rig = face.Rig;
+            if (rig.Bones <= FaceLowerTeeth || rig.Parent(FaceLowerTeeth) != FaceJaw) continue;
+            long at = _tick - _voiceTick;
+            float open = _tick < face.Speaking && at >= 0 && at < _voiceLoudness.Length ? Math.Clamp(_voiceLoudness[at] / JawLoudness, 0f, 1f) * JawOpen : 0f;
+            rig.Turn(FaceJaw, RetailJoint.JointBasis.RotationX(open), rig.WorldPose(FaceJaw).Origin);
+            SyncRig(face.Actor, rig);
+        }
     }
 
     /// <summary>
