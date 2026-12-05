@@ -787,6 +787,15 @@ public sealed class BattleSession
         _party.IndexOf(unit) is >= 0 and var member ? member : _enemies.IndexOf(unit) is >= 0 and var enemy ? _party.Count + enemy : -1;
     private int _showFrames;
 
+    /// <summary>The HP each member has lost to strikes still on their way, which its panel keeps showing.</summary>
+    private readonly Dictionary<BattleCombatant, int> _unstruck = new();
+
+    /// <summary>Whether an enemy's think code is choosing its turn, whose messages wait for the turn to come up.</summary>
+    private bool _enemyThinking;
+
+    /// <summary>How many of the enemies' messages wait in the shows for their turns.</summary>
+    private int _messagesHeld;
+
     /// <summary>Where the HI-CRITICAL banner stands across while it shows (menuCritObj moves it from 576 to 376, y 310).</summary>
     private float? _bannerX;
     private const float BannerFrom = 576f, BannerTo = 376f, BannerY = 310f;
@@ -997,7 +1006,7 @@ public sealed class BattleSession
     /// and a member stands back only when its turn ends (<see cref="ShowReturn"/>), not between them
     /// (<paramref name="returns"/>): the longplay's Lightning Blast bursts 486 frames after the combo's Knuckle is chosen.
     /// </remarks>
-    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true)
+    private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true, Action? landed = null)
     {
         _comboTechnique = technique;
         int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
@@ -1083,6 +1092,7 @@ public sealed class BattleSession
                 if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
+                landed?.Invoke();
                 if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
                 if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
             }));
@@ -1348,6 +1358,8 @@ public sealed class BattleSession
         _leaps.Clear();
         _moves.Clear();
         _shows.Clear();
+        _unstruck.Clear();
+        _messagesHeld = 0;
         _showFrames = 0;
         _motions.Clear();
         _shown.Clear();
@@ -1578,13 +1590,16 @@ public sealed class BattleSession
             };
             if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
             window.Print(lines);
-            Message = window;
             // eBattleWinOpen4 types its text (window flags 0x22); eBattleWinOpen2's flags (0x20) leave the typing bit
             // clear, so a window that closes by itself shows its text whole.
-            _messageTyped = frames == 0 ? 0 : 1 << 20;
-            _messageFrames = frames;
+            void Open() { Message = window; _messageTyped = frames == 0 ? 0 : 1 << 20; _messageFrames = frames; }
+            // An enemy chooses while the actions before it still play; its turn's message (the longplay's "Beam E/B",
+            // 2151 s) comes up when its turn does, after them.
+            if (!_enemyThinking || _shows.Count == 0) { Open(); return; }
+            _messagesHeld++;
+            _shows.Enqueue((0, null, 0, null, 0, () => { _messagesHeld--; Open(); }));
         },
-        ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null ? 1 : 0,
+        ["think/WAIT_MSG()I"] = (_, call) => call.Int = Message != null || _messagesHeld > 0 ? 1 : 0,
     };
     public int TargetIndex => _targetIndex;
     public BattleEventSlotKind CurrentEventSlot => _eventSlot switch { 1 => BattleEventSlotKind.Critical, 2 => BattleEventSlotKind.Boost, 3 => BattleEventSlotKind.PointsX2, _ => BattleEventSlotKind.None };
@@ -1713,6 +1728,8 @@ public sealed class BattleSession
         _active = false;
         _entryFrames = 0;
         _shows.Clear();
+        _unstruck.Clear();
+        _messagesHeld = 0;
         _showFrames = 0;
         _resultPending = false;
         _resultPage = 0;
@@ -2125,14 +2142,20 @@ public sealed class BattleSession
         {
             _decision = null;
             thinking.Mind.Set(0x8011, 1);
-            thinking.Mind.Script.InvokeHandler(thinking.Handler, null);
+            _enemyThinking = true;
+            try { thinking.Mind.Script.InvokeHandler(thinking.Handler, null); }
+            finally { _enemyThinking = false; }
             if (_decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
             if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         }
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
         int technique = Technique(enemy, _decision?.Slot ?? 0);
         int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
-        ShowAction(enemy, technique, target, damage);
+        // The member's panel keeps the HP it loses until the strike lands (dmgValPut): the longplay's Shion stays at 102
+        // while the Drone's beam is on its way and drops to 80 as the 22 goes up (2153 s).
+        int lost = Math.Min(damage, target.Hp);
+        _unstruck[target] = _unstruck.GetValueOrDefault(target) + lost;
+        ShowAction(enemy, technique, target, damage, landed: () => _unstruck[target] -= lost);
         target.Hp = Math.Max(0, target.Hp - damage);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
@@ -2328,7 +2351,7 @@ public sealed class BattleSession
             Put("battle_label_ep", x + 48, y + 16, 18, 12);
             Put("battle_label_ap", x + 48, y + 34, 18, 12);
             Put("battle_label_bg", x + 48, y + 50, 18, 12);
-            Number(member.Hp, 4, false, x + 66, y);
+            Number(Math.Min(member.MaxHp, member.Hp + _unstruck.GetValueOrDefault(member)), 4, false, x + 66, y);
             Put("battle_slash", x + 118, y + 2, 8, 16);
             Number(member.MaxHp, 4, true, x + 126, y + 2);
             Number(member.Ep, 2, false, x + 90, y + 17);
