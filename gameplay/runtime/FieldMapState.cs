@@ -5062,6 +5062,15 @@ public sealed class FieldMapState
             var turn = new Vector3(SceneScript.Number(peer, "rx"), SceneScript.Number(peer, "ry"), SceneScript.Number(peer, "rz"));
             actor.Position = position;
             actor.Turn = turn;
+            // The retail's trap set-up hides a trap of model 0x7000 or 0x7012 and makes it one the shot cannot aim at (the
+            // word at 0x44 cleared); 0x7012, the retail's own point (place 230's teiten, which carry a tune), loses its
+            // shape too.
+            if (actor.Breakable && actor.GetArgument(PartsSlot, 2) == TrapParts && actor.ModelId is 0x7000 or TriggerModel)
+            {
+                actor.Visible = false;
+                actor.SetArgument(ShootableSlot, 4, 0);
+                if (actor.ModelId == TriggerModel) actor.SetArgument(ShapeSlot, 1, 0);
+            }
             if (actor.Model.Length == 0 && UwamonoModel(actor) is { Length: > 0 } drawn) actor.Model = drawn;
             // An object the disc holds no model of is there, but there is nothing of it to draw.
             if (actor.Model.Length == 0) continue;

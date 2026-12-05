@@ -396,14 +396,15 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"Walking into item {symbolSerial} ({symbolContents}) should take it, but it is {(symbol.Gone ? "gone" : "there")} and the window says '{field.Message}'.");
             GD.Print($"FIELD_CONTRACTS_OK: place 231's item {symbolSerial} ({symbol.Model}) is taken: '{field.Message}'");
 
-            // Place 231's crates can be shot (InitMapKoware makes their word at 0x44 one unless the script gives it): the
+            // Place 231's crates and traps can be shot (InitMapKoware makes their word at 0x44 one unless the script gives it;
+            // the trap set-up hides the retail's own points, 0x7012, and clears it): the
             // player standing by one aims at it (AimMapUnit: in reach, the nearest), and the shot breaks the aimed one.
             for (int frame = 0; frame < 600 && field.Window is { Open: true }; frame++)
             {
                 if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             }
-            var crate = field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) is 2 or 3 && other.GetArgument(0x44, 4) is var shootable && (shootable == -1 || (shootable & 1) == 1) && !other.Gone)
+            var crate = field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) is 2 or 3 && other.GetArgument(0x44, 4) is var shootable && (shootable == -1 || (shootable & 1) == 1) && !other.Gone && other.Visible && other.Model.Length > 0 && other.GetArgument(48, 2) != -1)
                 ?? throw new InvalidOperationException("Place 231 should hold a crate the player can shoot.");
             // The shot is the player's from the places before (Runtime.setShootFlag, setShootRange), which the sweep has left off.
             field.State.ShootEnabled = true;
