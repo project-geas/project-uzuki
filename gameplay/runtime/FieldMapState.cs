@@ -4415,7 +4415,7 @@ public sealed class FieldMapState
             if (groups.Length > 1) group = groups[Random.Shared.Next(groups.Length)];
             if (!actor.Visible && (mode & JumpBattleFlag) != 0)
             {
-                PendingBattle = new BattleTrigger(group, mode, actor);
+                PendingBattle = new BattleTrigger(group, mode, actor, Forced: true);
                 _battleOnStage = true;
                 return;
             }

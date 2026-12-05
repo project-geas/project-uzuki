@@ -11,7 +11,11 @@ public enum BattleOutcome { Victory, Escaped, Defeat }
 /// An initiated encounter or forced <c>JumpBattle</c> trigger, and the bonus the enemy's state gives the battle
 /// (Check_Encount's byte, which the battle reads as cfEncountGet): 2 for a burnt enemy, 1 a stunned one, 4 a sealed one.
 /// </summary>
-public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source, int Bonus = 0);
+/// <param name="Forced">
+/// Whether the battle was forced on the stage (JumpBattle: a hidden enemy with mode bit 8) rather than met by touch. Only
+/// a forced battle goes on to the story after it; an enemy met by touch falls with it, whatever its mode.
+/// </param>
+public readonly record struct BattleTrigger(int Group, int Mode, FieldActor Source, int Bonus = 0, bool Forced = false);
 
 /// <summary>
 /// Authoritative combatant state for field encounters (<c>xeno/Enepc</c>) and forced <c>JumpBattle</c> story fights.

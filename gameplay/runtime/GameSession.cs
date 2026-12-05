@@ -813,7 +813,9 @@ public sealed class GameSession : IDisposable
         }
         if (outcome == BattleOutcome.Victory)
         {
-            if ((encounter.Mode & 8) != 0)
+            // The drones of place 241 carry mode bit 8 but stand in view and are met by touch: they fall like any other
+            // (the longplay walks on past where they stood, 2117 s).
+            if (encounter.Forced)
             {
                 int nextEvent = BattleRules.PostBattleEvent(placeId);
                 if (nextEvent > 0 && RunEvent(nextEvent)) return;
