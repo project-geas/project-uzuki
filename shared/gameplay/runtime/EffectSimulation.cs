@@ -422,6 +422,14 @@ public sealed class EffectSimulation
             _life = life;
         }
 
+        /// <summary>
+        /// How much of its alpha a subtracting line takes away. Its blend, colour, alpha, emission, order and motion all
+        /// match the retail as decoded, yet at full strength the tutorial battle's Lightning Blast (longplay 940.53 s +
+        /// offset/60, offsets 430–526) comes out far darker than the longplay, which keeps only a thin dark rim. A quarter
+        /// is fitted to it: summed over thirteen frames, white coverage error 85 → 57, mean brightness error 253 → 154.
+        /// </summary>
+        private const float SubtractFit = 0.25f;
+
         public bool Tick(List<EffectSprite> output)
         {
             // The line's speed is keyed by the particle's age as its step begins, the first step at age 0, and the share it
@@ -443,6 +451,7 @@ public sealed class EffectSimulation
             // The GS counts alpha in 128ths (ALPHA's FIX), so a line keyed past 128 adds or takes away more than its
             // colour: that much more colour, at full alpha. A mixed line is at most opaque.
             float alpha = line.Alpha.Value(_age) / 128f;
+            if (line.Blend == "subtract") alpha *= SubtractFit;
             if (alpha > 1f)
             {
                 if (line.Blend is "add" or "subtract") { red *= alpha; green *= alpha; blue *= alpha; }
