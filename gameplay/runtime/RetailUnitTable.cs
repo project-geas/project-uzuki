@@ -431,6 +431,16 @@ public sealed class RetailUnitTable
     /// </summary>
     public readonly record struct Spoils(int CommonChance, int RareChance, int CommonKind, int RareKind, int CommonItem, int RareItem);
 
+    /// <summary>
+    /// The item unit <paramref name="number"/> changes into when it falls marked by group 7's 0x4 (stat2Proc reads its
+    /// gain record, the same as <see cref="Left"/>'s): its kind (byte 0x0f) and number within it (byte 0x12).
+    /// </summary>
+    public (int Kind, int Item) ChangedInto(int number)
+    {
+        int at = Section(13) + (number - 33) * 20;
+        return number < 33 || Section(13) == 0 || at + 20 > _data.Length ? (0, 0) : (_data[at + 0x0f], _data[at + 0x12]);
+    }
+
     /// <summary>What unit <paramref name="number"/> may leave when it falls, or null when the table has no record of it.</summary>
     public Spoils? Left(int number)
     {

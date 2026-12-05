@@ -1688,6 +1688,29 @@ public sealed class BattleSession
     }
 
     /// <summary>
+    /// Opens the battle's message window (battleMsgPut) at <paramref name="x"/>, <paramref name="y"/> with
+    /// <paramref name="text"/>, closing after <paramref name="frames"/> frames, or at the button for none. The
+    /// executable's battle windows stand in the battle's frame of 512 by 448: a message that waits for the button opens
+    /// eBattleWinOpen4's, 468 by 112, and types its text (window flags 0x22); one that closes by itself opens
+    /// eBattleWinOpen2's, 312 across, 24 a line and 6 down, whose flags (0x20) leave the typing bit clear, so its text
+    /// shows whole.
+    /// </summary>
+    private void OpenMessage(int x, int y, string text, int frames)
+    {
+        var lines = new List<string>(MessageLines(text));
+        var window = new FieldWindow
+        {
+            X = x, Y = y,
+            Width = frames == 0 ? 468 : 312, Height = frames == 0 ? 112 : 24 * Math.Max(1, lines.Count) + 6,
+        };
+        if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
+        window.Print(lines);
+        Message = window;
+        _messageTyped = frames == 0 ? 0 : 1 << 20;
+        _messageFrames = frames;
+    }
+
+    /// <summary>
     /// The battle's messages (battleMsgPut): MSGPOS places the window, MSG shows its text there, closing it after its
     /// number of frames or, when that is zero, at the button; WAIT_MSG waits while it shows.
     /// </summary>
@@ -1697,20 +1720,8 @@ public sealed class BattleSession
         ["think/MSG(Ljava/lang/String;I)V"] = (_, call) =>
         {
             int frames = context().Value(call.Ints[0]);
-            // The executable's battle windows stand in the battle's frame of 512 by 448: a message that waits for the
-            // button opens eBattleWinOpen4's, 468 by 112; one that closes by itself eBattleWinOpen2's, 312 across and
-            // 24 a line and 6 down.
-            var lines = new List<string>(MessageLines(call.References[0] as string ?? ""));
-            var window = new FieldWindow
-            {
-                X = _messageX, Y = _messageY,
-                Width = frames == 0 ? 468 : 312, Height = frames == 0 ? 112 : 24 * Math.Max(1, lines.Count) + 6,
-            };
-            if (frames == 0) { lines.Add($"/[waitkey({FieldWindow.ConfirmKey})]"); lines.Add("/[close()]"); }
-            window.Print(lines);
-            // eBattleWinOpen4 types its text (window flags 0x22); eBattleWinOpen2's flags (0x20) leave the typing bit
-            // clear, so a window that closes by itself shows its text whole.
-            void Open() { Message = window; _messageTyped = frames == 0 ? 0 : 1 << 20; _messageFrames = frames; }
+            string text = call.References[0] as string ?? "";
+            void Open() => OpenMessage(_messageX, _messageY, text, frames);
             // An enemy chooses while the actions before it still play; its turn's message (the longplay's "Beam E/B",
             // 2151 s) comes up when its turn does, after them.
             if (!_enemyThinking || _shows.Count == 0) { Open(); return; }
@@ -2009,8 +2020,7 @@ public sealed class BattleSession
             if (_state.Units.Left(fallen.CharacterId) is not { } spoils) continue;
             var (kind, item) = Dice.Next(100) < spoils.RareChance ? (spoils.RareKind, spoils.RareItem)
                 : Dice.Next(100) < spoils.CommonChance ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
-            int held = kind switch { 0 => 0x49, 1 => 0x74, 2 => 0xb3, 3 => 0xb5, _ => 0 };
-            if (item > 0 && item < held) _spoils.Add((kind, item));
+            if (ItemHeld(kind, item)) _spoils.Add((kind, item));
         }
 
         if (_enemies.All(e => !e.Alive))
@@ -2540,15 +2550,41 @@ public sealed class BattleSession
     {
         foreach (var unit in Fighters())
         {
-            if (unit.Alive) continue;
+            if (unit.Alive) { ResetStatus(unit, 7, 0x4); continue; }
             int hp = 0;
             if (Holds(unit, 2, 0x4000)) { ResetStatus(unit, 2, 0x4000); hp = unit.MaxHp; }
             else if (!BackLine(unit, 0) && Holds(unit, 3, 0x800)) { ResetStatus(unit, 3, 0x800); hp = unit.MaxHp / 2; }
+            else if (_enemies.Contains(unit))
+            {
+                // A fallen enemy (unit flag 0x40) shielded by group 1's 0x1 spends it; one marked by group 7's 0x4 changes
+                // into the item its gain record names, when that item's kind holds it: "Changed to <item>!" in the battle's
+                // message window (battleMsg: 16, 348 for 30 frames), straight into the bag (dataBoxInc). Either takes
+                // group 1's 0x100.
+                if (Holds(unit, 1, 0x1)) { ResetStatus(unit, 1, 0x1); SetStatus(unit, 1, 0x100); }
+                else if (Holds(unit, 7, 0x4))
+                {
+                    ResetStatus(unit, 7, 0x4);
+                    SetStatus(unit, 1, 0x100);
+                    var (kind, item) = _state?.Units?.ChangedInto(unit.CharacterId) ?? (0, 0);
+                    if (ItemHeld(kind, item) && _catalog?.ItemName(kind, item) is { Length: > 0 } name)
+                    {
+                        OpenMessage(16, 348, $"Changed to {name}!", 30);
+                        _state?.AddItem(item, 1, kind);
+                    }
+                }
+            }
+            ResetStatus(unit, 7, 0x4);
             if (hp == 0) continue;
             unit.Hp = Math.Min(unit.MaxHp, hp);
             _log += $"\n{unit.Name} is revived ({unit.Hp} HP).";
         }
     }
+
+    /// <summary>
+    /// Whether item <paramref name="item"/> of kind <paramref name="kind"/> is one its kind's table holds (itemGrpChk):
+    /// the items below 0x49, the weapons below 0x74, the armour below 0xb3, the accessories below 0xb5.
+    /// </summary>
+    private static bool ItemHeld(int kind, int item) => item > 0 && item < kind switch { 0 => 0x49, 1 => 0x74, 2 => 0xb3, 3 => 0xb5, _ => 0 };
 
     /// <summary>
     /// The technique in the unit's slot <paramref name="slot"/>, or zero; using it adds its delay to the unit's turn
