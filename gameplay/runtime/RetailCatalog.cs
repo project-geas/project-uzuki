@@ -317,7 +317,8 @@ public sealed class RetailCatalog : IDisposable
             float.Parse(word[0], CultureInfo.InvariantCulture), float.Parse(word[1], CultureInfo.InvariantCulture),
             float.Parse(word[2], CultureInfo.InvariantCulture), float.Parse(word[3], CultureInfo.InvariantCulture),
             float.Parse(word[4], CultureInfo.InvariantCulture), int.Parse(word[5], CultureInfo.InvariantCulture),
-            int.Parse(word[6], CultureInfo.InvariantCulture), int.Parse(word[7], CultureInfo.InvariantCulture))).ToArray()
+            int.Parse(word[6], CultureInfo.InvariantCulture), int.Parse(word[7], CultureInfo.InvariantCulture),
+            float.Parse(word[8], CultureInfo.InvariantCulture), float.Parse(word[9], CultureInfo.InvariantCulture))).ToArray()
         : Array.Empty<EnemyPreset>();
 
     /// <summary>

@@ -181,6 +181,9 @@ public sealed class FieldActor
     /// <summary>The thirty-a-second frames the enemy has been in its state (ext+0x44).</summary>
     public int StateFrames { get; set; }
 
+    /// <summary>Where a wandering enemy is walking to.</summary>
+    public Vector3 RouteTarget { get; set; }
+
     /// <summary>The frames the enemy has chased for (ext+0x6e).</summary>
     public int ChaseFrames { get; set; }
 
@@ -226,4 +229,4 @@ public sealed class FieldActor
 /// What a field enemy is doing, by the retail's own numbers (ACT_updateEnemy's states): it stands, it has just seen the
 /// player, it chases them, or it has given up and goes back to where it stood.
 /// </summary>
-public enum EnemyState { Pause = 1, Threat = 2, Found = 5, Chase = 6 }
+public enum EnemyState { Pause = 1, Threat = 2, Route = 4, Found = 5, Chase = 6 }

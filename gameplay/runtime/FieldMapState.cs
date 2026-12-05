@@ -2413,8 +2413,9 @@ public sealed class FieldMapState
     /// (Check_InsideFan: within its sight, inside its fan about where it faces, and within 3.2 m of the player's height;
     /// Check_Discovery), starts at them for fourteen frames turned their way (Enemy_Found), then runs at them at its
     /// speed (Enemy_Chase) until they get farther than it gives up at or its chase runs out, and walks back to where it
-    /// stood. Kinds 6 and 13 never see the player. The retail's line of sight past the map's walls and its patrol
-    /// routes are not followed: an enemy of a route stands where it was put.
+    /// stood. Between its pauses an enemy of a wandering kind walks a leg of its stride in an open way (Enemy_Route's
+    /// random route, its spline's smoothing left out); a route the script lays is not followed. Kinds 6 and 13 never see
+    /// the player.
     /// </summary>
     private void StepEnemy(FieldActor actor, Vector3 playerPos)
     {
@@ -2445,8 +2446,28 @@ public sealed class FieldMapState
                 if (toHome.Length() <= preset.Speed) { actor.Position = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Pause); }
                 else MoveEnemy(actor, toHome, preset.Speed / 1.5f);
                 break;
+            case EnemyState.Route:
+                var toTarget = actor.RouteTarget - actor.Position;
+                toTarget.Y = 0f;
+                var before = actor.Position;
+                if (toTarget.Length() > preset.Walk) MoveEnemy(actor, toTarget, preset.Walk);
+                // At its point, or held by the floor, it stands again.
+                if (toTarget.Length() <= preset.Walk || actor.Position == before) SetEnemyState(actor, EnemyState.Pause);
+                break;
+            case EnemyState.Pause when actor.StateFrames >= Math.Max(1, preset.Pause):
+                // Enemy_Pause's end by kind: some always walk on, some walk on or stand again at random, the rest stand.
+                bool walks = preset.Kind is 1 or 2 or 3 or 8 or 9 || (preset.Kind is 4 or 7 or 10 or 11 && Random.Shared.Next(2) == 0);
+                if (walks && preset.Stride > 0f && preset.Walk > 0f && RouteLeg(actor, preset.Stride) is { } target)
+                {
+                    actor.RouteTarget = target;
+                    SetEnemyState(actor, EnemyState.Route);
+                }
+                else actor.StateFrames = 0;
+                break;
+            case EnemyState.Pause:
+                break;
             default:
-                if (actor.EnemyState != EnemyState.Pause) SetEnemyState(actor, EnemyState.Pause);
+                SetEnemyState(actor, EnemyState.Pause);
                 break;
         }
         if (preset.Kind is 6 or 13 || _postBattleGrace > 0 || preset.Sight <= 0f) return;
@@ -2480,6 +2501,25 @@ public sealed class FieldMapState
 
     /// <summary>How far the floor may rise or fall between two of the sight's steps.</summary>
     private const float SightStep = 0.35f;
+
+    /// <summary>
+    /// The end of a wandering enemy's next leg (Enemy_Route's random route): one of the sixteen ways round it that the
+    /// floor runs to the leg's length (Check_Wall), at random, the leg's length away; none when the walls close every way.
+    /// </summary>
+    private Vector3? RouteLeg(FieldActor actor, float stride)
+    {
+        Span<int> open = stackalloc int[16];
+        int count = 0;
+        for (int way = 0; way < 16; way++)
+        {
+            float angle = way / 16f * 2f * MathF.PI;
+            var end = actor.Position + new Vector3(MathF.Sin(angle), 0f, MathF.Cos(angle)) * stride;
+            if (FloorReaches(actor.Position, end)) open[count++] = way;
+        }
+        if (count == 0) return null;
+        float chosen = open[Random.Shared.Next(count)] / 16f * 2f * MathF.PI;
+        return actor.Position + new Vector3(MathF.Sin(chosen), 0f, MathF.Cos(chosen)) * stride;
+    }
 
     private static void SetEnemyState(FieldActor actor, EnemyState state)
     {
@@ -2523,7 +2563,7 @@ public sealed class FieldMapState
         int index = actor.GetArgument(EnemyTypeSlot, 4);
         if (index >= 0 && index < _enemyPresets.Length) return _enemyPresets[index];
         float Float(int offset) => BitConverter.Int32BitsToSingle(actor.GetArgument(offset, 4));
-        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), 0, 0);
+        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), actor.GetArgument(0x18, 2), 0, Float(0x00), Float(0x08));
     }
 
     /// <summary>The frames an enemy stares at the player it has just seen (the Found state's count, 14).</summary>

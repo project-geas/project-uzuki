@@ -13,4 +13,6 @@ namespace Wol.Games.Saga.Runtime;
 /// <param name="Kind">The enemy's kind of behaviour (+0x2e): 5 stands where it is until it sees the player.</param>
 /// <param name="Pause">The frames the enemy stands still between its moves (+0x24).</param>
 /// <param name="ChaseFrames">The most frames the enemy chases for (+0x30); 0 for no limit.</param>
-public readonly record struct EnemyPreset(float Lose, float Speed, float Fan, float Sight, float Radius, int Kind, int Pause, int ChaseFrames);
+/// <param name="Stride">How far each leg of the enemy's wandering goes, in metres (+0x00).</param>
+/// <param name="Walk">How far the enemy walks a thirty-a-second frame when it wanders, in metres (+0x08).</param>
+public readonly record struct EnemyPreset(float Lose, float Speed, float Fan, float Sight, float Radius, int Kind, int Pause, int ChaseFrames, float Stride, float Walk);
