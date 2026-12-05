@@ -88,6 +88,15 @@ public sealed class BattleCombatant
     /// <summary>Whether the unit holds a turn in the action stock it has not taken yet (flag 0x10).</summary>
     public bool Stocked { get; set; }
 
+    /// <summary>
+    /// Whether the unit has boosted and not yet ended the turn it boosted into (its flag 0x400, set by calcBoost and
+    /// cleared by calcTurnEnd). The enemies' code asks after it (STATCHK).
+    /// </summary>
+    public bool Boosted { get; set; }
+
+    /// <summary>The chance, of a hundred, that an enemy boosts as a turn starts (its record's byte 0x20).</summary>
+    public int BoostChance { get; set; }
+
     /// <summary>Whether the unit has struck critically this turn (its flag 0x2000), which raises its next chance.</summary>
     public bool CriticalStreak { get; set; }
 

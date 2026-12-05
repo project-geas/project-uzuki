@@ -1587,6 +1587,15 @@ public sealed class BattleSession
                 // STAT_GET, STAT_SET and STAT_RESET (cmdStatGet, cmdStatSet, cmdStatReset): a group's statuses of a unit
                 // among a mask (calcStatGet) into a register, giving it a group's bits as timed statuses (calcStatSet,
                 // the register taking whether they took), and taking them away (calcStatReset).
+                // STATCHK (cmdStatChk): whether a unit's flag word holds any of a mask's bits: 0x80 fallen, 0x400 boosted,
+                // 0x10 waiting in the stock. The enemies' code asks only after 0x400.
+                ["think/STATCHK(III)V"] = (_, call) =>
+                {
+                    int mask = context!.Value(call.Ints[1]);
+                    int flags = UnitOf(context.Value(call.Ints[2])) is { } unit
+                        ? (unit.Alive ? 0 : 0x80) | (unit.Boosted ? 0x400 : 0) | (unit.Stocked ? 0x10 : 0) : 0;
+                    context.Set(call.Ints[0], (flags & mask) != 0 ? 1 : 0);
+                },
                 ["think/STAT_GET(IIII)V"] = (_, call) =>
                 {
                     int group = context!.Value(call.Ints[1]), mask = context.Value(call.Ints[2]);
@@ -1798,7 +1807,12 @@ public sealed class BattleSession
                 if (units.Numbered(member.Unit) is not { } unit) continue;
                 string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
                 _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
-                    { Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility, Member = index, Record = unit });
+                    {
+                        Place = member.Place, Kind = (unit.Flags & 0x4000) != 0 ? 2 : (unit.Flags & 0x2000) != 0 ? 1 : 0, Agility = unit.Agility, Member = index, Record = unit,
+                        // unitParaInit: an enemy starts with the boosts its record's byte 0x21 gives, and boosts by the
+                        // chance in byte 0x20.
+                        BoostGauge = units.Field(member.Unit, 0x21, 1), BoostChance = units.Field(member.Unit, 0x20, 1),
+                    });
             }
             if (_enemies.Count > 0) enemyName = _enemies[0].Name;
         }
@@ -1845,7 +1859,8 @@ public sealed class BattleSession
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
         _stock.Clear();
         _stockAt = 0;
-        foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; }
+        _boosted = null;
+        foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; fighter.Boosted = false; }
         NextTurn(advance: false);
         _header = forced ? $"BATTLE — {enemyName}" : $"ENCOUNTER — {enemyName}";
         _log = $"{enemyName} engages the party!";
@@ -2635,6 +2650,7 @@ public sealed class BattleSession
         _command = 0;
         ReviveFallen();
         fighter.Stocked = false;
+        fighter.Boosted = false;
         fighter.Wait = fighter.FullWait;
         fighter.Delay = 0;
         fighter.CriticalStreak = false;
@@ -2651,6 +2667,14 @@ public sealed class BattleSession
         for (int guard = 0; guard < 64; guard++)
         {
             if (_party.All(p => !p.Alive)) { End(BattleOutcome.Defeat); return; }
+            // actStockPick takes a boosted unit (the stock's boost slot) before the stock's next turn, and makes a new
+            // stock only when the old is spent and no unit waits in the slot.
+            if (_boosted is { } boosted)
+            {
+                _boosted = null;
+                boosted.Stocked = true;
+                _stock.Insert(Math.Min(_stockAt, _stock.Count), boosted);
+            }
             if (_stockAt >= _stock.Count) MakeStock();
             if (_stock.Count == 0) return;
             var fighter = _stock[_stockAt];
@@ -2671,12 +2695,68 @@ public sealed class BattleSession
             int slot = _eventSlot;
             var order = UpcomingTurns().ToList();
             if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null; }));
+            EnemiesBoost();
             if (_party.Contains(fighter)) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
             NextEventSlot();
             _stockAt++;
         }
+    }
+
+    /// <summary>
+    /// Whether R1 or R2 is held (battleCtrlBoostPl reads the held pad's 0xa): while it is, the square, the triangle and
+    /// the circle boost the party's first, second and third member.
+    /// </summary>
+    public bool BoostHeld { get; set; }
+
+    /// <summary>The unit waiting in the stock's boost slot (actStock's 0x14) to take the next turn.</summary>
+    private BattleCombatant? _boosted;
+
+    /// <summary>
+    /// Boosts the party's member at <paramref name="place"/> (battleCtrlBoostPl: the square 0, the triangle 1, the circle
+    /// 2) when it may, its turn coming before the stock's next.
+    /// </summary>
+    public bool Boost(int place)
+    {
+        if (!_active || UnitOf(place) is not { } member || !CanBoost(member)) return false;
+        BoostUnit(member);
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a unit may boost (calcBoostChk with the boost slot): it stands (flag 0x80 clear, HP above 0), has not
+    /// boosted already (0x400), is not the unit taking its turn, waits for no turn in the stock (0x10), the slot is free,
+    /// it holds a boost and not group 1's 0x4. (A unit whose record's 0x1c holds 0x40 also needs accessory 0x83; no unit
+    /// the battles here meet has it.)
+    /// </summary>
+    private bool CanBoost(BattleCombatant unit) =>
+        unit.Alive && !unit.Boosted && !unit.Stocked && _boosted == null && unit.BoostGauge > 0 && !Holds(unit, 1, 0x4)
+        && !(_stockAt < _stock.Count && ReferenceEquals(_stock[_stockAt], unit));
+
+    /// <summary>
+    /// Boosts a unit (calcBoost with the boost slot): it spends a boost (calcBc), is marked boosted, waits in the slot and
+    /// shows its boost (decoEffCall kind 100: effect 0xa3d for size classes 0 and 1, 0xa3e for 2, 0xa3f for 3 and 4).
+    /// </summary>
+    private void BoostUnit(BattleCombatant unit)
+    {
+        unit.BoostGauge = Math.Clamp(unit.BoostGauge - 1, 0, MostBoosts);
+        unit.Boosted = true;
+        _boosted = unit;
+        int number = UnitNumber(unit);
+        int effect = UnitParameter(number, 13) switch { 0 or 1 => 0xa3d, 2 => 0xa3e, 3 or 4 => 0xa3f, _ => 0 };
+        if (effect != 0 && UnitIndex(unit) is >= 0 and var index) StartEffect(effect, index, index);
+        _log += $"\n{unit.Name} boosts.";
+    }
+
+    /// <summary>
+    /// As a turn starts (battleCtrlBoostEn) the enemies, in their order, may boost: the first that may and whose roll of
+    /// a hundred falls under its chance does.
+    /// </summary>
+    private void EnemiesBoost()
+    {
+        foreach (var enemy in _enemies)
+            if (CanBoost(enemy) && Dice.Next(100) < enemy.BoostChance) { BoostUnit(enemy); return; }
     }
 
     private void EnemyTurn(BattleCombatant enemy)

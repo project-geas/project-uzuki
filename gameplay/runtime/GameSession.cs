@@ -425,6 +425,13 @@ public sealed class GameSession : IDisposable
                 {
                     // A battle message that waits for the button takes it first.
                     if (action is GameAction.Cross or GameAction.Circle && Battle.Confirm()) return true;
+                    // With R1 or R2 held the square, the triangle and the circle boost the party's first, second and third
+                    // member (battleCtrlBoostPl, which battleCtrl asks before anything else).
+                    if (Battle.BoostHeld && action is GameAction.Square or GameAction.Triangle or GameAction.Circle)
+                    {
+                        Battle.Boost(action == GameAction.Square ? 0 : action == GameAction.Triangle ? 1 : 2);
+                        return true;
+                    }
                     // While a member's technique plays its next key carries the combo on, and the cross ends it; otherwise
                     // the battle takes no command while it shows an action.
                     if (Battle.Busy)
