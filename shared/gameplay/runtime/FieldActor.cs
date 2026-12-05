@@ -229,4 +229,4 @@ public sealed class FieldActor
 /// What a field enemy is doing, by the retail's own numbers (ACT_updateEnemy's states): it stands, it has just seen the
 /// player, it chases them, or it has given up and goes back to where it stood.
 /// </summary>
-public enum EnemyState { Pause = 1, Threat = 2, Route = 4, Found = 5, Chase = 6 }
+public enum EnemyState { Pause = 1, Threat = 2, Route = 4, Found = 5, Chase = 6, Tentacle = 10 }

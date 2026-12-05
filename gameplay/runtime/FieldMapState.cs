@@ -2737,9 +2737,10 @@ public sealed class FieldMapState
             Tint: new System.Numerics.Vector4(1f, 1f, 1f, (_radarLevel >> 1) / 128f)));
         _radarPing = (_radarPing + 8) & 0xff;
         // DrawRadarInfo (0x253520): every character within 56 across and 48 down of the radar's centre (425.5, 360), at
-        // 4 of the frame's pixels to a unit of the field, as a triangle pointing where it faces (DrawActorPoint); enemies
-        // pulse red (the red steps 16 a frame), the characters the game marks yellow and the rest green; the player is
-        // red. Only characters are on it: the map's objects (Uwamono: boxes, crates) are not.
+        // 4 of the frame's pixels to a unit of the field, as a triangle pointing where it faces (DrawActorPoint). A field
+        // enemy is yellow, and pulses red (the red steps 16 a frame) only while it chases the player (its state 6) or
+        // reaches out (state 10); every other character is green and the player red. Only characters are on it: the
+        // map's objects (Uwamono: boxes, crates) are not.
         _radarPulse = (_radarPulse + 16) & 0xff;
         var origin = CurrentPlayerPosition();
         void Mark(float dx, float dz, float heading, System.Numerics.Vector4 colour)
@@ -2758,9 +2759,9 @@ public sealed class FieldMapState
             var pos = WorldPosition(actor);
             float dx = (pos.X - origin.X) * RadarUnit, dz = (pos.Z - origin.Z) * RadarUnit;
             if (MathF.Abs(dx) > 56f || MathF.Abs(dz) > 48f) continue;
-            var colour = actor.Enemy ? new System.Numerics.Vector4(_radarPulse / 255f, 0f, 0f, 1f)
-                : actor.TalkHandler.Length > 0 ? new System.Numerics.Vector4(1f, 1f, 0f, 1f)
-                : new System.Numerics.Vector4(0f, 1f, 0f, 1f);
+            var colour = !actor.Enemy ? new System.Numerics.Vector4(0f, 1f, 0f, 1f)
+                : actor.EnemyState is EnemyState.Chase or EnemyState.Tentacle ? new System.Numerics.Vector4(_radarPulse / 255f, 0f, 0f, 1f)
+                : new System.Numerics.Vector4(1f, 1f, 0f, 1f);
             Mark(dx, dz, DegToRad(actor.Turn.Y), colour);
         }
         float playerHeading = _playerId >= 0 && _portableField.HasActor(_playerId.ToString()) ? _portableField.ActorHeading(_playerId.ToString()) : 0f;
