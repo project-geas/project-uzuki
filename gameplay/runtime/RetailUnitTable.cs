@@ -306,6 +306,45 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// The status a technique's record names (calcStatAtk, calcStatClr): its group (byte 0x0c; 8 names every group), its
+    /// chance of a hundred (0x0d) and its bits (halfword 0x0e), and whether it spares a target whose record's flags hold
+    /// 0x4000, 0x2000 or 0x1000 (bytes 8, 9 and 0x0a, each 1 to spare it). A technique of kind 4 (byte 4) cures what it
+    /// names; any other sets it on a hit.
+    /// </summary>
+    public readonly record struct TechniqueStatus(int Group, int Chance, int Bits, bool SparesBiological, bool SparesGnosis, bool SparesMechanical);
+
+    /// <summary>The status technique <paramref name="technique"/> names, or none for a technique the table does not hold.</summary>
+    public TechniqueStatus Status(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd) return default;
+        return new TechniqueStatus((sbyte)_data[at + 0x0c], (sbyte)_data[at + 0x0d], BitConverter.ToUInt16(_data, at + 0x0e),
+            _data[at + 8] == 1, _data[at + 9] == 1, _data[at + 0x0a] == 1);
+    }
+
+    /// <summary>
+    /// The statuses unit <paramref name="number"/> cannot be given, a mask for each group (its record's halfwords from
+    /// 0x24, which the battle copies to calcUP and calcStatProtectGet reads).
+    /// </summary>
+    public int Protection(int number, int group) => group is >= 0 and < 8 ? Field(number, 0x24 + 2 * group, 2) & 0xffff : 0;
+
+    /// <summary>
+    /// An item's use in battle (dataItmGet: the table's word 9, 20 bytes an item from item 1). Its flags (halfword 0x0c)
+    /// say what it does (calcUseItem): 0x1 restores 50 × the amount (byte 0x0a) of HP, 0x2 10 × the amount of EP, 0x4
+    /// cures (byte 0x0b: 0 the first four groups, 1 group 0, 2 group 1), 0x8 revives with max HP × the amount / 20, 0x10
+    /// sets the status bits of halfword 0x0e. Byte 9's bit 2 spares a unit whose record's flags hold 0x1000.
+    /// </summary>
+    public readonly record struct ItemUse(int Amount, int Cures, int Flags, int Status, bool SparesMechanical);
+
+    /// <summary>Item <paramref name="number"/>'s use in battle, or null when the table holds no such item.</summary>
+    public ItemUse? Item(int number)
+    {
+        int at = Section(9) + (number - 1) * 20;
+        if (number < 1 || Section(9) <= 0 || at + 20 > Section(10)) return null;
+        return new ItemUse(_data[at + 0x0a], _data[at + 0x0b], BitConverter.ToUInt16(_data, at + 0x0c), BitConverter.ToInt16(_data, at + 0x0e), (_data[at + 9] & 2) != 0);
+    }
+
+    /// <summary>
     /// Whether technique <paramref name="technique"/> can blow a party member back (futtobiChk reads its record's
     /// halfword 2 for flag 0x100).
     /// </summary>

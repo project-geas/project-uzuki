@@ -23,6 +23,17 @@ public sealed class BattleSession
     private readonly List<BattleCombatant> _enemies = new();
     /// <summary>The battle places (posTbl): each place's distance toward the enemies and its depth across.</summary>
     private (float X, float Z)[]? _places;
+    /// <summary>The battle line each place stands on (posTbl's halfword 16), which calcBackLineChk compares.</summary>
+    private readonly int[]? _placeLines;
+    /// <summary>The battle's statuses: how many turns each lasts and what the panels call it.</summary>
+    private readonly RetailCatalog.StatusTable? _statusTable;
+    /// <summary>
+    /// The status the last strike sets on its target and the one it cures (calcStatAtk's and calcStatClr's result 0x0c to
+    /// 0x18), each a group and its bits; group 8 is none, or for a cure with bits, every one of the first four groups.
+    /// </summary>
+    private (int Group, int Bits) _inflicted = (8, 0), _cured = (8, 0);
+    /// <summary>The unit command of the turn being taken (unitCmdSet's 1 attack, 2 ether, 3 item, 4 guard), which stat1Proc weighs.</summary>
+    private int _command;
     private BattleTrigger _encounter;
     private GameState? _state;
     private int _placeId;
@@ -105,6 +116,8 @@ public sealed class BattleSession
     {
         _catalog = catalog;
         _places = catalog?.BattlePlaces();
+        _placeLines = catalog?.BattlePlaceLines();
+        _statusTable = catalog?.Statuses();
         _overlay = overlay;
         if (_overlay != null) _overlay.ActionPressed += OnAction;
     }
@@ -1000,7 +1013,7 @@ public sealed class BattleSession
         int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
         bool standing = target.Hp > 0;
-        target.Hp = Math.Max(0, target.Hp - damage);
+        Land(target, damage);
         // A Tech Attack counts its uses and the enemies it fells, as the Tech Attacks screen's Set step shows them.
         if (_state != null && actor.CharacterId > 0 && _state.Vitals(actor.CharacterId).TechAttacks.TryGetValue(technique, out var attack))
         {
@@ -1106,7 +1119,7 @@ public sealed class BattleSession
         // calcDmg's kind picks the target's damage motion (unitCmdDmg): 4, 5 for a critical strike (calcCrit's 0x100),
         // or 38 when the strike blows a party member back (futtobiChk): a technique flagged so (halfword 2, 0x100)
         // throws a member standing in a front place (0 to 3) into the one behind it, if no member stands there.
-        bool blown = _state?.Units is { } blows && blows.BlowsBack(technique) && _party.Contains(target)
+        bool blown = _state?.Units is { } blows && blows.BlowsBack(technique) && _party.Contains(target) && ((target.Record?.Flags ?? 0) & 0x40) == 0
             && target.CharacterId is < 0xbb or >= 0xc3 && Math.Abs(target.Place) < 4
             && !_party.Any(member => Math.Abs(member.Place) == Math.Abs(target.Place) + 3);
         int struckMotion = blown ? 38 : critical ? 5 : 4;
@@ -1244,7 +1257,8 @@ public sealed class BattleSession
                 _moves.Add((thrown, new Vector3(-x, 0f, z)));
             }
             if (unit.Alive) Play(unit, 1, loop: true);
-            Face(unit, 53);
+            // Face 0x35, or 0x37 for a unit asleep (group 1's 0x2000).
+            Face(unit, Holds(unit, 1, 0x2000) ? 55 : 53);
         }
         for (int index = _falling.Count - 1; index >= 0; index--)
         {
@@ -1848,6 +1862,11 @@ public sealed class BattleSession
         var target = CurrentTarget();
         if (target == null) { End(BattleOutcome.Victory); return; }
         _comboTarget = target;
+        _command = action switch
+        {
+            BattleActionKind.Attack or BattleActionKind.Tech => 1, BattleActionKind.Ether => 2, BattleActionKind.Item => 3,
+            BattleActionKind.Guard => 4, BattleActionKind.Agws => 5, _ => 0,
+        };
 
         actor.Guarding = false;
         _comboKeys.Clear();
@@ -1864,7 +1883,7 @@ public sealed class BattleSession
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
-                target.Hp = Math.Max(0, target.Hp - damage);
+                Land(target, damage);
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
                 actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
                 GainBoost(actor, technique, slot);
@@ -1882,14 +1901,14 @@ public sealed class BattleSession
                 int damage = RetailDamage(actor, target, technique)
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
-                target.Hp = Math.Max(0, target.Hp - damage);
+                Land(target, damage);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.Ether:
             {
-                var hurt = _party.Where(p => p.Alive && (p.Poisoned || p.Hp * 10 < p.MaxHp * 7)).OrderBy(p => p.Hp).FirstOrDefault();
+                var hurt = _party.Where(p => p.Alive && p.Hp * 10 < p.MaxHp * 7).OrderBy(p => p.Hp).FirstOrDefault();
                 // The member's first learnt ether that restores HP, at what its technique takes (calcTakeEpGet) and
                 // restores (calcDmg's kind 1: ether attack × power).
                 int ether = hurt != null && _state?.Units is { } table && actor.Record != null
@@ -1903,15 +1922,17 @@ public sealed class BattleSession
                 if (hurt != null)
                 {
                     int before = hurt.Hp;
-                    hurt.Hp = Math.Min(hurt.MaxHp, hurt.Hp + (restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85));
-                    bool cured = hurt.Poisoned;
-                    hurt.Poisoned = false;
-                    _log = $"{actor.Name} casts {named} on {hurt.Name} (+{hurt.Hp - before} HP{(cured ? ", cured Poison" : "")})!";
+                    // calcStat: HP Half (group 0's 0x8) halves a recovery, and Reverse (group 0's 0x10) turns it to damage.
+                    int restored = restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85;
+                    if (Holds(hurt, 0, 0x10)) restored = -restored;
+                    else if (Holds(hurt, 0, 0x8)) restored /= 2;
+                    Land(hurt, -restored);
+                    _log = $"{actor.Name} casts {named} on {hurt.Name} ({hurt.Hp - before:+#;-#;0} HP)!";
                 }
                 else
                 {
                     int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - target.EffectiveDefense / 4f) * critMult));
-                    target.Hp = Math.Max(0, target.Hp - damage);
+                    Land(target, damage);
                     _log = $"{actor.Name} casts Spell Ray on {target.Name} for {damage} Ether damage!";
                 }
                 break;
@@ -2103,6 +2124,7 @@ public sealed class BattleSession
     private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
     {
         Critical = false;
+        (_inflicted, _cured) = ((8, 0), (8, 0));
         if (_state?.Units is not { } units || attacker.Record is not { } from || target.Record is not { } to) return null;
         int power = units.Power(technique);
         if (power <= 0) return null;
@@ -2122,7 +2144,272 @@ public sealed class BattleSession
             Critical = true;
         }
         if (target.Guarding) damage -= damage * 20 / 100;
+        // calcStat: an ether technique (the record's sixth byte) on a target holding Ether Bomb (group 0's 0x20) does
+        // twice as much and spends it. Reverse (group 0's 0x10) turns the strike into a recovery (calcRevHit), which HP
+        // Half (group 0's 0x8) halves; it comes back as damage below nought. A strike that damages: group 7's 0x40 moves
+        // the damage by its last digit's half in fifths, down for odd damage and up for even; a struck unit that cannot
+        // act loses its turn in the stock, and the strike wakes it (group 1's 0x2000, group 5's 0x2000), and wakes a
+        // knocked-out pilot (group 5's 0x4000) one time in two.
+        if (units.Special(technique) && Holds(target, 0, 0x20)) { ResetStatus(target, 0, 0x20); damage *= 2; }
+        if (Holds(target, 0, 0x10)) damage = -(Holds(target, 0, 0x8) ? damage / 2 : damage);
+        else
+        {
+            if (Holds(target, 7, 0x40))
+            {
+                int moved = damage % 10 / 2 * 20 * damage / 100;
+                damage = damage % 2 != 0 ? damage - moved : damage + moved;
+            }
+            if (!CanAct(target)) target.Stocked = false;
+            ResetStatus(target, 1, 0x2000);
+            ResetStatus(target, 5, 0x2000);
+            if (Holds(target, 5, 0x4000) && Dice.Next(101) < 50) ResetStatus(target, 5, 0x4000);
+        }
+        // calcStatAtk: the technique's status, unless its record spares the target's kind, takes when the target may hold
+        // it and a roll of a hundred (from one) comes within its chance, twice as likely against a target holding group
+        // 1's 0x8.
+        var status = units.Status(technique);
+        int kind = target.Record?.Flags ?? 0;
+        bool spared = (kind & 0x4000) != 0 && status.SparesBiological || (kind & 0x2000) != 0 && status.SparesGnosis
+            || (kind & 0x1000) != 0 && status.SparesMechanical;
+        if (!spared && status.Bits != 0 && MayHold(target, status.Group, status.Bits, lasting: false))
+        {
+            int odds = Holds(target, 1, 0x8) ? Math.Min(100, status.Chance * 2) : status.Chance;
+            if (Dice.Next(100) + 1 <= odds) _inflicted = (status.Group, status.Bits);
+        }
+        // calcStatClr: a technique of kind 4 cures what it names, every status for group 8. The roll above takes for it too,
+        // and the strike's end sets what it names before it cures it.
+        if (units.Kind(technique) == 4)
+        {
+            if (!CanAct(target)) target.Stocked = false;
+            _cured = (status.Group, status.Group == 8 ? 0xffff : status.Bits);
+        }
         return damage;
+    }
+
+    /// <summary>
+    /// The strike's end (scenarioBatEnd): the target takes its damage, a unit holding Safety (group 2's 0x1) lives on
+    /// with 1 HP once and spends it, then it gains the status the strike set and loses the one it cured.
+    /// </summary>
+    private void Land(BattleCombatant target, int damage)
+    {
+        target.Hp = Math.Clamp(target.Hp - damage, 0, target.MaxHp);
+        if (target.Hp == 0 && Holds(target, 2, 0x1)) { target.Hp = 1; ResetStatus(target, 2, 0x1); }
+        if (_inflicted.Group is >= 0 and < 8) SetStatus(target, _inflicted.Group, _inflicted.Bits);
+        if (_cured.Group == 8) { if (_cured.Bits != 0) for (int group = 0; group < 4; group++) ResetStatus(target, group, 0x7fff); }
+        else if (_cured.Group is >= 0 and < 8) ResetStatus(target, _cured.Group, _cured.Bits);
+        (_inflicted, _cured) = ((8, 0), (8, 0));
+    }
+
+    /// <summary>
+    /// Whether the unit holds any of <paramref name="mask"/>'s statuses of group <paramref name="group"/> (calcStatGet):
+    /// its own, timed or lasting, except for group 3's 0x1 and group 6's 0x800, which any of the party's timed ones give.
+    /// </summary>
+    private bool Holds(BattleCombatant unit, int group, int mask) =>
+        group == 3 && (mask & 0x1) != 0 || group == 6 && (mask & 0x800) != 0
+            ? _party.Any(member => (member.Statuses[group] & mask) != 0)
+            : unit.Holds(group, mask);
+
+    /// <summary>The names of the statuses the unit holds, as the panels call them, each in brackets.</summary>
+    private string StatusNames(BattleCombatant unit) => _statusTable == null ? "" : string.Concat(_statusTable.Names
+        .Where(status => status.Group < 8 && unit.Holds(status.Group, status.Mask)).Select(status => $" [{status.Name}]").Distinct());
+
+    /// <summary>
+    /// Whether the unit can act (calcBattleChk): standing, and not stopped (group 0's 0x2000), asleep (group 1's
+    /// 0x2000), with its engine stopped (group 4's 0x2000) or its pilot knocked out or asleep (group 5's 0x4000, 0x2000).
+    /// A unit that cannot act neither waits down nor joins the action stock.
+    /// </summary>
+    private bool CanAct(BattleCombatant unit) => unit.Alive && !Holds(unit, 0, 0x2000) && !Holds(unit, 1, 0x2000)
+        && !Holds(unit, 4, 0x2000) && !Holds(unit, 5, 0x4000) && !Holds(unit, 5, 0x2000);
+
+    /// <summary>
+    /// Whether the unit may be given group <paramref name="group"/>'s <paramref name="bits"/> (calcStatSetChk). A unit
+    /// whose record's flags hold 0x1000 (a frame) takes no status of groups 0 to 3, nor of group 5 without its pilot
+    /// flag 0x8; any other takes none of groups 4 to 6. A lasting status then always takes; a timed one does not when the
+    /// unit's record protects it from those bits, nor while it holds group 2's 0x2000, but for group 7's.
+    /// </summary>
+    private bool MayHold(BattleCombatant unit, int group, int bits, bool lasting)
+    {
+        int flags = unit.Record?.Flags ?? 0;
+        if ((flags & 0x1000) != 0) { if (group < 4 || group == 5 && (flags & 0x8) == 0) return false; }
+        else if (group is >= 4 and <= 6) return false;
+        if (lasting) return true;
+        // calcStatProtectGet reads calcUP's halfword 0x24 + 2 × group: past group 7 that is the unit's HP (0x34), so a
+        // technique naming group 8 takes on no living unit and rolls nothing.
+        int guarded = group == 8 ? unit.Hp : _state?.Units?.Protection(unit.CharacterId, group) ?? 0;
+        if ((guarded & bits) != 0) return false;
+        return !Holds(unit, 2, 0x2000) || group == 7;
+    }
+
+    /// <summary>The index of the lowest bit of <paramref name="bits"/>, or 16 when it has none (calcStatBit2Idx).</summary>
+    private static int LowestBit(int bits)
+    {
+        for (int index = 0; index < 16; index++) if ((bits & 1 << index) != 0) return index;
+        return 16;
+    }
+
+    /// <summary>
+    /// What setting each status of a group takes away (calcStatSet's switch): Slow ends Speed 25 and 50, a lowered stat
+    /// ends its raise and a raise its lowering, a stat's raise and its focus end each other, and so on, in the order
+    /// the retail checks them.
+    /// </summary>
+    private static readonly (int Group, int Bit, (int Group, int Bits)[] Ends)[] Displaced =
+    {
+        (0, 0x1000, new[] { (2, 0x100), (2, 0x80) }), (0, 0x400, new[] { (2, 0x40) }), (0, 0x200, new[] { (2, 0x20) }), (0, 0x40, new[] { (2, 0x10) }),
+        (1, 0x10, new[] { (3, 0x200) }),
+        (2, 0x100, new[] { (0, 0x1000), (2, 0x80) }), (2, 0x80, new[] { (0, 0x1000), (2, 0x100) }), (2, 0x40, new[] { (0, 0x400) }),
+        (2, 0x20, new[] { (0, 0x200) }), (2, 0x1000, new[] { (2, 0x400) }), (2, 0x800, new[] { (2, 0x200) }),
+        (2, 0x400, new[] { (2, 0x1000), (2, 0x200) }), (2, 0x200, new[] { (2, 0x800), (2, 0x400) }), (2, 0x10, new[] { (0, 0x40) }),
+        (3, 0x4000, new[] { (3, 0x2000), (3, 0x1000) }), (3, 0x2000, new[] { (3, 0x4000), (3, 0x1000) }), (3, 0x1000, new[] { (3, 0x4000), (3, 0x2000) }),
+        (3, 0x200, new[] { (1, 0x10) }), (3, 0x20, new[] { (3, 0x10) }), (3, 0x10, new[] { (3, 0x20) }), (3, 0x8, new[] { (3, 0x4) }), (3, 0x4, new[] { (3, 0x8) }),
+        (7, 0x2, new[] { (7, 0x1) }), (7, 0x1, new[] { (7, 0x2) }),
+    };
+
+    /// <summary>
+    /// Gives the unit group <paramref name="group"/>'s <paramref name="bits"/> (calcStatSet) when it may hold them. A timed
+    /// status takes the turns the installed table gives its lowest bit (group 7's 0x1 and 0x2 one more below half HP and
+    /// another below a quarter), doubled once when the unit holds group 3's 0x100, which that spends; the retail compares
+    /// the table's −1 with 255, so even a status that lasts until cured is doubled to 254 turns. A lasting Speed 25 on
+    /// one that has it becomes Speed 50. Then it ends what the status displaces.
+    /// </summary>
+    private bool SetStatus(BattleCombatant unit, int group, int bits, bool lasting = false)
+    {
+        if (group is < 0 or > 7 || !MayHold(unit, group, bits, lasting)) return false;
+        if (!lasting)
+        {
+            unit.Statuses[group] |= bits;
+            int index = LowestBit(bits);
+            int turns = _statusTable is { } table ? table.Turns[16 * group + index] : 5;
+            if (group == 7 && (bits & 3) != 0) turns += (unit.Hp < unit.MaxHp / 2 ? 1 : 0) + (unit.Hp < unit.MaxHp / 4 ? 1 : 0);
+            if (turns != 0xff && Holds(unit, 3, 0x100)) { ResetStatus(unit, 3, 0x100); turns <<= 1; }
+            unit.StatusTurns[16 * group + index] = (byte)turns;
+        }
+        else
+        {
+            if (group == 2 && (bits & 0x100) != 0 && Holds(unit, 2, 0x100)) bits = bits & ~0x100 | 0x80;
+            unit.LastingStatuses[group] |= bits;
+        }
+        foreach (var (displacing, bit, ends) in Displaced)
+            if (displacing == group && (bits & bit) != 0)
+                foreach (var (endGroup, endBits) in ends) ResetStatus(unit, endGroup, endBits, lasting);
+        return true;
+    }
+
+    /// <summary>
+    /// Takes group <paramref name="group"/>'s <paramref name="bits"/> from the unit (calcStatReset): a timed status's
+    /// turns go to nought, the lowest bit's slot only, as the retail's do.
+    /// </summary>
+    private static void ResetStatus(BattleCombatant unit, int group, int bits, bool lasting = false)
+    {
+        if (group is < 0 or > 7) return;
+        if (lasting) { unit.LastingStatuses[group] &= ~bits; return; }
+        unit.Statuses[group] &= ~bits;
+        unit.StatusTurns[16 * group + LowestBit(bits)] = 0;
+    }
+
+    /// <summary>
+    /// The unit's statuses count a turn down as its turn ends (calcStatTurn): each timed one that does not last until
+    /// cured (255) loses a turn and ends at nought; one set with no turns (0) wraps to 255 and stays.
+    /// </summary>
+    private static void CountStatusTurns(BattleCombatant unit)
+    {
+        for (int group = 0; group < 8; group++)
+            for (int index = 0; index < 16; index++)
+            {
+                int slot = 16 * group + index;
+                if ((unit.Statuses[group] & 1 << index) == 0 || unit.StatusTurns[slot] == 0xff) continue;
+                byte left = (byte)(unit.StatusTurns[slot] - 1);
+                if (left == 0) ResetStatus(unit, group, 1 << index);
+                unit.StatusTurns[slot] = left;
+            }
+    }
+
+    /// <summary>
+    /// Whether the unit stands behind the battle's front for <paramref name="mode"/> (calcBackLineChk): true unless its
+    /// place is on a line and a standing unit of its side on a further line holds flag 0x800 (mode 0) or is character 6
+    /// (mode 1).
+    /// </summary>
+    private bool BackLine(BattleCombatant unit, int mode)
+    {
+        int Line(BattleCombatant of) => _placeLines != null && Math.Abs(of.Place) < _placeLines.Length ? _placeLines[Math.Abs(of.Place)] : 0;
+        int line = Line(unit);
+        if (line == 0) return true;
+        foreach (var other in _party.Contains(unit) ? _party : _enemies)
+        {
+            if (!other.Alive || Line(other) is var further && (further == 0 || line >= further)) continue;
+            if (mode == 0 && ((other.Record?.Flags ?? 0) & 0x800) != 0 || mode == 1 && other.CharacterId == 6) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// What the unit's statuses do once its command has played (stat1Proc, with the command): group 1's 0x100 may double
+    /// its HP (a roll of a hundred under five times its HP's last digit) and does nothing more; Poison (group 0's 0x800)
+    /// takes a fifth of its max HP, group 1's 0x400 half after an attack, group 1's 0x20 an eighth of its max EP after
+    /// an ether and group 4's 0x80 an eighth after any; after a guard group 6's 0x200 restores a tenth of its max HP and
+    /// group 6's 0x100 ends groups 4 and 5. A unit it would fell that holds Safety lives on with 1 HP.
+    /// </summary>
+    private void AfterCommand(BattleCombatant unit, int command)
+    {
+        if (command is < 1 or > 6 || !unit.Alive) return;
+        if (Holds(unit, 1, 0x100) && Dice.Next(101) < unit.Hp % 10 * 5) { unit.Hp = Math.Min(unit.MaxHp, unit.Hp * 2); return; }
+        int hp = 0, ep = 0;
+        if (Holds(unit, 0, 0x800)) hp = unit.MaxHp / 5;
+        if (command == 1 && Holds(unit, 1, 0x400)) hp += unit.MaxHp / 2;
+        if (command == 2 && Holds(unit, 1, 0x20)) ep = unit.MaxEp / 8;
+        if (Holds(unit, 4, 0x80)) ep += unit.MaxEp / 8;
+        if (command == 4)
+        {
+            if (Holds(unit, 6, 0x200)) hp -= unit.MaxHp / 10;
+            if (Holds(unit, 6, 0x100)) { ResetStatus(unit, 4, 0x7fff); ResetStatus(unit, 5, 0x7fff); }
+        }
+        if (hp != 0)
+        {
+            unit.Hp = Math.Clamp(unit.Hp - hp, 0, unit.MaxHp);
+            if (unit.Hp == 0 && Holds(unit, 2, 0x1)) { unit.Hp = 1; ResetStatus(unit, 2, 0x1); }
+            // unitCmdDmg's motion and the number over the unit (dmgValPut), or the recovery's for HP gained.
+            if (hp > 0) ShowStatusDamage(unit, hp);
+            _log += hp > 0 ? $"\n{unit.Name} loses {hp} HP." : $"\n{unit.Name} recovers {-hp} HP.";
+        }
+        if (ep != 0)
+        {
+            unit.Ep = Math.Clamp(unit.Ep - ep, 0, unit.MaxEp);
+            ShowStatusDamage(unit, 0);
+            _log += $"\n{unit.Name} loses {ep} EP.";
+        }
+    }
+
+    /// <summary>A status's damage shows as a strike's does: the unit's damage motion and face, and the number over it.</summary>
+    private void ShowStatusDamage(BattleCombatant unit, int damage)
+    {
+        int recover = _catalog?.BattleModels() is { } models && unit.CharacterId > 0 && unit.CharacterId < models.Length
+            && _catalog.BattleMotionTiming(models[unit.CharacterId], 4) is { } timing ? timing.Frames * 2 : 2;
+        _shows.Enqueue((0, null, 0, null, 0, () =>
+        {
+            Play(unit, 4);
+            Face(unit, 58);
+            _recovering[unit] = (recover, false);
+            if (damage > 0 && UnitIndex(unit) is >= 0 and var index) _figures.Add((index, damage, false, 30));
+        }));
+        ShowStill();
+        if (!unit.Alive && _enemies.Contains(unit)) ShowFall(unit);
+    }
+
+    /// <summary>
+    /// The fallen that statuses raise (stat2Proc), once each command's deaths are done: Auto Revive (group 2's 0x4000)
+    /// raises a unit with its max HP, and group 3's 0x800 with half, unless the unit stands behind the front, each spent.
+    /// </summary>
+    private void ReviveFallen()
+    {
+        foreach (var unit in Fighters())
+        {
+            if (unit.Alive) continue;
+            int hp = 0;
+            if (Holds(unit, 2, 0x4000)) { ResetStatus(unit, 2, 0x4000); hp = unit.MaxHp; }
+            else if (!BackLine(unit, 0) && Holds(unit, 3, 0x800)) { ResetStatus(unit, 3, 0x800); hp = unit.MaxHp / 2; }
+            if (hp == 0) continue;
+            unit.Hp = Math.Min(unit.MaxHp, hp);
+            _log += $"\n{unit.Name} is revived ({unit.Hp} HP).";
+        }
     }
 
     /// <summary>
@@ -2149,7 +2436,8 @@ public sealed class BattleSession
     {
         _stock.Clear();
         _stockAt = 0;
-        var fighting = Fighters().Where(f => f.Alive).ToList();
+        // actStockMaxGet and actStockMake count only the units that can act (calcBattleChk); calcWctDec waits them down.
+        var fighting = Fighters().Where(CanAct).ToList();
         int size = Math.Min(4, (fighting.Count + 1) / 2);
         while (_stock.Count < size && fighting.Any(f => !f.Stocked))
             foreach (var fighter in fighting)
@@ -2163,19 +2451,20 @@ public sealed class BattleSession
             }
     }
 
-    /// <summary>A unit's turn ends (calcTurnEnd): it leaves the stock and waits its full wait again.</summary>
+    /// <summary>
+    /// A unit's turn ends: its statuses act on the command it took (stat1Proc) and raise the fallen (stat2Proc), then
+    /// (calcTurnEnd) it leaves the stock, waits its full wait again and its statuses count a turn down (calcStatTurn).
+    /// </summary>
     private void TurnEnd(BattleCombatant fighter)
     {
+        AfterCommand(fighter, _command);
+        _command = 0;
+        ReviveFallen();
         fighter.Stocked = false;
         fighter.Wait = fighter.FullWait;
         fighter.Delay = 0;
         fighter.CriticalStreak = false;
-        if (fighter.Alive && fighter.Poisoned)
-        {
-            int tick = Math.Max(1, fighter.MaxHp / 20);
-            fighter.Hp = Math.Max(0, fighter.Hp - tick);
-            _log += $"\n{fighter.Name} suffers {tick} poison damage.";
-        }
+        CountStatusTurns(fighter);
     }
 
     /// <summary>
@@ -2191,9 +2480,16 @@ public sealed class BattleSession
             if (_stockAt >= _stock.Count) MakeStock();
             if (_stock.Count == 0) return;
             var fighter = _stock[_stockAt];
-            if (!fighter.Alive) { fighter.Stocked = false; _stockAt++; continue; }
-            // calcTurnStart: the unit gains 4 AP, to at most 6. The panels show the gain when the turn's camera starts.
-            int gained = Math.Min(MostAp, fighter.Ap + TurnAp) - fighter.Ap;
+            // A fallen unit's turn goes, and so does one that can no longer act (calcBattleChk) or that a strike took out
+            // of the stock while it could not.
+            if (!CanAct(fighter) || !fighter.Stocked) { fighter.Stocked = false; _stockAt++; continue; }
+            // calcTurnStart: the unit gains 4 AP, to at most 6: all 6 under AP MAX (group 2's 0x10, group 6's 0x1000), half
+            // under AP Half (group 0's 0x40, group 4's 0x20), and one more under group 7's 0x20. The panels show the gain
+            // when the turn's camera starts.
+            int turnAp = Holds(fighter, 2, 0x10) || Holds(fighter, 6, 0x1000) ? MostAp : TurnAp;
+            if (Holds(fighter, 0, 0x40) || Holds(fighter, 4, 0x20)) turnAp /= 2;
+            if (Holds(fighter, 7, 0x20)) turnAp++;
+            int gained = Math.Min(MostAp, fighter.Ap + turnAp) - fighter.Ap;
             fighter.Ap += gained;
             if (_party.Contains(fighter)) _apUnshown = (fighter, gained);
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
@@ -2225,6 +2521,7 @@ public sealed class BattleSession
             if (_decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
             if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         }
+        _command = 1;
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
         int technique = Technique(enemy, _decision?.Slot ?? 0);
         int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
@@ -2233,7 +2530,7 @@ public sealed class BattleSession
         int lost = Math.Min(damage, target.Hp);
         _unstruck[target] = _unstruck.GetValueOrDefault(target) + lost;
         ShowAction(enemy, technique, target, damage, landed: () => _unstruck[target] -= lost);
-        target.Hp = Math.Max(0, target.Hp - damage);
+        Land(target, damage);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
 
@@ -2245,63 +2542,91 @@ public sealed class BattleSession
             ? _stock[_stockAt]
             : _party.FirstOrDefault(p => p.Alive);
 
-    private bool HasUsableItem() =>
-        _state != null && (_state.HasItem(1, 1) || _state.HasItem(2, 1) || _state.HasItem(3, 1) || _state.HasItem(4, 1)
-            || _state.HasItem(5, 1) || _state.HasItem(6, 1) || _state.HasItem(7, 1));
+    /// <summary>The items the party holds that do something in battle, each with its use (dataItmGet).</summary>
+    private List<(int Number, RetailUnitTable.ItemUse Use)> UsableItems() =>
+        _state?.Units is { } units
+            ? Enumerable.Range(1, 0x48).Where(number => _state.HasItem(number, 1)).Select(number => (Number: number, Use: units.Item(number)))
+                .Where(held => held.Use is { Flags: not 0 }).Select(held => (held.Number, held.Use!.Value)).ToList()
+            : new();
 
+    private bool HasUsableItem() => UsableItems().Count > 0;
+
+    /// <summary>
+    /// Uses the item the party most needs: one that revives (flag 0x8) on a fallen member, one that cures (0x4) what a
+    /// member suffers, one that restores HP (0x1) on a member below half, one that restores EP (0x2) on the user below
+    /// half, and otherwise one that restores HP on the member with the least. The retail's menu lets the player choose; what each item does is the retail's (<see cref="UseItem"/>).
+    /// </summary>
     private bool TryUseBestItem(BattleCombatant actor)
     {
-        if (_state == null) return false;
-        var fallen = _party.FirstOrDefault(p => !p.Alive);
-        if (fallen != null && _state.HasItem(4, 1))
+        var held = UsableItems();
+        (int Number, RetailUnitTable.ItemUse Use)? Pick(Func<RetailUnitTable.ItemUse, bool> fits) =>
+            held.Where(item => fits(item.Use)).OrderBy(item => item.Use.Amount).Select(item => ((int, RetailUnitTable.ItemUse)?)item).FirstOrDefault();
+        bool Cures(RetailUnitTable.ItemUse use, BattleCombatant member) => (use.Flags & 0x4) != 0 && use.Cures switch
         {
-            _state.RemoveItem(4, 1);
-            fallen.Hp = Math.Max(1, fallen.MaxHp / 2);
-            _log = $"{actor.Name} uses Revive on {fallen.Name} ({fallen.Hp}/{fallen.MaxHp} HP).";
-            return true;
-        }
-        var poisoned = _party.FirstOrDefault(p => p.Alive && p.Poisoned);
-        if (poisoned != null && _state.HasItem(5, 1))
-        {
-            _state.RemoveItem(5, 1);
-            poisoned.Poisoned = false;
-            _log = $"{actor.Name} uses Antidote on {poisoned.Name} (cured Poison)!";
-            return true;
-        }
+            0 => Enumerable.Range(0, 4).Any(group => (member.Statuses[group] & 0x7fff) != 0),
+            1 => (member.Statuses[0] & 0x7fff) != 0,
+            2 => (member.Statuses[1] & 0x7fff) != 0,
+            _ => false,
+        };
         var injured = _party.Where(p => p.Alive).OrderBy(p => (float)p.Hp / p.MaxHp).FirstOrDefault();
-        if (injured != null && injured.Hp * 2 < injured.MaxHp && _state.HasItem(6, 1))
+        var afflicted = _party.FirstOrDefault(p => p.Alive && held.Any(item => Cures(item.Use, p)));
+        foreach (var (target, item) in new[]
         {
-            _state.RemoveItem(6, 1);
-            int before = injured.Hp;
-            injured.Hp = Math.Min(injured.MaxHp, injured.Hp + 350);
-            _log = $"{actor.Name} uses Med Kit L on {injured.Name} (+{injured.Hp - before} HP).";
-            return true;
-        }
-        if (injured != null && _state.HasItem(1, 1))
+            (_party.FirstOrDefault(p => !p.Alive), Pick(use => (use.Flags & 0x8) != 0)),
+            (afflicted, afflicted is { } sick ? Pick(use => Cures(use, sick)) : null),
+            (injured is { } low && low.Hp * 2 < low.MaxHp ? low : null, Pick(use => (use.Flags & 0x1) != 0)),
+            (actor.Ep * 2 < actor.MaxEp ? actor : null, Pick(use => (use.Flags & 0x2) != 0)),
+            (injured, Pick(use => (use.Flags & 0x1) != 0)),
+        })
         {
-            _state.RemoveItem(1, 1);
-            int before = injured.Hp;
-            injured.Hp = Math.Min(injured.MaxHp, injured.Hp + 60);
-            _log = $"{actor.Name} uses Med Kit S on {injured.Name} (+{injured.Hp - before} HP).";
-            return true;
-        }
-        if (injured != null && _state.HasItem(2, 1))
-        {
-            _state.RemoveItem(2, 1);
-            int before = injured.Hp;
-            injured.Hp = Math.Min(injured.MaxHp, injured.Hp + 150);
-            _log = $"{actor.Name} uses Med Kit M on {injured.Name} (+{injured.Hp - before} HP).";
-            return true;
-        }
-        if (_state.HasItem(3, 1))
-        {
-            _state.RemoveItem(3, 1);
-            int before = actor.Ep;
-            actor.Ep = Math.Min(actor.MaxEp, actor.Ep + 30);
-            _log = $"{actor.Name} uses Ether Pack S (+{actor.Ep - before} EP).";
+            if (target == null || item is not { } chosen) continue;
+            _state!.RemoveItem(chosen.Number, 1);
+            int hp = target.Hp, ep = target.Ep;
+            UseItem(target, chosen.Use);
+            string name = _catalog?.ItemName(0, chosen.Number) ?? $"item {chosen.Number}";
+            _log = $"{actor.Name} uses {name} on {target.Name} (HP {target.Hp - hp:+#;-#;0}, EP {target.Ep - ep:+#;-#;0}).";
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// What an item does to the unit it is used on (calcUseItem, calcDmgItem). HP (flag 0x1): 50 × its amount, twice as
+    /// much under group 3's 0x80 (which that spends), half under HP Half (group 0's 0x8), taken instead from a unit whose
+    /// record's flags hold 0x200 and again turned by Reverse (group 0's 0x10), and nothing for a frame (flag 0x1000) when
+    /// byte 9 says so. EP (0x2): 10 × its amount, twice under group 3's 0x80, half under EP Half (group 1's 0x40). A cure
+    /// (0x4) takes a unit that cannot act out of the stock and ends the first four groups (0), group 0 (1) or group 1 (2),
+    /// bits 0x7fff of each. A revival (0x8): max HP × its amount / 20. Flag 0x10 sets group (its amount)'s bits (halfword
+    /// 0x0e), and flag 0x100 with amount 2 gives a boost (calcBc).
+    /// </summary>
+    private void UseItem(BattleCombatant target, RetailUnitTable.ItemUse use)
+    {
+        if ((use.Flags & 0x1) != 0)
+        {
+            int hp = 50 * use.Amount;
+            if (Holds(target, 3, 0x80)) { ResetStatus(target, 3, 0x80); hp = 100 * use.Amount; }
+            if (Holds(target, 0, 0x8)) hp /= 2;
+            if (((target.Record?.Flags ?? 0) & 0x200) != 0) hp = -hp;
+            if (Holds(target, 0, 0x10)) hp = -hp;
+            if (use.SparesMechanical && ((target.Record?.Flags ?? 0) & 0x1000) != 0) hp = 0;
+            target.Hp = Math.Clamp(target.Hp + hp, 0, target.MaxHp);
+        }
+        if ((use.Flags & 0x2) != 0)
+        {
+            int ep = 10 * use.Amount;
+            if (Holds(target, 3, 0x80)) { ResetStatus(target, 3, 0x80); ep = 20 * use.Amount; }
+            if (Holds(target, 1, 0x40)) ep /= 2;
+            target.Ep = Math.Clamp(target.Ep + ep, 0, target.MaxEp);
+        }
+        if ((use.Flags & 0x4) != 0)
+        {
+            if (!CanAct(target)) target.Stocked = false;
+            if (use.Cures == 0) for (int group = 0; group < 4; group++) ResetStatus(target, group, 0x7fff);
+            else if (use.Cures is 1 or 2) ResetStatus(target, use.Cures - 1, 0x7fff);
+        }
+        if ((use.Flags & 0x8) != 0) target.Hp = Math.Clamp(target.Hp + target.MaxHp * use.Amount / 20, 0, target.MaxHp);
+        if ((use.Flags & 0x10) != 0 && use.Amount < 4) SetStatus(target, use.Amount, use.Status & 0xffff);
+        if ((use.Flags & 0x100) != 0 && use.Amount == 2) target.BoostGauge = Math.Min(MostBoosts, target.BoostGauge + 1);
     }
 
     /// <summary>The field the status panels were last drawn on, and whether it holds their pictures.</summary>
@@ -2898,7 +3223,7 @@ public sealed class BattleSession
             $"Event Slot: [ {CurrentEventSlot} ]\n"
             + string.Join("\n", _enemies.Select(e => $"{(ReferenceEquals(e, currentTarget) ? "* " : "  ")}Enemy: {e.Name}  HP {e.Hp}/{e.MaxHp}{(e.Alive ? "" : " [KO]")}"))
             + "\n"
-            + string.Join("\n", _party.Select(p => $"{(ReferenceEquals(p, active) ? "> " : "  ")}{p.Name}{(p.InAgws ? " [AGWS]" : "")}{(p.Poisoned ? " [PSN]" : "")}  HP {p.Hp}/{p.MaxHp}  EP {p.Ep}/{p.MaxEp}  AP {p.Ap}/6  BST {p.BoostGauge}/3"));
+            + string.Join("\n", _party.Select(p => $"{(ReferenceEquals(p, active) ? "> " : "  ")}{p.Name}{(p.InAgws ? " [AGWS]" : "")}{StatusNames(p)}  HP {p.Hp}/{p.MaxHp}  EP {p.Ep}/{p.MaxEp}  AP {p.Ap}/6  BST {p.BoostGauge}/3"));
         var buttons = new UIPanelButton[]
         {
             new("attack", "Attack", false, true),

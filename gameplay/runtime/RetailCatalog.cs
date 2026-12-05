@@ -248,6 +248,24 @@ public sealed class RetailCatalog : IDisposable
     public string[]? EnemyNames() => InstalledPath("battle/enemies") is { } path ? File.ReadAllLines(path) : null;
 
     /// <summary>
+    /// The battle's statuses: the turns each lasts once set, group g's bit i at 16g + i (−1 until cured; the ninth
+    /// group's are only reached past a group's last bit), and the name each status the panels show goes by.
+    /// </summary>
+    public sealed record StatusTable(sbyte[] Turns, (int Group, int Mask, string Name)[] Names);
+
+    /// <summary>The battle's statuses, or null when the installation holds none.</summary>
+    public StatusTable? Statuses()
+    {
+        if (InstalledPath("battle/statuses") is not { } path) return null;
+        string[] lines = File.ReadAllLines(path);
+        if (lines.Length < 9) return null;
+        var turns = lines.Take(9).SelectMany(line => line.Split(' ')).Select(value => sbyte.Parse(value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        var names = lines.Skip(9).Select(line => line.Split(' ', 3)).Select(part => (int.Parse(part[0], System.Globalization.CultureInfo.InvariantCulture),
+            int.Parse(part[1], System.Globalization.CultureInfo.InvariantCulture), part[2])).ToArray();
+        return turns.Length == 144 ? new StatusTable(turns, names) : null;
+    }
+
+    /// <summary>
     /// Where the battle's places stand, by place number: x toward the enemies and z across, as the battle overlay's
     /// table holds them; null when the installation holds none.
     /// </summary>
@@ -486,6 +504,11 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Select(line => line.Split(' ')).Select(row => (
             float.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture),
             float.Parse(row[1], System.Globalization.CultureInfo.InvariantCulture))).ToArray()
+        : null;
+
+    /// <summary>The battle line each battle place stands on (posTbl's halfword 16), by place number, or null when none is installed.</summary>
+    public int[]? BattlePlaceLines() => InstalledPath("battle/places") is { } path
+        ? File.ReadAllLines(path).Select(line => int.Parse(line.Split(' ')[2], System.Globalization.CultureInfo.InvariantCulture)).ToArray()
         : null;
 
     /// <summary>The model each battle unit is drawn with, by unit number (empty where none), or null when none is installed.</summary>

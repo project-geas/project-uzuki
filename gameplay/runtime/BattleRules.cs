@@ -38,7 +38,25 @@ public sealed class BattleCombatant
     public int EffectiveAttack => InAgws ? Attack + 20 : Attack;
     public int EffectiveDefense => InAgws ? Defense + 10 : Defense;
     public bool Guarding { get; set; }
-    public bool Poisoned { get; set; }
+    /// <summary>
+    /// The statuses the unit holds for a number of turns, a mask for each of the battle's eight groups (calcUP's 0xac):
+    /// group 0 holds Poison as 0x800, Slow as 0x1000 and Stop as 0x2000, group 1 Sleep as 0x2000 (the installed
+    /// statuses name each one).
+    /// </summary>
+    public int[] Statuses { get; } = new int[8];
+
+    /// <summary>The statuses the unit holds for the whole battle, a mask for each group (calcUP's 0xbc).</summary>
+    public int[] LastingStatuses { get; } = new int[8];
+
+    /// <summary>
+    /// The turns each timed status has left, group g's bit i at 16g + i, 255 for one that lasts until cured (calcUP's
+    /// 0xcc). A mask with no bit names slot 16 of its group, which is the next group's first, as the retail's
+    /// calcStatBit2Idx does; the last byte is group 7's.
+    /// </summary>
+    public byte[] StatusTurns { get; } = new byte[8 * 16 + 1];
+
+    /// <summary>Whether the unit itself holds any of <paramref name="mask"/>'s statuses of group <paramref name="group"/>, timed or lasting.</summary>
+    public bool Holds(int group, int mask) => ((Statuses[group] | LastingStatuses[group]) & mask) != 0;
     public bool Alive => Hp > 0;
     /// <summary>
     /// The row of the battle's place table the combatant stands at: an enemy's from its monster set, a party member's
@@ -76,8 +94,22 @@ public sealed class BattleCombatant
     /// <summary>What the techniques of the unit's turn add to its next wait, in agility steps (calcUP's 0x3e).</summary>
     public int Delay { get; set; }
 
-    /// <summary>The wait the unit starts with and takes again after each turn (calcWct): 9 × (delay − agility) + 180.</summary>
-    public int FullWait => 9 * (Delay - Agility) + 180;
+    /// <summary>
+    /// The wait the unit starts with and takes again after each turn (calcWct): 9 × (delay − agility) + 180, half as long
+    /// again under Slow (group 0's 0x1000, or group 4's 0x800 for a frame), a quarter shorter under Speed 25 (group 2's
+    /// 0x100, group 6's 0x4000) and half shorter under Speed 50 (group 2's 0x80, group 6's 0x2000).
+    /// </summary>
+    public int FullWait
+    {
+        get
+        {
+            int wait = 9 * (Delay - Agility) + 180, more = 0;
+            if (Holds(0, 0x1000) || Holds(4, 0x800)) more = wait / 2;
+            if (Holds(2, 0x100) || Holds(6, 0x4000)) more -= wait / 4;
+            if (Holds(2, 0x80) || Holds(6, 0x2000)) more -= wait / 2;
+            return wait + more;
+        }
+    }
 
     public BattleCombatant(string name, int hp, int ep, int attack, int defense, int characterId = 0, int? currentHp = null, int? currentEp = null)
     {

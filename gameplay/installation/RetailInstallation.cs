@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 99;
+    public const int Schema = 100;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -356,6 +356,8 @@ public sealed class RetailInstallation
                 files["battle/ethers"] = "battle/ethers.txt";
                 File.WriteAllLines(Path.Combine(stage, "battle", "enemies.txt"), EnemyNames(battleOverlay));
                 files["battle/enemies"] = "battle/enemies.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "statuses.txt"), StatusTable(battleOverlay));
+                files["battle/statuses"] = "battle/statuses.txt";
                 // The items' names and what each item box holds: GetItemName's kinds 0 to 3 from the battle overlay's
                 // tables, the event items (kind 10) from karakama/evtitem.dat, and the boxes' contents
                 // (karakama/itembox.dat, kept as the disc holds it).
@@ -1627,6 +1629,34 @@ public sealed class RetailInstallation
             if (pointer == 0) { yield return ""; continue; }
             int at = OverlayOffset(overlay, pointer);
             yield return System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at);
+        }
+    }
+
+    /// <summary>
+    /// The battle's statuses, as the battle overlay holds them. First nine lines of sixteen numbers: the turns a status
+    /// lasts once set (calcStatDefTurnGet's signed bytes at 0xa3d8f8, group g's bit i at 16g + i, −1 until cured), the
+    /// ninth only reached past a group's last bit. Then a line for each status the panels name, its group, its mask and
+    /// its name: statTbl (pointers from 0xa3f448) lists each group's icons as 12-byte entries, a mask first, and
+    /// statNameTbl (0xa42050) names entry n of group g (menuStatNamePut, dataStatNameGet).
+    /// </summary>
+    public static IEnumerable<string> StatusTable(byte[] overlay)
+    {
+        for (int group = 0; group < 9; group++)
+        {
+            int at = OverlayOffset(overlay, 0xa3d8f8 + 16 * group);
+            yield return string.Join(' ', Enumerable.Range(0, 16).Select(bit => ((sbyte)overlay[at + bit]).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        }
+        int Word(int address) => BitConverter.ToInt32(overlay, OverlayOffset(overlay, address));
+        for (int group = 0; group < 8; group++)
+        {
+            int list = Word(0xa3f448 + 4 * group), names = Word(0xa42050 + 4 * group);
+            if (list == 0 || names == 0) continue;
+            for (int entry = 0; Word(list + 12 * entry) is var mask && mask != 0; entry++)
+            {
+                int name = OverlayOffset(overlay, Word(names + 4 * entry));
+                string text = System.Text.Encoding.Latin1.GetString(overlay, name, Array.IndexOf(overlay, (byte)0, name) - name);
+                yield return FormattableString.Invariant($"{group} {mask} {text}");
+            }
         }
     }
 
