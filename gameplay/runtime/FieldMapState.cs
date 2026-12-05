@@ -4647,9 +4647,10 @@ public sealed class FieldMapState
         if (_effectFrame % 2 != 0 && (_dimming != 0 || _dimSteps > 0)) StepDimming();
         foreach (var effect in _effects.Values)
         {
-            // The battle steps its effects thirty times a second, as it steps its units' motions; so are the screen's
-            // effects stepped: the trap words' banner lives its 300 frames for ten seconds (longplay 1183.0 to 1193.0 s).
-            if ((effect.Battle || effect.Screen) && _effectFrame % 2 == 0) continue;
+            // The retail steps every effect thirty times a second, as it steps its field and its battle: the trap words'
+            // banner lives its 300 frames for ten seconds (longplay 1183.0 to 1193.0 s), and a crate's burst (ef00001,
+            // its sparks living 60 frames) glows on the floor for about two seconds (longplay 1872.5 s).
+            if (_effectFrame % 2 == 0) continue;
             effect.Sim.Step();
             if (effect.Screen)
             {
