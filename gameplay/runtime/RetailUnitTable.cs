@@ -306,6 +306,16 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// Whether technique <paramref name="technique"/> can blow a party member back (futtobiChk reads its record's
+    /// halfword 2 for flag 0x100).
+    /// </summary>
+    public bool BlowsBack(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd && (BitConverter.ToUInt16(_data, at + 2) & 0x100) != 0;
+    }
+
+    /// <summary>
     /// How many times technique <paramref name="technique"/> strikes (its record's byte 0x10): the hit whose index is
     /// one less puts the damage up (scenarioBatExecMain's dmgValPut). Zero when the table has no such technique.
     /// </summary>

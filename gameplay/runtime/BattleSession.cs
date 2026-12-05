@@ -1080,8 +1080,15 @@ public sealed class BattleSession
         // hit one short of its count), and a critical strike slides the HI-CRITICAL banner in with it (menuCritDispOn)
         // until the camera turns away: the longplay's Lightning Blast puts its 51 up at its sixth strike (948.7 s).
         int shown = technique > 0 && _state?.Units is { } counts ? Math.Clamp(counts.Hits(technique) - 1, 0, hits.Length - 1) : 0;
+        // calcDmg's kind picks the target's damage motion (unitCmdDmg): 4, 5 for a critical strike (calcCrit's 0x100),
+        // or 38 when the strike blows a party member back (futtobiChk): a technique flagged so (halfword 2, 0x100)
+        // throws a member standing in a front place (0 to 3) into the one behind it, if no member stands there.
+        bool blown = _state?.Units is { } blows && blows.BlowsBack(technique) && _party.Contains(target)
+            && target.CharacterId is < 0xbb or >= 0xc3 && Math.Abs(target.Place) < 4
+            && !_party.Any(member => Math.Abs(member.Place) == Math.Abs(target.Place) + 3);
+        int struckMotion = blown ? 38 : critical ? 5 : 4;
         int recover = models != null && target.CharacterId > 0 && target.CharacterId < models.Length
-            && _catalog!.BattleMotionTiming(models[target.CharacterId], critical ? 5 : 4) is { } struckMotion ? struckMotion.Frames * 2 : 0;
+            && _catalog!.BattleMotionTiming(models[target.CharacterId], struckMotion) is { } struckTiming ? struckTiming.Frames * 2 : 2;
         for (int hit = 0; hit < hits.Length; hit++)
         {
             // A show lasts a step past its count, so the strikes wait one short of their spacing: Lightning Blast's
@@ -1090,10 +1097,9 @@ public sealed class BattleSession
             bool first = hit == 0, last = hit == shown;
             _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit] - 1), () =>
             {
-                // Each strike plays the target's damage motion (unitCmdDmg): 4, or 5 for a critical one, whose result
-                // calcCrit marks (0x100) and calcDmg hands on as the damage's kind.
-                Play(target, critical ? 5 : 4);
-                _recovering[target] = recover;
+                // Each strike plays the target's damage motion (unitCmdDmg), which stands it again once it ends.
+                Play(target, struckMotion);
+                _recovering[target] = (recover, blown);
                 if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
@@ -1111,7 +1117,6 @@ public sealed class BattleSession
         if (deferred && !_felled.Contains(target)) _felled.Add(target);
         if (returns) ShowReturn(actor, technique);
         if (kills && !deferred) ShowFall(target);
-        else if (!kills) _shows.Enqueue((0, null, 0, null, 0, () => Play(target, 1, loop: true)));
     }
 
     /// <summary>The units a member's open combo has felled, which fall when the combo is over.</summary>
@@ -1132,10 +1137,7 @@ public sealed class BattleSession
         string[]? models = _catalog?.BattleModels();
         var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
         int frames = fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60;
-        // busyUnitChk(2): the fall waits for every unit to stand still, the one it fells among them, whose last damage
-        // motion runs on: the longplay's Drone G1 takes S-SAULT's critical 45 at 2174.0 s and plays motion 5's 69 steps
-        // before it flashes and Shion's list comes up (2176.4 s).
-        _shows.Enqueue((0, null, 0, null, 0, () => _showFrames = Math.Max(_showFrames, _recovering.Values.DefaultIfEmpty().Max())));
+        ShowStill();
         _shows.Enqueue((0, null, 0, null, pointsBanner > 0 ? PointsBannerFrames : 0, () =>
         {
             Play(target, 6);
@@ -1148,8 +1150,8 @@ public sealed class BattleSession
     /// <summary>The frames a points banner holds the turn after a kill: battleExec's 60 passes, 30 a second.</summary>
     private const int PointsBannerFrames = 120;
 
-    /// <summary>The units struck and the frames until their damage motion (unitCmdDmg's 4 or 5) ends.</summary>
-    private readonly Dictionary<BattleCombatant, int> _recovering = new();
+    /// <summary>The units struck, the frames until their damage motion ends and whether the strike blew them back.</summary>
+    private readonly Dictionary<BattleCombatant, (int Frames, bool Blown)> _recovering = new();
 
     /// <summary>The units falling and the frames until their fall ends, when an enemy leaves the field.</summary>
     private readonly List<(BattleCombatant Unit, int Frames)> _falling = new();
@@ -1187,7 +1189,16 @@ public sealed class BattleSession
             if (!_leaps.Any(leap => leap.Unit == actor)) Play(actor, 1, loop: true);
             _comboMember = null;
         }));
+        ShowStill();
     }
+
+    /// <summary>
+    /// battleExec's step 7 (busyUnitChk(2)): an action is over once every unit stands still, the units it struck among
+    /// them, whose damage motions run on: the longplay's Drone G1 takes S-SAULT's critical 45 at 2174.0 s and plays
+    /// motion 5's 69 steps before it falls and Shion's turn comes (2176.4 s).
+    /// </summary>
+    private void ShowStill() =>
+        _shows.Enqueue((0, null, 0, null, 0, () => _showFrames = Math.Max(_showFrames, _recovering.Values.Select(struck => struck.Frames).DefaultIfEmpty().Max())));
 
     /// <summary>Runs one frame of the battle: its programs, the camera's moves and the message's time.</summary>
     /// <remarks>An ended battle still plays out the actions it was showing, and withdraws its screen when they are done.</remarks>
@@ -1195,8 +1206,20 @@ public sealed class BattleSession
     {
         if (!_active && !Busy) return;
         if (_active) _battleFrames++;
-        foreach (var unit in _recovering.Keys.ToList())
-            if (--_recovering[unit] <= 0) _recovering.Remove(unit);
+        // unitCmdDmg, once the damage motion has ended: a member blown back now stands in the place behind (dataPosTblGet
+        // of its place and 3), and a unit still standing goes back to its stand (unitMotStandSet).
+        foreach (var (unit, struck) in _recovering.ToList())
+        {
+            if (struck.Frames > 1) { _recovering[unit] = (struck.Frames - 1, struck.Blown); continue; }
+            _recovering.Remove(unit);
+            if (struck.Blown && UnitIndex(unit) is >= 0 and var thrown && _places != null && Math.Abs(unit.Place) + 3 < _places.Length)
+            {
+                unit.Place = -(Math.Abs(unit.Place) + 3);
+                var (x, z) = _places[-unit.Place];
+                _moves.Add((thrown, new Vector3(-x, 0f, z)));
+            }
+            if (unit.Alive) Play(unit, 1, loop: true);
+        }
         for (int index = _falling.Count - 1; index >= 0; index--)
         {
             var (unit, frames) = _falling[index];
