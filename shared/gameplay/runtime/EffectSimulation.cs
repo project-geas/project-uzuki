@@ -398,7 +398,13 @@ public sealed class EffectSimulation
         /// The share of speed the particle was born with beyond its line's (the particle's +0x150, sefCreateParticle).
         /// </summary>
         private readonly float _more;
-        private float _fall;
+        /// <summary>
+        /// The particle's own velocity beyond its keyed speed (+0x110): gravity pulls it down a frame at a time, and once
+        /// the particle has landed it alone moves it.
+        /// </summary>
+        private Vector3 _drift;
+        /// <summary>Whether the particle has struck its line's floor (+0x163); a landed particle no longer takes its keyed speed.</summary>
+        private bool _landed;
         private int _age;
         private readonly int _life;
         private readonly Vector3 _turned;
@@ -460,10 +466,23 @@ public sealed class EffectSimulation
             Vector2 centre = line.Size.Keys.Count > 0
                 ? new Vector2(line.Size.Value(_age, 0), line.Size.Value(_age, 1)) * EffectDefinition.Hundredth
                 : Vector2.Zero;
-            _velocity = Direction() * speed;
+            // sefMoveParticle: the keyed speed (none once landed), then the drift with this frame's gravity in it. A line
+            // with a collision has a floor (its height, in hundredths): a particle that falls to it stands on it, the
+            // first time keeps its keyed speed in its drift, and bounces up with the collision's share (hundredths) of
+            // its drift.
+            _velocity = _landed ? Vector3.Zero : Direction() * speed;
             _position += _velocity;
-            _fall += line.Gravity * 0.001f;
-            _position.Y -= _fall;
+            _drift.Y -= line.Gravity * 0.001f;
+            _position += _drift;
+            float floor = line.Height * 0.01f;
+            if (line.Collision != 0 && _position.Y <= floor)
+            {
+                if (!_landed) _drift += _velocity;
+                _landed = true;
+                _position.Y = floor;
+                _drift *= line.Collision * 0.01f;
+                if (_drift.Y < 0f) _drift.Y = -_drift.Y;
+            }
             int worn = Worn();
             EffectDefinition? definition = _running.Sim.Definition;
             if (definition != null && definition.Pictures.TryGetValue(worn, out var picture))
