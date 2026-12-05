@@ -169,6 +169,12 @@ public sealed class FieldActor
     /// </summary>
     public int Hits { get; set; }
 
+    /// <summary>
+    /// The thirty-a-second frames a hit enemy still stands where it is: the hit's own state (Enemy_Damage_Explosion, 30
+    /// frames), then for a burnt one the stun its burn gave it (Enemy_Stiff, the enemy's +0x4e, 300 a burn).
+    /// </summary>
+    public int Held { get; set; }
+
     /// <summary>The frames the retail's own object has counted (the unit's halfword at 0xa8): how far the item box's lid has turned.</summary>
     public int Count { get; set; }
 

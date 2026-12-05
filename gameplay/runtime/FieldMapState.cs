@@ -2390,6 +2390,17 @@ public sealed class FieldMapState
             if (!actor.Enemy || actor.Gone || !actor.Visible || actor.TalkHandler.Length > 0) continue;
             if (actor.GetArgument(BattleGroupSlot, 2) < 0) continue;
             actor.HomePosition ??= actor.Position;
+            // A hit enemy stands in its damage, and a burnt one in its stun after it, counting thirty a second; when it
+            // is over its hit's effect is taken away (Enemy_Stiff) and it hunts again.
+            if (actor.Held > 0)
+            {
+                if (_physicsFrames % 2 == 0 && --actor.Held == 0)
+                {
+                    actor.Hits &= ~(EnemyBurnt | EnemyElectric | EnemySealed);
+                    ClearUnitEffects(actor);
+                }
+                continue;
+            }
             var toPlayer = playerPos - actor.Position;
             toPlayer.Y = 0f;
             float distSq = toPlayer.LengthSquared();
@@ -3111,6 +3122,9 @@ public sealed class FieldMapState
     private const int TrapPuffEffect = 0x259;
 
     /// <summary>The kind of the trap set-up's own records begin at: models 0x7001 to 0x7004 the first four, the rest the fifth.</summary>
+    /// <summary>The frames a hit enemy stands in its damage (Enemy_Damage_Explosion), and the stun a burn adds (+0x4e).</summary>
+    private const int EnemyDamageFrames = 30, EnemyBurnFrames = 300;
+
     private const int TrapKinds = 127, OtherTrapKind = TrapKinds + 4;
 
     /// <summary>
@@ -3208,6 +3222,7 @@ public sealed class FieldMapState
                 : (trap.Hits & 0x4000000) != 0 ? EnemySealed
                 : 0;
             enemy.Hits |= EnemyHit | hit;
+            enemy.Held = EnemyDamageFrames + (hit == EnemyBurnt ? EnemyBurnFrames : 0);
             StrikeEnemy(enemy, hit);
         }
     }
