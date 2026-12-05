@@ -2101,6 +2101,9 @@ public sealed class FieldMapState
 
     private static System.Numerics.Vector2 RadarPoint(float x, float y) => new(x * RadarLayer.X / RadarFrame.X, y * RadarLayer.Y / RadarFrame.Y);
 
+    /// <summary>The radar's pictures that have been loaded and not yet given to the engine with a drawn radar.</summary>
+    private Dictionary<string, RasterImage>? _radarFresh;
+
     private void UpdateRadar()
     {
         _overlay?.ClearCircles();
@@ -2110,10 +2113,12 @@ public sealed class FieldMapState
             _portableField.HideScreenQuads("radar");
             return;
         }
-        Dictionary<string, RasterImage>? pictures = null;
+        // The engine keeps a picture only when the call that gives it draws it, so the panel's pictures are given with
+        // the first radar that is drawn, not the first that is asked for (a place that starts on a window draws none).
+        Dictionary<string, RasterImage>? pictures = _radarFresh;
         if (!_radarPictures)
         {
-            pictures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+            pictures = _radarFresh = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
             foreach (string name in new[] { "radar_panel", "radar_bar_left", "radar_bar_right" })
                 if (_catalog.InstalledPath(name) != null) pictures[name] = _loadImage(name);
             if (pictures.Count < 3) return;
@@ -2129,7 +2134,8 @@ public sealed class FieldMapState
             _portableField.HideScreenQuads("radar");
             return;
         }
-        if (Window is { Open: true }) _radarLevel >>= 1;
+        // The field's menu keeps it away as a window does (place 230's "Yes, understood", longplay 1153 s).
+        if (Window is { Open: true } || Menu is { Visible: true, Ended: false, Items.Count: > 0 }) _radarLevel >>= 1;
         else _radarLevel += 0x80 - _radarLevel < 8 ? 0x80 - _radarLevel : (0x80 - _radarLevel) >> 1;
         if (_radarLevel == 0)
         {
@@ -2178,6 +2184,7 @@ public sealed class FieldMapState
         float playerHeading = _playerId >= 0 && _portableField.HasActor(_playerId.ToString()) ? _portableField.ActorHeading(_playerId.ToString()) : 0f;
         Mark(0f, 0f, playerHeading, new System.Numerics.Vector4(1f, 0f, 0f, 1f));
         _portableField.ShowScreenQuads("radar", _radarQuads, pictures, System.Numerics.Vector2.Zero);
+        _radarFresh = null;
     }
 
     private void PlaySoundEffect(int id, int volume)
@@ -2802,7 +2809,7 @@ public sealed class FieldMapState
                 MarkerAfterText: fieldWindow, MarkerTint: fieldWindow ? WindowMarkerTint : null, MarkerSize: fieldWindow ? WindowMarkerSize : null));
             string lettering = window.Lettering.TrimEnd('\r', '\n');
             if (lettered) WindowLetters(window, lettering, pos.Value, size.Value);
-            else _portableField.HideScreenQuads(WindowLettersKey);
+            else { _portableField.HideScreenQuads(WindowLettersKey); _windowWriting = false; }
             _windowOpen = true;
         }
         else if (_windowOpen)
@@ -2840,6 +2847,9 @@ public sealed class FieldMapState
     private readonly Dictionary<string, RasterImage> _windowPictures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _windowGiven = new(StringComparer.Ordinal);
     private int _windowFrame;
+
+    /// <summary>Whether the window's lettering is still typing its page.</summary>
+    private bool _windowWriting;
 
     /// <summary>The physics frames the field has run, which its script's clock counts by.</summary>
     private long _physicsFrames;
@@ -2886,6 +2896,7 @@ public sealed class FieldMapState
         _windowTyped = plain[..Math.Min(_windowTyped.Length + _windowSteps, plain.Length)];
         _windowSteps = 0;
         bool written = _windowTyped.Length == plain.Length;
+        _windowWriting = !written;
         if (!written)
         {
             int letters = 0, at = 0;
@@ -2963,6 +2974,13 @@ public sealed class FieldMapState
             else if (key == KeyDown) menu.Move(1);
             else if (key == FieldWindow.ConfirmKey) menu.Choose();
             else return false;
+            return true;
+        }
+        // A press while the page is still being typed writes it out; the next one answers it.
+        if (key == FieldWindow.ConfirmKey && _windowWriting && Window is { Waiting: true } typing)
+        {
+            _windowTyped = typing.Text.TrimEnd('\r', '\n');
+            _windowWriting = false;
             return true;
         }
         if (Window is { } window && window.Waiting)
