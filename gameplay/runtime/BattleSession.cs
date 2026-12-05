@@ -2244,8 +2244,27 @@ public sealed class BattleSession
         // calcCrit: an attack command's technique, a special one too, strikes critically one time in ten, five in ten
         // in the critical event slot, or eight in ten once the user has struck critically this turn (the HI-CRITICAL),
         // for three halves of the damage; calcTurnEnd clears the streak.
+        // A strike on the target's weakness (its record's halfword 0x18 against the technique's attribute, halfword 0x12,
+        // whose low five bits the attacker's group 3 0x4000, 0x2000 or 0x1000 make 0x10, 0x8 or 0x4: calcAtrChg) always
+        // strikes critically. Then 50 more for technique 15 on a target whose record's 0x1c holds 0x400 of 0xc00, or for a
+        // target whose 0x1c holds 0x4000, 0x2000 or 0x1000 when the technique's byte 8, 9 or 0x0a is 4; 70 more once
+        // against a target holding group 4's 0x10, which it spends; and what the attacker's skills add (calcSkill 0x4000,
+        // 0x8000); at most 100. A target holding group 2's 0x8 is never struck critically, and no roll is taken. (Group
+        // 7's 0x200 with calcSlotAChk, 50, is not modelled.)
         int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
-        if (Dice.Next(100) + 1 <= chance)
+        int struck = units.TechniqueAttribute(technique);
+        if (Holds(attacker, 3, 0x4000)) struck = struck & ~0x1f | 0x10;
+        else if (Holds(attacker, 3, 0x2000)) struck = struck & ~0x1f | 0x8;
+        else if (Holds(attacker, 3, 0x1000)) struck = struck & ~0x1f | 0x4;
+        if ((units.Field(target.CharacterId, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
+        int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
+        if (technique == 15 && (targetKind & 0xc00) == 0x400) chance += 50;
+        else if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 4 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 4
+            || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 4) chance += 50;
+        if (Holds(target, 4, 0x10)) { ResetStatus(target, 4, 0x10); chance += 70; }
+        if (_party.Contains(attacker)) chance += units.SkillBonus(attacker.CharacterId, 0x4000, 0x8000);
+        chance = Math.Min(100, chance);
+        if (!Holds(target, 2, 0x8) && Dice.Next(100) + 1 <= chance)
         {
             damage = damage * 3 / 2;
             attacker.CriticalStreak = true;
@@ -2731,7 +2750,7 @@ public sealed class BattleSession
     /// <summary>
     /// A strike's end may set its target countering (scenarioBatEnd's counterProc, for a technique command whose target
     /// still stands): when the technique's class holds 0x80 and its flags not 0x800, a roll of a hundred under the
-    /// target's counter rate (its record's byte 0x16, with calcSkill's counter skills, not modelled, at most 100) counters
+    /// target's counter rate (its record's byte 0x16 and a member's skills, calcSkill 0x4000, 0x4000; at most 100) counters
     /// (calcCounter). An enemy then takes the counter slot when it may (calcBoostChk and calcBoost without a boost spent);
     /// a member gains 25 boost points instead (calcBp), unless it holds group 7's 0x800 and may take the slot.
     /// </summary>
@@ -2739,7 +2758,7 @@ public sealed class BattleSession
     {
         if (target.Hp <= 0 || _state?.Units is not { } units || (units.TechniqueClass(technique) & 0x80) == 0) return;
         if ((units.TechniqueFlags(technique) & 0x800) != 0) return;
-        int rate = Math.Min(100, units.Field(target.CharacterId, 0x16, 1));
+        int rate = Math.Min(100, units.Field(target.CharacterId, 0x16, 1) + (_party.Contains(target) ? units.SkillBonus(target.CharacterId, 0x4000, 0x4000) : 0));
         if (Dice.Next(100) >= rate) return;
         if ((_enemies.Contains(target) || Holds(target, 7, 0x800)) && CanBoost(target, counter: true)) BoostUnit(target, counter: true);
         else if (_party.Contains(target)) AddBoostPoints(target, 25);

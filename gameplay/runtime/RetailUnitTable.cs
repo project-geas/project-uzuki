@@ -102,6 +102,47 @@ public sealed class RetailUnitTable
     /// technique 1): the low two bits of its first byte name its reach, none for a near one ("One enemy/Near"), one for
     /// a line and two for the air (MenuTecTrgCheck).
     /// </summary>
+    /// <summary>
+    /// Byte <paramref name="offset"/> of technique <paramref name="technique"/>'s 24-byte record (section 3), or 0: 0x08
+    /// to 0x0a name the kinds of target it strikes critically more often (calcCrit).
+    /// </summary>
+    public int TechniqueByte(int technique, int offset)
+    {
+        int at = Section(3) + 24 * (technique - 1) + offset;
+        return technique >= 1 && Section(3) > 0 && offset is >= 0 and < 24 && at < _data.Length ? _data[at] : 0;
+    }
+
+    /// <summary>Technique <paramref name="technique"/>'s attribute bits (its record's halfword 0x12).</summary>
+    public int TechniqueAttribute(int technique)
+    {
+        int at = Section(3) + 24 * (technique - 1) + 0x12;
+        return technique >= 1 && Section(3) > 0 && at + 2 <= _data.Length ? BitConverter.ToUInt16(_data, at) : 0;
+    }
+
+    /// <summary>
+    /// What character <paramref name="character"/>'s skills add where a caller asks with <paramref name="mask"/> and
+    /// <paramref name="bits"/> (calcSkill): each accessory it wears (its default equipment's three from byte 0x12; the
+    /// accessory's record, section 11, names a skill at halfword 0x0e) whose skill (section 12, 8 bytes a skill) holds the
+    /// mask in its halfword 0 and the bits in its halfword 2 adds that halfword's low seven bits. (calcSkill also counts
+    /// the three skills a member sets, which nothing here sets yet.)
+    /// </summary>
+    public int SkillBonus(int character, int mask, int bits)
+    {
+        int entries = Section(17), accessories = Section(11), skills = Section(12), bonus = 0;
+        int at = entries + (character - 1) * 32;
+        if (character < 1 || entries <= 0 || accessories <= 0 || skills <= 0 || at + 32 > _data.Length) return 0;
+        for (int slot = 0; slot < 3; slot++)
+        {
+            int accessory = BitConverter.ToInt16(_data, at + 0x12 + 2 * slot), record = accessories + (accessory - 1) * 16;
+            if (accessory <= 0 || record + 16 > _data.Length) continue;
+            int skill = BitConverter.ToUInt16(_data, record + 0x0e), entry = skills + (skill - 1) * 8;
+            if (skill <= 0 || entry + 8 > _data.Length) continue;
+            int kind = BitConverter.ToUInt16(_data, entry), value = BitConverter.ToUInt16(_data, entry + 2);
+            if ((kind & mask) != 0 && (value & bits) != 0) bonus += value & 0x7f;
+        }
+        return bonus;
+    }
+
     /// <summary>Technique <paramref name="technique"/>'s first byte, its class bits (0x80: a strike that may be countered).</summary>
     public int TechniqueClass(int technique)
     {
