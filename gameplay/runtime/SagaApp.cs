@@ -126,6 +126,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     public void PhysicsProcess(double delta)
     {
         _session.StepPhysics();
+        _field.HeldPad = (_host.IsActionPressed("ps_up") ? FieldMapState.PadUp : 0) | (_host.IsActionPressed("ps_down") ? FieldMapState.PadDown : 0)
+            | (_host.IsActionPressed("ps_left") ? FieldMapState.PadLeft : 0) | (_host.IsActionPressed("ps_right") ? FieldMapState.PadRight : 0);
         _field.PhysicsProcess(delta, _session.Stage == GameStage.Field);
     }
 

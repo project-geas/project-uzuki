@@ -34,7 +34,7 @@ public sealed class RetailUndu
     /// One triangle of a walk floor: the corners it joins, the triangles across its three edges (minus one where the
     /// edge is open), whether the player may walk on it, and the group of the map the triangle belongs to.
     /// </summary>
-    public readonly record struct Triangle(int[] Corners, int[] Neighbours, bool Walkable, int Group);
+    public readonly record struct Triangle(int[] Corners, int[] Neighbours, bool Walkable, int Group, int Mark = 0);
 
     /// <summary>The walk floors of the map; the first is the one the player walks on unless a script names another.</summary>
     public IReadOnlyList<Floor> Floors { get; }
@@ -206,7 +206,9 @@ public sealed class RetailUndu
             // retail's engine reads that group from the triangle the player stands on and asks the place's script
             // that the player has entered it, giving it the group less one.
             int group = (attribute >> 8) & 0x1f;
-            faces[index] = new(corners, neighbours, (attribute & 7) != 7, group);
+            // The byte above them marks a ladder's floor: 0x10 to 0x1f the foot of ladder 0 to 15, 0x20 to 0x23 the
+            // floor a ladder is left onto, by the direction it is left in (Ready_Ladder, Get_Arrival).
+            faces[index] = new(corners, neighbours, (attribute & 7) != 7, group, (attribute >> 16) & 0xff);
         }
         return new(vertices, faces);
     }

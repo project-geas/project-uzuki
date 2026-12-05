@@ -1854,6 +1854,395 @@ public sealed class FieldMapState
         _groups = new int[groups.GetArrayLength()];
         int index = 0;
         foreach (var group in groups.EnumerateArray()) _groups[index++] = group.GetInt32();
+        LoadFloor(catalog, map, document.RootElement);
+    }
+
+    /// <summary>The ladder mark of each triangle of the walk floor (0x10–0x1f a ladder's foot, 0x20–0x23 a landing).</summary>
+    private int[] _floorMarks = Array.Empty<int>();
+
+    /// <summary>The walk floor's corners and triangles, which the ladder reads its floors from.</summary>
+    private Vector3[] _floorVertices = Array.Empty<Vector3>();
+    private (int A, int B, int C)[] _floorTriangles = Array.Empty<(int, int, int)>();
+
+    /// <summary>
+    /// A ladder of the map, as the place's script gives it (Map_Command_Ladder, command 19 of a unit's queue): the
+    /// direction it is climbed in, how high it goes above its foot, and whether its foot can be climbed down to.
+    /// </summary>
+    private readonly record struct Ladder(int Direction, float Height, bool Foot);
+
+    private readonly Ladder?[] _ladders = new Ladder?[16];
+
+    /// <summary>The pad's held directions, in the retail's own bits: up 0x1000, right 0x2000, down 0x4000, left 0x8000.</summary>
+    public int HeldPad { get; set; }
+
+    public const int PadUp = 0x1000, PadRight = 0x2000, PadDown = 0x4000, PadLeft = 0x8000;
+
+    // The retail's ladder state (Ladder_Main, at 0x3830 of the actor's work): 0 on the floor, 1 turning to the ladder,
+    // 3 going onto it, 4 holding on, 5 climbing a rung up, 6 a rung down, 7 getting off.
+    private int _ladderState, _ladderCount, _ladderSpan, _ladderHold, _ladderIndex, _ladderDirection, _ladderRung, _ladderMotion;
+    private bool _ladderFromFoot;
+    private Vector3 _ladderFrom, _ladderTo;
+    private float _ladderYaw, _ladderBase, _ladderStepFrom, _ladderStepTo;
+
+    /// <summary>The mark the player last got off a ladder onto: it takes the player back only once it has left it.</summary>
+    private int _ladderLock = -1;
+
+    public bool Climbing => _ladderState != 0;
+
+    /// <summary>The facing a ladder is climbed with, by its direction (0x4cacb0).</summary>
+    private static readonly float[] LadderYaw = { MathF.PI, MathF.PI / 2f, 0f, -MathF.PI / 2f };
+
+    /// <summary>The step the foot of a ladder is walked along to its wall (0x4cac70, 0x4cac80).</summary>
+    private static readonly Vector2[] LadderStep = { new(0f, -0.001f), new(0.001f, 0f), new(0f, 0.001f), new(-0.001f, 0f) };
+
+    /// <summary>Where a ladder stands from a landing, by the landing's direction (0x4cac90, 0x4caca0).</summary>
+    private static readonly Vector2[] LadderArrival = { new(0f, -0.8f), new(0.8f, 0f), new(0f, 0.8f), new(-0.8f, 0f) };
+
+    /// <summary>The wall a ladder hangs on, from the climber (0x3b1c10, 0x3b1c20).</summary>
+    private static readonly Vector2[] LadderWall = { new(0f, -0.41f), new(0.41f, 0f), new(0f, 0.41f), new(-0.41f, 0f) };
+
+    private const float LadderRung = 0.7f;
+    private const int LadderRungTicks = 15, LadderMoveTicks = 13, LadderHoldTicks = 20;
+    private const int MotionStand = 0, MotionLadderSideRight = 0x11, MotionLadderSideLeft = 0x12, MotionLadderTopLeft = 0x13,
+        MotionLadderUp = 0x10, MotionLadderDown = 0x14, MotionLadderTopRight = 0x15, MotionLadderFoot = 0x1c, MotionLadderOffFoot = 0x1f;
+
+    private void LoadFloor(RetailCatalog catalog, string map, JsonElement groups)
+    {
+        _floorMarks = Array.Empty<int>();
+        _floorVertices = Array.Empty<Vector3>();
+        _floorTriangles = Array.Empty<(int, int, int)>();
+        Array.Clear(_ladders);
+        _ladderState = 0;
+        _ladderLock = -1;
+        if (!groups.TryGetProperty("marks", out var marks) || !catalog.HasAsset($"map/{map}.walk")) return;
+        _floorMarks = new int[marks.GetArrayLength()];
+        int index = 0;
+        foreach (var mark in marks.EnumerateArray()) _floorMarks[index++] = mark.GetInt32();
+        using var document = JsonDocument.Parse(catalog.Walkmesh(map));
+        var layer = document.RootElement.GetProperty("layers")[0];
+        var vertices = new List<Vector3>();
+        foreach (var vertex in layer.GetProperty("vertices").EnumerateArray())
+            vertices.Add(new Vector3(vertex[0].GetSingle(), vertex[1].GetSingle(), vertex[2].GetSingle()));
+        var triangles = new List<(int, int, int)>();
+        foreach (var triangle in layer.GetProperty("triangles").EnumerateArray())
+        {
+            var c = triangle.GetProperty("vertices");
+            // A wall is never stood on, so it has no floor to give.
+            triangles.Add(triangle.GetProperty("walkable").GetBoolean() ? (c[0].GetInt32(), c[1].GetInt32(), c[2].GetInt32()) : (-1, -1, -1));
+        }
+        _floorVertices = vertices.ToArray();
+        _floorTriangles = triangles.ToArray();
+    }
+
+    /// <summary>
+    /// The triangle of the walk floor under a point, as the retail's Get_Height and Get_Attr find it: the highest floor
+    /// below the point's own height, or -1 where there is none.
+    /// </summary>
+    private int FloorUnder(Vector3 point, out float height)
+    {
+        int found = -1;
+        height = float.NegativeInfinity;
+        for (int index = 0; index < _floorTriangles.Length; index++)
+        {
+            var (a, b, c) = _floorTriangles[index];
+            if (a < 0) continue;
+            Vector3 p0 = _floorVertices[a], p1 = _floorVertices[b], p2 = _floorVertices[c];
+            float d = (p1.Z - p2.Z) * (p0.X - p2.X) + (p2.X - p1.X) * (p0.Z - p2.Z);
+            if (MathF.Abs(d) < 1e-9f) continue;
+            float u = ((p1.Z - p2.Z) * (point.X - p2.X) + (p2.X - p1.X) * (point.Z - p2.Z)) / d;
+            float v = ((p2.Z - p0.Z) * (point.X - p2.X) + (p0.X - p2.X) * (point.Z - p2.Z)) / d;
+            if (u < -1e-4f || v < -1e-4f || u + v > 1f + 1e-4f) continue;
+            float y = u * p0.Y + v * p1.Y + (1f - u - v) * p2.Y;
+            if (y > point.Y + 0.1f || y <= height) continue;
+            height = y;
+            found = index;
+        }
+        return found;
+    }
+
+    private int MarkAt(Vector3 point)
+    {
+        int triangle = FloorUnder(point, out _);
+        return triangle >= 0 && triangle < _floorMarks.Length ? _floorMarks[triangle] : 0;
+    }
+
+    private float FloorHeight(Vector3 point) => FloorUnder(point, out float height) >= 0 ? height : point.Y;
+
+    /// <summary>The ladder a mark is the foot of (the retail's table at 0x4cac20), or -1.</summary>
+    private static int LadderOf(int mark) => mark is >= 0x10 and <= 0x1f ? mark - 0x10 : -1;
+
+    /// <summary>The direction a landing is left onto the ladder in (Get_Arrival, the table at 0x4cac60), or -1.</summary>
+    private static int ArrivalOf(int mark) => mark is >= 0x20 and <= 0x23 ? mark - 0x20 : -1;
+
+    /// <summary>
+    /// Walks from a point by a step until it has crossed the foot of a ladder, as Get_LadderID_Limit does: the last
+    /// point on the foot, or the point itself when the walk finds none in 0x400 steps.
+    /// </summary>
+    private Vector3 LadderLimit(Vector3 start, Vector2 step)
+    {
+        var point = start;
+        bool found = false;
+        for (int index = 0; index < 0x400; index++)
+        {
+            if (LadderOf(MarkAt(point)) >= 0) found = true;
+            else if (found) return point - new Vector3(step.X, 0f, step.Y);
+            point += new Vector3(step.X, 0f, step.Y);
+        }
+        return start;
+    }
+
+    /// <summary>
+    /// The highest floor below a height about a point, as Get_Multi_Max_Under reads it: the point and eight about it.
+    /// </summary>
+    private float HighestUnder(Vector3 point, float radius, float below)
+    {
+        float best = float.NegativeInfinity;
+        for (int index = -1; index < 8; index++)
+        {
+            var at = index < 0 ? point : point + new Vector3(MathF.Cos(index * MathF.PI / 4f) * radius, 0f, MathF.Sin(index * MathF.PI / 4f) * radius);
+            if (FloorUnder(at with { Y = below }, out float height) >= 0) best = MathF.Max(best, height);
+        }
+        return float.IsFinite(best) ? best : point.Y;
+    }
+
+    /// <summary>
+    /// Takes the ladders a place's script has queued for its units (command 19, Map_Command_Ladder): ladder, its
+    /// direction, its height in centimetres and whether its foot is climbed down to. A unit's queue holds its count
+    /// at 96 of its argument, its commands from 128 and their operands from 192, 256, 320 and 384.
+    /// </summary>
+    private void TakeLadders()
+    {
+        foreach (var actor in _cast.Values)
+        {
+            int count = actor.GetArgument(96, 4);
+            for (int slot = 0; slot < Math.Min(count, 16); slot++)
+            {
+                if (actor.GetArgument(128 + slot * 4, 4) != 19) continue;
+                // The script numbers its ladders from one (Map_Command_Ladder writes ladder n at 0x36261f + n).
+                int ladder = actor.GetArgument(192 + slot * 4, 4) - 1;
+                if (ladder is < 0 or > 15) continue;
+                _ladders[ladder] = new Ladder(actor.GetArgument(256 + slot * 4, 4) & 3, actor.GetArgument(320 + slot * 4, 4) / 100f,
+                    actor.GetArgument(384 + slot * 4, 4) != 0);
+            }
+        }
+    }
+
+    /// <summary>Plays one of the player's own field motions, at a number of its frames a tick.</summary>
+    private void LadderMotion(int motion, float speed)
+    {
+        _ladderMotion = motion;
+        if (_playerMotions is not { } pack || motion >= pack.Count || pack.Motions[motion] is not { } curve) return;
+        string id = _playerId.ToString();
+        if (!_rigs.TryGetValue(id, out var rig) || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        rig.Play(curve, -1, -1, speed, loop: motion == MotionStand);
+        SyncRig(id, rig);
+        _playerMoving = false;
+    }
+
+    /// <summary>A motion played through once over a climb of one rung (On_Ladder sets its time from the rung's count).</summary>
+    private void LadderRungMotion(int motion)
+    {
+        float frames = _playerMotions is { } pack && motion < pack.Count && pack.Motions[motion] is { } curve ? curve.Last - curve.First : 0f;
+        LadderMotion(motion, frames / LadderRungTicks);
+    }
+
+    /// <summary>
+    /// One tick of the retail's ladder (Ladder_Main, on the field's thirty-a-second clock): the player takes a ladder by
+    /// walking onto its foot or its landing, climbs it a rung of 0.7 at a time over fifteen ticks, and gets off at its
+    /// foot or sideways onto a landing.
+    /// </summary>
+    private void StepLadder()
+    {
+        if (_portableField == null || _playerId < 0 || _floorMarks.Length == 0) return;
+        string id = _playerId.ToString();
+        if (!_portableField.HasActor(id)) return;
+        TakeLadders();
+        var pos = _portableField.ActorPosition(id);
+        if (_ladderState == 0)
+        {
+            if (!_playerControl || Window is { Open: true } || Menu is { Visible: true, Ended: false }) return;
+            if (!ReadyLadder(pos)) return;
+            _portableField.ControlEnabled = false;
+        }
+        switch (_ladderState)
+        {
+            case 1 or 3: pos = FlyToLadder(pos); break;
+            case 4 or 5 or 6: pos = OnLadder(pos); break;
+            case 7: pos = GetOffLadder(pos); break;
+        }
+        _portableField.SetActorPosition(id, pos);
+        // The climber turns a sixth of the way to its facing each tick.
+        float heading = _portableField.ActorHeading(id);
+        float turn = MathF.IEEERemainder(_ladderYaw - heading, MathF.Tau);
+        _portableField.SetActorHeading(id, heading + turn / 6f);
+        if (_ladderState == 0)
+        {
+            _portableField.AttachPlayer(id, 0, requireSurface: false);
+            _portableField.ControlEnabled = _playerControl;
+            _ladderLock = MarkAt(pos);
+        }
+    }
+
+    /// <summary>Ready_Ladder: whether the player stands on a ladder's foot or a landing, and the way onto the ladder.</summary>
+    private bool ReadyLadder(Vector3 pos)
+    {
+        int mark = MarkAt(pos);
+        if (mark != _ladderLock) _ladderLock = -1;
+        if (mark == _ladderLock) return false;
+        int ladder = LadderOf(mark);
+        var target = pos;
+        if (ladder >= 0) _ladderFromFoot = true;
+        else
+        {
+            int arrival = ArrivalOf(mark);
+            if (arrival < 0) return false;
+            target = pos + new Vector3(LadderArrival[arrival].X, 0f, LadderArrival[arrival].Y);
+            ladder = LadderOf(MarkAt(target));
+            if (ladder < 0) return false;
+            _ladderFromFoot = false;
+        }
+        if (_ladders[ladder] is not { } table) return false;
+        _ladderIndex = ladder;
+        _ladderDirection = table.Direction;
+        int d = _ladderDirection;
+        _ladderYaw = LadderYaw[d];
+        _ladderFrom = pos;
+        // The ladder stands past the end of its foot, 0.4 beyond it toward the wall, in the middle of the foot's width.
+        var limit = LadderLimit(target, LadderStep[d]);
+        limit.Y = HighestUnder(limit, LadderRung, pos.Y + 0.35f);
+        if (d is 0)
+        {
+            float left = LadderLimit(limit, new Vector2(-0.001f, 0f)).X, right = LadderLimit(limit, new Vector2(0.001f, 0f)).X;
+            limit.X = left + (right - left) * 0.5f;
+            limit.Z -= 0.4f;
+        }
+        else if (d is 1 or 3)
+        {
+            float near = LadderLimit(limit, new Vector2(0f, -0.001f)).Z, far = LadderLimit(limit, new Vector2(0f, 0.001f)).Z;
+            limit.Z = near + (far - near) * 0.5f;
+            limit.X += d == 1 ? 0.4f : -0.4f;
+        }
+        _ladderTo = limit;
+        _ladderSpan = LadderMoveTicks;
+        _ladderCount = 0;
+        _ladderState = 1;
+        LadderMotion(MotionStand, 1f);
+        return true;
+    }
+
+    /// <summary>Fly_to_Ladder: the climber turns to the ladder for thirteen ticks, then goes onto it over thirteen more.</summary>
+    private Vector3 FlyToLadder(Vector3 pos)
+    {
+        if (_ladderState == 1)
+        {
+            if (++_ladderCount < LadderMoveTicks) return pos;
+            _ladderCount = 0;
+            int motion = MotionLadderFoot;
+            if (!_ladderFromFoot)
+            {
+                motion = MotionLadderTopRight;
+                if (_ladderDirection == 0 && _ladderTo.X < _ladderFrom.X) motion = MotionLadderTopLeft;
+                if (_ladderDirection is 1 or 3 && _ladderFrom.Y < _ladderTo.Y) motion = MotionLadderTopLeft;
+            }
+            LadderMotion(motion, 1f);
+            _ladderState = 3;
+        }
+        pos = Vector3.Lerp(_ladderFrom, _ladderTo, (float)_ladderCount / _ladderSpan);
+        if (_ladderCount++ < _ladderSpan) return pos;
+        _ladderState = 4;
+        _ladderHold = LadderHoldTicks;
+        LadderMotion(MotionLadderDown, 0f);
+        // The rungs count from where the climber holds on, or from the floor under the ladder when that is higher.
+        var wall = LadderWall[_ladderDirection];
+        float floor = FloorHeight(pos - new Vector3(wall.X, 0f, wall.Y));
+        if (pos.Y < floor || _ladderFromFoot) pos.Y = floor;
+        _ladderBase = pos.Y;
+        _ladderRung = 0;
+        return pos;
+    }
+
+    /// <summary>On_Ladder: the climber holds on, climbs a rung, or gets off.</summary>
+    private Vector3 OnLadder(Vector3 pos)
+    {
+        int d = _ladderDirection;
+        var wall = new Vector3(LadderWall[d].X, 0f, LadderWall[d].Y);
+        float bottom = FloorHeight(pos - wall);
+        var ladder = _ladders[_ladderIndex] ?? new Ladder(d, 0f, false);
+        float top = bottom + ladder.Height;
+        // The pad: up and down climb, left and right step sideways off the ladder (the last of them held wins).
+        float climb = 0f, side = 0f;
+        if ((HeldPad & PadUp) != 0) { climb = 0.05f; side = 0f; }
+        if ((HeldPad & PadDown) != 0) { climb = -0.05f; side = 0f; }
+        if ((HeldPad & PadLeft) != 0) { climb = 0f; side = -0.025f; }
+        if ((HeldPad & PadRight) != 0) { climb = 0f; side = 0.025f; }
+        if (_ladderState == 4)
+        {
+            _ladderCount = 0;
+            if (_ladderHold >= 18) climb = 0f;
+            if (climb < 0f && !(pos.Y - LadderRung <= bottom && !ladder.Foot))
+            {
+                _ladderState = 6;
+                _ladderStepFrom = pos.Y;
+                _ladderStepTo = _ladderBase + --_ladderRung * LadderRung;
+                LadderRungMotion(MotionLadderDown);
+            }
+            else if (climb > 0f && pos.Y + LadderRung < top)
+            {
+                _ladderState = 5;
+                _ladderStepFrom = pos.Y;
+                _ladderStepTo = _ladderBase + ++_ladderRung * LadderRung;
+                LadderRungMotion(MotionLadderUp);
+            }
+        }
+        float rise = 0f;
+        if (_ladderState is 5 or 6)
+        {
+            if (++_ladderCount >= LadderRungTicks) _ladderState = 4;
+            rise = _ladderStepFrom + (_ladderStepTo - _ladderStepFrom) * _ladderCount / LadderRungTicks - pos.Y;
+        }
+        if (_ladderHold > 0) _ladderHold--;
+        if (pos.Y + rise > top) return pos with { Y = top };
+        if (pos.Y + rise < bottom && ladder.Foot)
+        {
+            // Off at the foot: a step back from the ladder onto the floor.
+            pos.Y = bottom;
+            var back = d switch { 0 => new Vector3(0f, 0f, 0.91f), 1 => new Vector3(-0.91f, 0f, 0f), 3 => new Vector3(0.91f, 0f, 0f), _ => Vector3.Zero };
+            LadderMotion(MotionLadderOffFoot, 1f);
+            return LeaveLadder(pos, pos + back);
+        }
+        pos.Y += rise;
+        if (_ladderHold != 0 || side == 0f) return pos;
+        // Off sideways onto a landing beside the ladder, when its floor is under the climber's feet within a metre.
+        var probe = pos - wall + Across(d) * (side < 0f ? -0.8f : 0.8f);
+        if (ArrivalOf(MarkAt(probe)) < 0) return pos;
+        float landing = FloorHeight(probe);
+        if (landing > pos.Y || pos.Y >= landing + 1f) return pos;
+        _ladderYaw = MathF.PI;
+        LadderMotion(side < 0f ? MotionLadderSideLeft : MotionLadderSideRight, 1f);
+        return LeaveLadder(pos, probe with { Y = landing } + Across(d) * (side < 0f ? -0.15f : 0.15f));
+    }
+
+    /// <summary>The way left and right run across a ladder of a direction (On_Ladder steps along x for direction 0).</summary>
+    private static Vector3 Across(int direction) => direction is 0 or 2 ? Vector3.UnitX : Vector3.UnitZ;
+
+    private Vector3 LeaveLadder(Vector3 from, Vector3 to)
+    {
+        _ladderFrom = from;
+        _ladderTo = to;
+        _ladderSpan = LadderMoveTicks;
+        _ladderCount = 0;
+        _ladderState = 7;
+        return from;
+    }
+
+    /// <summary>Get_Off_Ladder: the climber goes to the floor over thirteen ticks and stands.</summary>
+    private Vector3 GetOffLadder(Vector3 pos)
+    {
+        pos = Vector3.Lerp(_ladderFrom, _ladderTo, (float)++_ladderCount / _ladderSpan);
+        if (_ladderCount < _ladderSpan) return pos;
+        _ladderState = 0;
+        LadderMotion(MotionStand, 1f);
+        return pos;
     }
 
     /// <summary>
@@ -1883,8 +2272,8 @@ public sealed class FieldMapState
     private void SetPlayerControl(bool control)
     {
         _playerControl = control;
-        // The engine moves the player while it has the control of its own actor.
-        if (_portableField != null) _portableField.ControlEnabled = control;
+        // The engine moves the player while it has the control of its own actor, and never on a ladder.
+        if (_portableField != null) _portableField.ControlEnabled = control && _ladderState == 0;
     }
 
     /// <summary>
@@ -3389,6 +3778,7 @@ public sealed class FieldMapState
         if (++_physicsFrames % 2 == 0) _scriptTicks = Math.Min(_scriptTicks + 1, 2);
         _windowSteps = Math.Min(_windowSteps + 1, 4);
         if (_playerId < 0 || OverlayOpen) return;
+        if (_physicsFrames % 2 == 0) StepLadder();
         int camera = ZoneAt();
         if (camera != 0 && camera != _camera) UseCamera(camera);
         if (!_scriptedCamera && _cameras.TryGetValue(_camera, out var activePreset)
@@ -3580,7 +3970,7 @@ public sealed class FieldMapState
     private void AdvanceRigs(double delta)
     {
         if (_rigs.Count == 0) return;
-        if (_playerControl && _playerId >= 0 && _playerMotions is { Count: > 2 } && _portableField != null)
+        if (_playerControl && _ladderState == 0 && _playerId >= 0 && _playerMotions is { Count: > 2 } && _portableField != null)
         {
             string playerKey = _playerId.ToString();
             if (_portableField.HasActor(playerKey) && _rigs.TryGetValue(playerKey, out var playerRig))

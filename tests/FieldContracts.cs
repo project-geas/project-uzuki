@@ -432,6 +432,40 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"Item box {raising.GetArgument(2, 2)} should raise its symbol whole 0.51 m, not step {special.Step} scale {special.Scale} rise {special.Position.Y - low}.");
             GD.Print($"FIELD_CONTRACTS_OK: place 180's item box {raising.GetArgument(2, 2)} raises its {special.Model}");
 
+            // Place 230's ladder (ST0230 queues it as command 19: ladder 1, direction 0, 9.26 m, its foot climbed down
+            // to): the player who walks onto its foot takes it, climbs it a rung of 0.7 m every fifteen ticks, and steps
+            // off sideways at its top onto the balcony's landing, 9.04 m up (Ladder_Main).
+            field.State.Reset();
+            field.Show(content, 230);
+            for (int frame = 0; frame < 6000 && !(field.HasControl && field.Window is not { Open: true }); frame++)
+            {
+                // The tutorial's windows and its question are answered as they come.
+                if (field.Waiting || frame % 30 == 29) field.Core.HandleKey(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            }
+            if (!field.HasControl) throw new InvalidOperationException($"Place 230 should give the player the control (window {field.Window?.Open}, waiting {field.Waiting}, message '{field.Message}').");
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(-8.475f, 0f, 6.88f);
+            for (int frame = 0; frame < 120 && !field.Core.Climbing; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (!field.Core.Climbing) throw new InvalidOperationException("The player on place 230's ladder foot should take the ladder.");
+            field.Core.HeldPad = FieldMapState.PadUp;
+            float climbed = 0f;
+            int ticks = 0;
+            for (; ticks < 2400 && climbed < 9f; ticks++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+                climbed = field.Field.Actors[field.PlayerNode].Position.Y;
+            }
+            for (int frame = 0; frame < 60; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            climbed = field.Field.Actors[field.PlayerNode].Position.Y;
+            if (Mathf.Abs(climbed - 9.1f) > 0.01f) throw new InvalidOperationException($"The climber should hold the top rung at 9.1 m, not {climbed}.");
+            field.Core.HeldPad = FieldMapState.PadRight;
+            for (int frame = 0; frame < 240 && field.Core.Climbing; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            field.Core.HeldPad = 0;
+            var landed = field.Field.Actors[field.PlayerNode].Position;
+            if (field.Core.Climbing || Mathf.Abs(landed.Y - 9.04f) > 0.05f)
+                throw new InvalidOperationException($"The climber should step off onto the balcony at 9.04 m, not stand at {landed} (climbing {field.Core.Climbing}).");
+            GD.Print($"FIELD_CONTRACTS_OK: place 230's ladder is climbed in {ticks} frames and left onto the balcony at {landed}");
+
             GetTree().Quit(0);
         }
         catch (Exception error)

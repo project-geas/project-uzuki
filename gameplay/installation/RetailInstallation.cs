@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 83;
+    public const int Schema = 84;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -946,8 +946,11 @@ public sealed class RetailInstallation
                 // entered it, giving it the group less one.
                 var floorGroups = new JsonArray();
                 foreach (var triangle in floor.Triangles) floorGroups.Add(triangle.Group);
+                // The ladder marks of the floor, one for each triangle (Ready_Ladder reads them where the player stands).
+                var floorMarks = new JsonArray();
+                foreach (var triangle in floor.Triangles) floorMarks.Add(triangle.Mark);
                 string groupFile = $"map/{map}.groups";
-                File.WriteAllText(Path.Combine(stage, groupFile), new JsonObject { ["groups"] = floorGroups }.ToJsonString());
+                File.WriteAllText(Path.Combine(stage, groupFile), new JsonObject { ["groups"] = floorGroups, ["marks"] = floorMarks }.ToJsonString());
                 files[$"map/{map}.groups"] = groupFile;
                 // The points a script places its actors at, the entrances among them.
                 var groups = new JsonArray();
