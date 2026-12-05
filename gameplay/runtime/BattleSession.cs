@@ -830,6 +830,9 @@ public sealed class BattleSession
     /// <summary>The status each panel shows (menuStatObj's +0x78 group and +0x7c mask) and the steps until it moves on.</summary>
     private readonly Dictionary<BattleCombatant, (int Group, int Mask, int Wait)> _statusShown = new();
 
+    /// <summary>The window naming the acting member's shown status while its command is chosen, or null.</summary>
+    private FieldWindow? _statusNamed;
+
     /// <summary>Whether an enemy's think code is choosing its turn, whose messages wait for the turn to come up.</summary>
     private bool _enemyThinking;
 
@@ -2975,15 +2978,13 @@ public sealed class BattleSession
                 letter += 10;
             }
         }
-        // While its command is chosen, the member's shown status is named at 8, 104 (menuStatNamePut).
+        // While its command is chosen, the member's shown status is named (menuStatNamePut) in a battle window
+        // (eBattleWinOpen2) at 8, 104, 176 across and a line high, its text centred.
+        _statusNamed = null;
         if (active != null && choosing && mapOpen && !entering && _statusShown.TryGetValue(active, out var named) && StatusIcon(named.Group, named.Mask) is { } status)
         {
-            float letter = 8;
-            foreach (char character in status.Name)
-            {
-                if (_glyphs.Contains(character)) Put($"battle_glyph_{(int)character}", letter, 104, 10, 18);
-                letter += 10;
-            }
+            _statusNamed = new FieldWindow { X = 8, Y = 104, Width = 176, Height = 30 };
+            _statusNamed.Print(new[] { status.Name });
         }
         if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
         // The list offers the steps after the keys pressed so far, as they are pressed, until none can follow: the
@@ -3010,7 +3011,8 @@ public sealed class BattleSession
             for (int place = 0; place < digits.Length; place++) Put($"battle_damage_{digits[place] - '0'}", left + 15 * place, top, 15, 22);
             if (critical) Put("battle_damage_crit", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 43, 14);
         }
-        MessageWindow();
+        if (_statusNamed != null) MessageWindow(_statusNamed, 1 << 20, true);
+        if (Message is { Open: true } message) MessageWindow(message, _messageTyped, false);
         ShowStatus(field);
     }
 
@@ -3173,9 +3175,9 @@ public sealed class BattleSession
     /// the WindowDX box, whose lines take turns on the 224-line screen, dark and light, as the longplay's tutorial
     /// window shows them, mixed with the scene under them as the PS2 mixes (see <see cref="WindowShare"/>).
     /// </summary>
-    private void MessageWindow()
+    private void MessageWindow(FieldWindow window, int typedTo, bool centred)
     {
-        if (Message is not { Open: true } window || _catalog == null || !_statusImages.TryGetValue(FontPicture, out var atlas)) return;
+        if (_catalog == null || !_statusImages.TryGetValue(FontPicture, out var atlas)) return;
         const float Across = 320f / 512f, Down = 224f / 448f;
         void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null, string blend = "mix") =>
             _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
@@ -3189,7 +3191,10 @@ public sealed class BattleSession
         var lines = MessageLayout.Layout(window.Lettering.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
         var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);
         // The text is laid out whole, so its lines break where the retail's do, and typed out from the start.
-        int typed = _messageTyped / 2;
+        int typed = typedTo / 2;
+        // eBattleWinOpen2 centres a window's text when its width's top bit is set: it starts half the width less 6 in,
+        // less half its longest line at 9 a letter.
+        float indent = centred ? ((int)window.Width - 6) / 2 - lines.Max(line => line.Text.Length) * 9 / 2 : 0;
         foreach (bool face in new[] { false, true })
             for (int row = 0, letter = 0; row < lines.Count; row++, letter++)
             {
@@ -3204,7 +3209,7 @@ public sealed class BattleSession
                     if (glyph++ >= shown) break;
                     var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
                     var uv = new System.Numerics.Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
-                    float x = window.X + 8 + placed.X, y = window.Y + 1 + row * font.CellHeight;
+                    float x = window.X + 8 + indent + placed.X, y = window.Y + 1 + row * font.CellHeight;
                     if (face) Quad(FontPicture, x, y, sw, sh, new System.Numerics.Vector4(placed.Colour.Red / 255f, placed.Colour.Green / 255f, placed.Colour.Blue / 255f, 1f), uv);
                     else foreach (var (dx, dy) in new[] { (1, 0), (0, 1), (1, 1) }) Quad(FontPicture, x + dx, y + dy, sw, sh, edge, uv);
                 }
