@@ -790,8 +790,8 @@ public sealed class BattleSession
     /// <summary>The HP each member has lost to strikes still on their way, which its panel keeps showing.</summary>
     private readonly Dictionary<BattleCombatant, int> _unstruck = new();
 
-    /// <summary>The HP and EP each member's panel shows, which move toward the member's own.</summary>
-    private readonly Dictionary<BattleCombatant, (float Hp, float Ep)> _panelShown = new();
+    /// <summary>The HP, EP, AP and boost points each member's panel shows, which move toward the member's own.</summary>
+    private readonly Dictionary<BattleCombatant, (float Hp, float Ep, float Ap, float Boost)> _panelShown = new();
 
     /// <summary>Whether an enemy's think code is choosing its turn, whose messages wait for the turn to come up.</summary>
     private bool _enemyThinking;
@@ -1370,7 +1370,6 @@ public sealed class BattleSession
         _bannerX = null;
         _turnShown = null;
         _apUnshown = null;
-        _boostShown.Clear();
         _mapHeight = MapOpen;
         _panelTop = PanelFrom;
         _mapTop = MapFrom;
@@ -1999,9 +1998,6 @@ public sealed class BattleSession
 
     private const int MostBoosts = 3, BoostPointsEach = 50;
 
-    /// <summary>The boost points each member's gauge shows, which come to its points an eighth of the way a frame (menuStatObj).</summary>
-    private readonly Dictionary<BattleCombatant, float> _boostShown = new();
-
     private void OnAction(string id)
     {
         switch (id)
@@ -2295,19 +2291,18 @@ public sealed class BattleSession
             _overlay?.Hide();
         }
         _statusFrame++;
-        // menuStatObj: each panel's figures move an eighth of the way to the member's HP and EP each step of 30 a second,
-        // and stand on them once within half; the digits drop the fraction. The longplay's Shion counts 102, 99, 96, 94
-        // ... and holds 81 five steps before 80 (2157.6 s).
+        // menuStatObj: each panel's figures move toward the member's own each step of 30 a second, an eighth of the way
+        // for HP, EP and the boost points and a quarter for AP, and stand on them once within half; the digits and arrows
+        // drop the fraction. The longplay's Shion counts 102, 99, 96, 94 ... and holds 81 five steps before 80 (2157.6 s).
+        static float Toward(float shown, float real, float share) => MathF.Abs(real - shown) < 0.5f ? real : shown + (real - shown) * share;
         foreach (var member in _party)
         {
-            float hp = Math.Min(member.MaxHp, member.Hp + _unstruck.GetValueOrDefault(member)), ep = member.Ep;
-            var (shownHp, shownEp) = _panelShown.TryGetValue(member, out var was) ? was : (hp, ep);
+            float hp = Math.Min(member.MaxHp, member.Hp + _unstruck.GetValueOrDefault(member)), ep = member.Ep, boost = member.BoostPoints;
+            float ap = _apUnshown is { } held && held.Member == member ? member.Ap - held.Ap : member.Ap;
+            var figures = _panelShown.TryGetValue(member, out var was) ? was : (Hp: hp, Ep: ep, Ap: ap, Boost: boost);
             if ((_statusFrame & 1) == 0)
-            {
-                shownHp = MathF.Abs(hp - shownHp) < 0.5f ? hp : shownHp + (hp - shownHp) * 0.125f;
-                shownEp = MathF.Abs(ep - shownEp) < 0.5f ? ep : shownEp + (ep - shownEp) * 0.125f;
-            }
-            _panelShown[member] = (shownHp, shownEp);
+                figures = (Toward(figures.Hp, hp, 0.125f), Toward(figures.Ep, ep, 0.125f), Toward(figures.Ap, ap, 0.25f), Toward(figures.Boost, boost, 0.125f));
+            _panelShown[member] = figures;
         }
         if (_panelWait > 0) _panelWait--;
         else
@@ -2370,21 +2365,18 @@ public sealed class BattleSession
             Put("battle_label_ep", x + 48, y + 16, 18, 12);
             Put("battle_label_ap", x + 48, y + 34, 18, 12);
             Put("battle_label_bg", x + 48, y + 50, 18, 12);
-            var (panelHp, panelEp) = _panelShown.TryGetValue(member, out var panel) ? panel : (member.Hp, member.Ep);
+            var (panelHp, panelEp, panelAp, bar) = _panelShown.TryGetValue(member, out var panel) ? panel : (member.Hp, member.Ep, member.Ap, member.BoostPoints);
             Number((int)panelHp, 4, false, x + 66, y);
             Put("battle_slash", x + 118, y + 2, 8, 16);
             Number(member.MaxHp, 4, true, x + 126, y + 2);
             Number((int)panelEp, 2, false, x + 90, y + 17);
             Put("battle_slash", x + 118, y + 19, 8, 16);
             Number(member.MaxEp, 2, true, x + 126, y + 19);
-            int ap = _apUnshown is { } held && held.Member == member ? member.Ap - held.Ap : member.Ap;
+            int ap = (int)panelAp;
             for (int arrow = 0; arrow < 6; arrow++) Put(arrow < ap ? "battle_ap_on" : "battle_ap_off", x + 66 + 16 * arrow, y + 34, 24, 16);
             Put("battle_boost", x + 68, y + 48, 60, 16);
             Number(member.BoostGauge, 1, true, x + 130, y + 48);
             // The points toward the next boost (menuBpBarPut): a bar a pixel a point, 4 high, from 73 across and 54 down.
-            float bar = _boostShown.TryGetValue(member, out var was) ? was : member.BoostPoints;
-            bar = MathF.Abs(member.BoostPoints - bar) < 0.5f ? member.BoostPoints : bar + (member.BoostPoints - bar) / 8f;
-            _boostShown[member] = bar;
             if ((int)bar > 0) Put("", x + 73, y + 54, (int)bar, 4, new System.Numerics.Vector4(1f, 32 / 255f, 128 / 255f, 1f));
         }
         // The map stands on whole pixels down the screen, where its markers and figures are placed.
