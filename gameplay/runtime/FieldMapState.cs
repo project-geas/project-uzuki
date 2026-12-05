@@ -2834,6 +2834,9 @@ public sealed class FieldMapState
     private readonly HashSet<string> _windowGiven = new(StringComparer.Ordinal);
     private int _windowFrame;
 
+    /// <summary>The part of the window's text the retail has typed so far.</summary>
+    private string _windowTyped = "";
+
     /// <summary>Whether the retail's font and window marker are installed, loading them the first time.</summary>
     private bool WindowPicturesReady()
     {
@@ -2859,12 +2862,31 @@ public sealed class FieldMapState
         _windowQuads.Clear();
         var screen = new RetailMenuScreen(_windowQuads, _windowPictures, _catalog.SystemFont);
         float x = (pos.X + WindowTextPadding.X) * Across, y = (pos.Y + WindowTextPadding.Y) * Down;
+        // The retail types its message a letter a frame (place 230's "This place is" to "…space constructed", 31
+        // letters in half a second, longplay 1123.5 to 1124 s) and shows its marker once the page is written. Text the
+        // window goes on with after the button (a full window scrolling on) is typed on from where it stood.
+        string plain = window.Text.TrimEnd('\r', '\n');
+        if (!plain.StartsWith(_windowTyped, StringComparison.Ordinal)) _windowTyped = "";
+        _windowTyped = plain[..Math.Min(_windowTyped.Length + 1, plain.Length)];
+        bool written = _windowTyped.Length == plain.Length;
+        if (!written)
+        {
+            int letters = 0, at = 0;
+            while (at < body.Length && letters < _windowTyped.Length)
+            {
+                int close;
+                if (body.AsSpan(at).StartsWith("/[color(") && (close = body.IndexOf(']', at)) > 0) { at = close + 1; continue; }
+                letters++;
+                at++;
+            }
+            body = body[..at];
+        }
         var end = screen.Text(body, x, y, edged: true, width: (int)((size.X - 2f * WindowTextPadding.X) * Across), pitch: (int)(WindowLineHeight * Down), last: FieldWindow.RowsShown);
         // The speaker's name stands over the box, at its left edge, so the box keeps its three lines for the message
         // (place 230's "Shion", longplay 1124 s).
         if (window.Speaker.Length > 0) screen.Text(window.Speaker, pos.X * Across + WindowSpeakerOffset.X, y + WindowSpeakerOffset.Y, edged: true);
         // The marker's bar bobs through its four frames at 7.5 a second.
-        if (window.Waiting) screen.Quad($"menu_marker_{_windowFrame / 8 % 4}", end.X + WindowMarkerGap.X, end.Y + WindowMarkerGap.Y, 16, 16, System.Numerics.Vector4.One);
+        if (window.Waiting && written) screen.Quad($"menu_marker_{_windowFrame / 8 % 4}", end.X + WindowMarkerGap.X, end.Y + WindowMarkerGap.Y, 16, 16, System.Numerics.Vector4.One);
         _windowFrame++;
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _windowQuads)
