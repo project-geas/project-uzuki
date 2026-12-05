@@ -2058,7 +2058,13 @@ public sealed class BattleSession
             foreach (var member in _party)
             {
                 if (member.CharacterId <= 0 || !member.Alive) continue;
-                var share = new RetailUnitTable.Gain(_gained.Experience / standing, 0, _gained.Tech / standing, _gained.Ether / standing, _gained.Skill / standing);
+                // calcResultSub: each share rises by its own share of the member's skills per hundred (calcSkill with
+                // 0x1000 and 0x4000 for experience, 0x2000 for T, 0x1000 for E and 0x800 for S points), and the result
+                // screen shows the risen share.
+                int Raised(int amount, int bits) =>
+                    _state?.Units?.SkillBonus(member.CharacterId, 0x1000, bits) is > 0 and var bonus ? amount + amount * bonus / 100 : amount;
+                var share = new RetailUnitTable.Gain(Raised(_gained.Experience / standing, 0x4000), 0, Raised(_gained.Tech / standing, 0x2000),
+                    Raised(_gained.Ether / standing, 0x1000), Raised(_gained.Skill / standing, 0x800));
                 int levels = _state?.Vitals(member.CharacterId).AwardProgress(share.Experience, share.Tech, share.Ether, share.Skill, _state.Units) ?? 0;
                 _rewards.Add((member.CharacterId, share, levels));
             }
