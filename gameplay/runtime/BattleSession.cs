@@ -63,6 +63,9 @@ public sealed class BattleSession
     /// <summary>Whether the won battle's party is taking its victory pose, before the result screen.</summary>
     public bool Victorious => _victory && _resultPage == 0;
     private int _resultPage, _resultFrames, _battleFrames, _clearFrames;
+
+    /// <summary>The result frame the second page was turned to, from which its windows slide in.</summary>
+    private int _secondPageFrom;
     private bool _resultPending, _victory;
 
     /// <summary>A member's line on the result screen: what it stands at after the battle and what it took.</summary>
@@ -1274,6 +1277,7 @@ public sealed class BattleSession
         {
             if (_resultFrames < ResultShown + ResultSettled) return true;
             _resultPage = _resultPage == 1 ? 2 : 0;
+            _secondPageFrom = _resultFrames;
             // The last page's close ends the battle's screen: nothing presents it again, so its windows come off now.
             if (_resultPage == 0 && !_active && !Busy) Withdraw();
             return true;
@@ -2510,7 +2514,7 @@ public sealed class BattleSession
     /// the members' from 672 to the right, the party's from 64 above), and the figures count from 50 frames
     /// in, as the longplay's (973.73 s; the count 974.575 s).
     /// </summary>
-    private const int ResultSlideFrom = 672, ResultPartyFrom = -64, ResultCount = 50, ResultSettled = 26;
+    private const int SecondPageSlideFrom = 0x340 - 0x70, ResultSlideFrom = 672, ResultPartyFrom = -64, ResultCount = 50, ResultSettled = 26;
 
     /// <summary>
     /// Draws the battle's result screen (tskSeisanStatus) in the 512-by-448 frame. The party's window stands 480 by 28
@@ -2551,6 +2555,12 @@ public sealed class BattleSession
         at = screen.Figures(RetailMenuScreen.Pad(purse, 9), at, 41, spacing: 1) + 4;
         screen.Figures($"(+{RetailMenuScreen.Pad(RewardMoney, 9)})", at, 41, spacing: 1);
         screen.Offset = System.Numerics.Vector2.Zero;
+        // The second page's windows slide in from 0x340 to rest at 0x70 (tskSeisanItem's MoveSlide, a third of the way
+        // each 30 Hz frame); the longplay's are 92, 25 and 6 short of rest a tenth of a second apart (2116.2 s).
+        var secondPage = new System.Numerics.Vector2(RetailMenuScreen.Slid(SecondPageSlideFrom, (_resultFrames - _secondPageFrom) / 2), 0f);
+        // Its windows take the menus' shade, darker by about a fifth over the result's backdrop (2116.6 s).
+        var dim = new System.Numerics.Vector4(0.78f, 0.78f, 0.78f, 1f);
+        var (left, right, foot) = (RetailMenuScreen.ShadeTopLeft * dim, RetailMenuScreen.ShadeRight * dim, RetailMenuScreen.ShadeBottomLeft * dim);
         if (_resultPage == 1)
         {
             screen.Offset = new System.Numerics.Vector2(RetailMenuScreen.Slid(ResultSlideFrom, shown / 2), 0f);
@@ -2597,28 +2607,30 @@ public sealed class BattleSession
         }
         else if (_spoils.Count == 0)
         {
-            screen.Fill(false, 112, 128, 288, 28);
+            screen.Offset = secondPage;
+            screen.Window(112, 128, 288, 28, left, right, foot, right);
             screen.Edge(112, 128, 288, 28);
-            screen.Text("No items.", 228, 131);
+            screen.Text("No items.", 228, 131, edged: true);
         }
         else
         {
+            screen.Offset = secondPage;
             // tskSeisanItem: a window naming what was won, its words 64 in, and under it one 24 high a row (and 6) at
             // 160, each row its number, the item's name 44 in and a times sign and how many 221 in. The longplay's Drone
-            // G2 leaves an Ether Pack so (2116.3 s), its windows 136 across.
-            screen.Fill(false, 136, 128, 288, 28);
-            screen.Edge(136, 128, 288, 28);
-            screen.Text("Item acquired!", 200, 129);
+            // G2 leaves an Ether Pack so (2116.5 s), its windows slid to rest 112 across (MoveSlide's 0x70).
+            screen.Window(112, 128, 288, 28, left, right, foot, right);
+            screen.Edge(112, 128, 288, 28);
+            screen.Text("Item acquired!", 176, 129, edged: true);
             var listed = _spoils.Distinct().Select(spoil => (spoil, _spoils.Count(other => other == spoil))).ToList();
             float high = 24 * listed.Count + 6;
-            screen.Fill(false, 136, 160, 288, high);
-            screen.Edge(136, 160, 288, high);
+            screen.Window(112, 160, 288, high, left, right, foot, right);
+            screen.Edge(112, 160, 288, high);
             for (int row = 0; row < listed.Count; row++)
             {
                 var ((kind, item), count) = listed[row];
-                screen.Text($"{row + 1}", 141, 161 + 24 * row);
-                screen.Text(_catalog?.ItemName(kind, item) ?? "", 180, 161 + 24 * row);
-                screen.Text($"\u00d7{count}", 357, 161 + 24 * row);
+                screen.Text($"{row + 1}", 117, 161 + 24 * row, edged: true);
+                screen.Text(_catalog?.ItemName(kind, item) ?? "", 156, 161 + 24 * row, edged: true);
+                screen.Text($"\u00d7{count}", 333, 161 + 24 * row, edged: true);
             }
         }
         screen.Offset = System.Numerics.Vector2.Zero;
