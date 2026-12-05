@@ -11,8 +11,9 @@ namespace Wol.Games.Saga.Runtime;
 /// <summary>
 /// A camera's fog as a script's <c>Camera.setFog</c> sets it: a colour, the distances it runs between and how thick it
 /// is at each. The retail turns the two densities into a per-vertex fog value of the form a + b/z, so the fog thickens
-/// fastest just past <see cref="Near"/>, reaches <see cref="FarDensity"/> at <see cref="Far"/> and keeps thickening
-/// beyond it; place 210's (no fog at 12, half at 18) covers the floor fully 36 away.
+/// fastest just past <see cref="Near"/> and reaches <see cref="FarDensity"/> at <see cref="Far"/>; the VU clamps the
+/// value between the two densities (_CurRotTransPersFog: MAX by the far value, MINI by the near one), so it grows no
+/// thicker beyond: place 241's (no fog at 12, half at 18) leaves its far walls a grey halfway to white (longplay 2066 s).
 /// </summary>
 /// <param name="Colour">The fog's colour, each channel from 0 to 1.</param>
 /// <param name="Near">The distance the near density holds at.</param>
@@ -35,7 +36,7 @@ public readonly record struct RetailFog(Vector4 Colour, float Near, float Far, f
         // The share of the scene left, 1 − density, runs as a + b/z through the two points the script names.
         float b = Near * Far * (FarDensity - NearDensity) / (Far - Near);
         float a = 1f - NearDensity - b / Near;
-        return Math.Clamp(1f - a - b / MathF.Max(distance, 0.001f), 0f, 1f);
+        return Math.Clamp(1f - a - b / MathF.Max(distance, 0.001f), MathF.Min(NearDensity, FarDensity), MathF.Max(NearDensity, FarDensity));
     }
 
     /// <summary>
@@ -103,7 +104,7 @@ public readonly record struct RetailFog(Vector4 Colour, float Near, float Far, f
         float fogShown = (Colour.X + Colour.Y + Colour.Z) / 3f, under = Linear(shade), over = Linear(fogShown);
         float Share(float shown) => MathF.Abs(over - under) < 0.001f ? shown
             : Math.Clamp((Linear(shade + shown * (fogShown - shade)) - under) / (over - under), 0f, 1f);
-        float strength = Share(Math.Clamp(1f - a, 0f, 1f));
+        float strength = Share(MathF.Max(NearDensity, FarDensity));
         // The engine's fog rises as strength × smoothstep(begin, end, z)^curve; its end and curve are the ones that
         // follow the retail's best from where it begins to four times its far distance, where the camera looks.
         float reach = MathF.Max(Far * 4f, begin + 1f);
