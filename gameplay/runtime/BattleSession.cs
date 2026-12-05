@@ -1020,6 +1020,7 @@ public sealed class BattleSession
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
         bool standing = target.Hp > 0;
         Land(target, damage);
+        Counter(actor, target, technique);
         // A Tech Attack counts its uses and the enemies it fells, as the Tech Attacks screen's Set step shows them.
         if (_state != null && actor.CharacterId > 0 && _state.Vitals(actor.CharacterId).TechAttacks.TryGetValue(technique, out var attack))
         {
@@ -1860,6 +1861,7 @@ public sealed class BattleSession
         _stock.Clear();
         _stockAt = 0;
         _boosted = null;
+        _countered = null;
         foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; fighter.Boosted = false; }
         NextTurn(advance: false);
         _header = forced ? $"BATTLE — {enemyName}" : $"ENCOUNTER — {enemyName}";
@@ -1935,6 +1937,7 @@ public sealed class BattleSession
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
                 Land(target, damage);
+                Counter(actor, target, technique);
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
                 actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
                 GainBoost(actor, technique, slot);
@@ -1953,6 +1956,7 @@ public sealed class BattleSession
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
                 Land(target, damage);
+                Counter(actor, target, technique);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
@@ -2134,7 +2138,14 @@ public sealed class BattleSession
     {
         if (!_party.Contains(member) || member.BoostGauge >= MostBoosts) { member.BoostPoints = 0; return; }
         int points = _state?.Units?.BoostPoints(technique) ?? 0;
-        member.BoostPoints += slot == BattleEventSlotKind.Boost ? points * 3 : points;
+        AddBoostPoints(member, slot == BattleEventSlotKind.Boost ? points * 3 : points);
+    }
+
+    /// <summary>Adds boost points to a member (calcBp): each 50 make a boost, and a member holding its most gathers none.</summary>
+    private void AddBoostPoints(BattleCombatant member, int points)
+    {
+        if (!_party.Contains(member) || member.BoostGauge >= MostBoosts) { member.BoostPoints = 0; return; }
+        member.BoostPoints += points;
         if (member.BoostPoints >= BoostPointsEach)
         {
             member.BoostPoints %= BoostPointsEach;
@@ -2669,9 +2680,10 @@ public sealed class BattleSession
             if (_party.All(p => !p.Alive)) { End(BattleOutcome.Defeat); return; }
             // actStockPick takes a boosted unit (the stock's boost slot) before the stock's next turn, and makes a new
             // stock only when the old is spent and no unit waits in the slot.
-            if (_boosted is { } boosted)
+            if ((_countered ?? _boosted) is { } boosted)
             {
-                _boosted = null;
+                if (_countered != null) _countered = null;
+                else _boosted = null;
                 boosted.Stocked = true;
                 _stock.Insert(Math.Min(_stockAt, _stock.Count), boosted);
             }
@@ -2713,6 +2725,27 @@ public sealed class BattleSession
     /// <summary>The unit waiting in the stock's boost slot (actStock's 0x14) to take the next turn.</summary>
     private BattleCombatant? _boosted;
 
+    /// <summary>The unit waiting in the stock's counter slot (actStock's 0x10), taken even before a boosted one.</summary>
+    private BattleCombatant? _countered;
+
+    /// <summary>
+    /// A strike's end may set its target countering (scenarioBatEnd's counterProc, for a technique command whose target
+    /// still stands): when the technique's class holds 0x80 and its flags not 0x800, a roll of a hundred under the
+    /// target's counter rate (its record's byte 0x16, with calcSkill's counter skills, not modelled, at most 100) counters
+    /// (calcCounter). An enemy then takes the counter slot when it may (calcBoostChk and calcBoost without a boost spent);
+    /// a member gains 25 boost points instead (calcBp), unless it holds group 7's 0x800 and may take the slot.
+    /// </summary>
+    private void Counter(BattleCombatant attacker, BattleCombatant target, int technique)
+    {
+        if (target.Hp <= 0 || _state?.Units is not { } units || (units.TechniqueClass(technique) & 0x80) == 0) return;
+        if ((units.TechniqueFlags(technique) & 0x800) != 0) return;
+        int rate = Math.Min(100, units.Field(target.CharacterId, 0x16, 1));
+        if (Dice.Next(100) >= rate) return;
+        if ((_enemies.Contains(target) || Holds(target, 7, 0x800)) && CanBoost(target, counter: true)) BoostUnit(target, counter: true);
+        else if (_party.Contains(target)) AddBoostPoints(target, 25);
+        _log += $"\n{target.Name} counters {attacker.Name}.";
+    }
+
     /// <summary>
     /// Boosts the party's member at <paramref name="place"/> (battleCtrlBoostPl: the square 0, the triangle 1, the circle
     /// 2) when it may, its turn coming before the stock's next.
@@ -2730,19 +2763,20 @@ public sealed class BattleSession
     /// it holds a boost and not group 1's 0x4. (A unit whose record's 0x1c holds 0x40 also needs accessory 0x83; no unit
     /// the battles here meet has it.)
     /// </summary>
-    private bool CanBoost(BattleCombatant unit) =>
-        unit.Alive && !unit.Boosted && !unit.Stocked && _boosted == null && unit.BoostGauge > 0 && !Holds(unit, 1, 0x4)
-        && !(_stockAt < _stock.Count && ReferenceEquals(_stock[_stockAt], unit));
+    private bool CanBoost(BattleCombatant unit, bool counter = false) =>
+        unit.Alive && !unit.Boosted && !Holds(unit, 1, 0x4) && !(_stockAt < _stock.Count && ReferenceEquals(_stock[_stockAt], unit))
+        && (counter ? _countered == null : !unit.Stocked && _boosted == null && unit.BoostGauge > 0);
 
     /// <summary>
     /// Boosts a unit (calcBoost with the boost slot): it spends a boost (calcBc), is marked boosted, waits in the slot and
     /// shows its boost (decoEffCall kind 100: effect 0xa3d for size classes 0 and 1, 0xa3e for 2, 0xa3f for 3 and 4).
     /// </summary>
-    private void BoostUnit(BattleCombatant unit)
+    private void BoostUnit(BattleCombatant unit, bool counter = false)
     {
-        unit.BoostGauge = Math.Clamp(unit.BoostGauge - 1, 0, MostBoosts);
+        if (!counter) unit.BoostGauge = Math.Clamp(unit.BoostGauge - 1, 0, MostBoosts);
         unit.Boosted = true;
-        _boosted = unit;
+        if (counter) _countered = unit;
+        else _boosted = unit;
         int number = UnitNumber(unit);
         int effect = UnitParameter(number, 13) switch { 0 or 1 => 0xa3d, 2 => 0xa3e, 3 or 4 => 0xa3f, _ => 0 };
         if (effect != 0 && UnitIndex(unit) is >= 0 and var index) StartEffect(effect, index, index);
@@ -2785,6 +2819,7 @@ public sealed class BattleSession
         _unstruck[target] = _unstruck.GetValueOrDefault(target) + lost;
         ShowAction(enemy, technique, target, damage, landed: () => _unstruck[target] -= lost);
         Land(target, damage);
+        Counter(enemy, target, technique);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
 
@@ -2909,7 +2944,7 @@ public sealed class BattleSession
         for (int row = 0; row < Installation.RetailInstallation.BattleStatusIconRows; row++)
             for (int column = 0; column < Installation.RetailInstallation.BattleStatusIconColumns; column++) yield return $"battle_status_{column}_{row}";
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
-        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame", "battle_boost_plate", "battle_boost_tab", "battle_boost_frame", "battle_boost_held", "battle_boost_ring" }) yield return name;
+        foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame", "battle_boost_plate", "battle_boost_tab", "battle_boost_frame", "battle_boost_held", "battle_boost_ring", "battle_boost_ring_counter" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
         foreach (string name in RetailMenuScreen.Pictures()) yield return name;
@@ -3125,9 +3160,10 @@ public sealed class BattleSession
         const int BoostX = 260, BoostY = 404;
         string OrderFace(BattleCombatant unit) =>
             unit.CharacterId is >= 1 and <= 12 && _party.Contains(unit) ? $"battle_order_face_{unit.CharacterId - 1}" : $"battle_order_kind_{unit.Kind}";
-        if (_boosted is { } waiting)
+        if ((_countered ?? _boosted) is { } waiting)
         {
-            _statusQuads.Add(new PortableScreenQuad("battle_boost_ring", new System.Numerics.Vector2((BoostX + 50 - 30) * Across, (BoostY - 22 - 30) * Down),
+            // A counter's ring takes palette 2 (texture slot 10), a boost's palette 0.
+            _statusQuads.Add(new PortableScreenQuad(_countered != null ? "battle_boost_ring_counter" : "battle_boost_ring", new System.Numerics.Vector2((BoostX + 50 - 30) * Across, (BoostY - 22 - 30) * Down),
                 new System.Numerics.Vector2(60 * Across, 60 * Down), RotationRadians: -0.0349f * (_statusFrame / 2) % (2f * MathF.PI)));
             Put("battle_boost_plate", BoostX, BoostY, 94, 32);
             Put(OrderFace(waiting), BoostX + 40, BoostY - 34, 20, 24);

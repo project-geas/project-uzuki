@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 103;
+    public const int Schema = 104;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1601,15 +1601,20 @@ public sealed class RetailInstallation
         yield return ("battle_boost_tab", Cut(stat, Map + 128, 32, 24, 14));
         yield return ("battle_boost_frame", Cut(stat, Map + 128, 0, 24, 32));
         yield return ("battle_boost_held", Cut(stat, Map + 192, 32, 24, 28));
-        var half = Cut(atlas, Map + 16, 65, 29, 60);
-        var ring = new byte[58 * 60 * 4];
-        for (int y = 0; y < 60; y++)
-            for (int x = 0; x < 29; x++)
-            {
-                Buffer.BlockCopy(half.Pixels, (y * 29 + x) * 4, ring, (y * 58 + 29 + x) * 4, 4);
-                Buffer.BlockCopy(half.Pixels, ((59 - y) * 29 + 28 - x) * 4, ring, (y * 58 + x) * 4, 4);
-            }
-        yield return ("battle_boost_ring", new RasterImage(58, 60, RasterFormat.Rgba8, ring));
+        // A counter's ring takes palette 2: texture slot 10, block 0x3ad4, the sheet's byte 0x2d400.
+        var counterAtlas = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x2d400) ?? throw new InvalidDataException("The battle's status sheet does not match the retail disc.");
+        foreach (var (ringName, ringSheet) in new[] { ("battle_boost_ring", atlas), ("battle_boost_ring_counter", counterAtlas) })
+        {
+            var half = Cut(ringSheet, Map + 16, 65, 29, 60);
+            var ring = new byte[58 * 60 * 4];
+            for (int y = 0; y < 60; y++)
+                for (int x = 0; x < 29; x++)
+                {
+                    Buffer.BlockCopy(half.Pixels, (y * 29 + x) * 4, ring, (y * 58 + 29 + x) * 4, 4);
+                    Buffer.BlockCopy(half.Pixels, ((59 - y) * 29 + 28 - x) * 4, ring, (y * 58 + x) * 4, 4);
+                }
+            yield return (ringName, new RasterImage(58, 60, RasterFormat.Rgba8, ring));
+        }
 
         // menuFontPut's letters: the character its table (at 0xa46af8, pointed to from 0xa3f7d8) holds at index i is the
         // 10-by-18 cell i of a 25-wide grid from texel 512 (menuFontEnvMake's slot 11, block 0x3880), coloured with the

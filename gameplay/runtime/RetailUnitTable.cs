@@ -102,6 +102,13 @@ public sealed class RetailUnitTable
     /// technique 1): the low two bits of its first byte name its reach, none for a near one ("One enemy/Near"), one for
     /// a line and two for the air (MenuTecTrgCheck).
     /// </summary>
+    /// <summary>Technique <paramref name="technique"/>'s first byte, its class bits (0x80: a strike that may be countered).</summary>
+    public int TechniqueClass(int technique)
+    {
+        int at = Section(3) + 24 * (technique - 1);
+        return technique >= 1 && Section(3) > 0 && at < _data.Length ? _data[at] : 0;
+    }
+
     public bool Far(int technique)
     {
         int at = Section(3) + 24 * (technique - 1);
