@@ -1899,9 +1899,12 @@ public sealed class FieldMapState
         {
             DrawWindow();
             if (_battleUnits.Count > 0) { AdvanceRigs(delta); StepEffects(); }
+            _scriptTicks = 0;
             return;
         }
-        if (Script != null)
+        // The script runs on the retail's field clock, thirty ticks a second however fast the screen is drawn: place
+        // 230's "wait 30" holds its first camera for a second (longplay 1142.40 to 1143.40 s).
+        for (; Script != null && _scriptTicks > 0; _scriptTicks--)
         {
             try
             {
@@ -2838,6 +2841,15 @@ public sealed class FieldMapState
     private readonly HashSet<string> _windowGiven = new(StringComparer.Ordinal);
     private int _windowFrame;
 
+    /// <summary>The physics frames the field has run, which its script's clock counts by.</summary>
+    private long _physicsFrames;
+
+    /// <summary>The script's ticks that have fallen due and not yet run.</summary>
+    private int _scriptTicks;
+
+    /// <summary>The letters that have fallen due to be typed and not yet shown.</summary>
+    private int _windowSteps;
+
     /// <summary>The part of the window's text the retail has typed so far.</summary>
     private string _windowTyped = "";
 
@@ -2871,7 +2883,8 @@ public sealed class FieldMapState
         // window goes on with after the button (a full window scrolling on) is typed on from where it stood.
         string plain = window.Text.TrimEnd('\r', '\n');
         if (!plain.StartsWith(_windowTyped, StringComparison.Ordinal)) _windowTyped = "";
-        _windowTyped = plain[..Math.Min(_windowTyped.Length + 1, plain.Length)];
+        _windowTyped = plain[..Math.Min(_windowTyped.Length + _windowSteps, plain.Length)];
+        _windowSteps = 0;
         bool written = _windowTyped.Length == plain.Length;
         if (!written)
         {
@@ -3305,6 +3318,10 @@ public sealed class FieldMapState
     public void PhysicsProcess(double delta, bool visible = true)
     {
         _visible = visible;
+        // The physics clock is the retail's sixty frames a second: the script ticks on every other one, and the
+        // window types a letter on each.
+        if (++_physicsFrames % 2 == 0) _scriptTicks = Math.Min(_scriptTicks + 1, 2);
+        _windowSteps = Math.Min(_windowSteps + 1, 4);
         if (_playerId < 0 || OverlayOpen) return;
         int camera = ZoneAt();
         if (camera != 0 && camera != _camera) UseCamera(camera);
