@@ -288,7 +288,6 @@ public sealed class EffectSimulation
                 }
             }
             Vector3 direction = new(Line.Direction.Value(_tick, 0), Line.Direction.Value(_tick, 1), Line.Direction.Value(_tick, 2));
-            float speed = Line.Speed.Value(_tick) * 0.01f;
             int made = (int)Line.Particles.Value(_tick);
             int interval = (int)Line.Interval.Value(_tick);
             // A line makes its particles from its start to its end; those it made live out their lives after it.
@@ -306,7 +305,7 @@ public sealed class EffectSimulation
                             : Placed(Line.Position, (at + Spread(Line.Volume)) * EffectDefinition.Hundredth);
                         Vector3 aimed = parent != null && Kind(Line.Target) == 4 ? parent.Position + (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth
                             : Placed(Line.Target, (aim + Spread(Line.TargetVolume)) * EffectDefinition.Hundredth);
-                        Make(born, aimed, direction, speed, parent);
+                        Make(born, aimed, direction, parent);
                     }
             }
             _counter++;
@@ -369,7 +368,7 @@ public sealed class EffectSimulation
                 ? Vector3.Transform(point / EffectDefinition.Hundredth * Sim.AnchorUnit, from)
                 : point;
 
-        private void Make(Vector3 position, Vector3 target, Vector3 direction, float speed, Particle? parent)
+        private void Make(Vector3 position, Vector3 target, Vector3 direction, Particle? parent)
         {
             int life = Line.Life;
             if (Line.Extra > 0) life += (int)(Sim.Draw() % (uint)Line.Extra);
@@ -384,8 +383,8 @@ public sealed class EffectSimulation
                 turned = new Vector3(Range(Line.Rotation.Prefix[1]), Range(Line.Rotation.Prefix[2]), Range(Line.Rotation.Prefix[3]));
             }
             int extra = Line.Speed.Prefix.Count > 0 ? Line.Speed.Prefix[0] : 0;
-            speed += Sim.Draw() / 32768f * extra * 0.01f;
-            _particles.Add(new Particle(this, position, target, direction, speed, life, turned, Frame(Line.Position), parent));
+            float more = Sim.Draw() / 32768f * extra * 0.01f;
+            _particles.Add(new Particle(this, position, target, direction, more, life, turned, Frame(Line.Position), parent));
         }
     }
 
@@ -395,7 +394,10 @@ public sealed class EffectSimulation
         private Vector3 _position;
         private readonly Vector3 _target;
         private readonly Vector3 _direction;
-        private readonly float _speed;
+        /// <summary>
+        /// The share of speed the particle was born with beyond its line's (the particle's +0x150, sefCreateParticle).
+        /// </summary>
+        private readonly float _more;
         private float _fall;
         private int _age;
         private readonly int _life;
@@ -407,7 +409,7 @@ public sealed class EffectSimulation
         /// <summary>Where the particle stands now.</summary>
         public Vector3 Position => _position;
 
-        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float speed, int life, Vector3 turned, Matrix4x4 frame, Particle? parent)
+        public Particle(Running running, Vector3 position, Vector3 target, Vector3 direction, float more, int life, Vector3 turned, Matrix4x4 frame, Particle? parent)
         {
             _running = running;
             _parent = parent;
@@ -416,12 +418,16 @@ public sealed class EffectSimulation
             _position = position;
             _target = target;
             _direction = direction;
-            _speed = speed;
+            _more = more;
             _life = life;
         }
 
         public bool Tick(List<EffectSprite> output)
         {
+            // The line's speed is keyed by the particle's age as its step begins, the first step at age 0, and the share it
+            // was born with is added (sefGetSpeed): a line keyed to stop stops each particle that many steps after its
+            // birth, as the trap words' banner (ef10105c) settles beside the screen's centre.
+            float speed = _running.Line.Speed.Value(_age) * 0.01f + _more;
             _age++;
             if (_life < _age) return false;
             EffectDefinition.Line line = _running.Line;
@@ -445,7 +451,7 @@ public sealed class EffectSimulation
             Vector2 centre = line.Size.Keys.Count > 0
                 ? new Vector2(line.Size.Value(_age, 0), line.Size.Value(_age, 1)) * EffectDefinition.Hundredth
                 : Vector2.Zero;
-            _velocity = Direction() * _speed;
+            _velocity = Direction() * speed;
             _position += _velocity;
             _fall += line.Gravity * 0.001f;
             _position.Y -= _fall;

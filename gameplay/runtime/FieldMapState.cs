@@ -251,6 +251,11 @@ public sealed class FieldMapState
         public bool ForceLoop { get; set; }
         public bool Motion { get; set; }
         public bool NoAttach { get; set; }
+        /// <summary>
+        /// Whether the effect is drawn on the screen (the 2D pass, sefDrawEffect2D): one the engine makes without a place
+        /// (sefCreateEffectCf with none), whose points are the frame's pixels from its centre.
+        /// </summary>
+        public bool Screen { get; init; }
         public bool Called { get; set; }
         public bool Shown { get; set; }
         /// <summary>Whether the effect moves on every other frame, as the battle's own motions do.</summary>
@@ -826,6 +831,9 @@ public sealed class FieldMapState
         _swirlColour = 0x80;
         _swirlTrail = 0;
         _swirlPass = false;
+        // The swirl twists the picture it took, the screen effects' words in it; nothing is drawn over it.
+        foreach (var effect in _effects.Values)
+            if (effect.Screen) _portableField.HideScreenQuads(effect.GroupId);
         if (!_portableField.SetScreenTwist(new System.Numerics.Vector2(512f, 448f), 0f, 1f, true)) _swirlPhase = -1;
     }
 
@@ -3038,6 +3046,9 @@ public sealed class FieldMapState
     /// <summary>The objects the place's script made that the player can break.</summary>
     public IReadOnlyList<FieldActor> BreakableActors => _loaded.Where(held => held.Actor.Breakable).Select(held => held.Actor).ToList();
 
+    /// <summary>The field's enemies (the script's <c>xeno/Enepc</c> actors).</summary>
+    public IReadOnlyList<FieldActor> EnemyActors => _loaded.Where(held => held.Actor.Enemy).Select(held => held.Actor).ToList();
+
     /// <summary>
     /// The objects the player can break: one that is broken is taken away, and the place's script is told of it with
     /// the number the script gave the object.
@@ -3049,32 +3060,31 @@ public sealed class FieldMapState
     /// </remarks>
     private void Breakables()
     {
+        // The retail's map units count their frames thirty times a second, as its field does.
+        bool tick = _physicsFrames / 2 != _unitTick;
+        _unitTick = _physicsFrames / 2;
         foreach (var (_, actor) in _loaded)
         {
             if (!actor.Breakable || actor.Gone) continue;
             int flag = actor.GetArgument(BrokenSlot, 1);
-            if (flag == 0) continue;
             int parts = actor.GetArgument(PartsSlot, 2);
+            if (parts == TrapParts)
+            {
+                StepTrap(actor, flag, tick);
+                continue;
+            }
+            if (flag == 0) continue;
             // Only the retail's own crate and trap are broken by this flag; in the other objects it means something else.
-            if (parts != CrateParts && parts != TrapParts) continue;
+            if (parts != CrateParts) continue;
             if (!actor.Broken)
             {
                 // The object is broken: the place's script is told of it with the number the script gave the object.
                 actor.Broken = true;
-                // The retail's own trigger has no mesh and is taken away without a word: no sound, no effect, no event.
-                if (actor.ModelId == TriggerModel)
-                {
-                    actor.Gone = true;
-                    continue;
-                }
                 int call = actor.GetArgument(CallSlot, 2);
                 if (call != -1) Script?.Break(call);
-                // The engine takes the broken crate away itself; the broken trap is left to the script, which hides it.
-                actor.Frames = parts == CrateParts ? CrateFrames : -1;
-                // The script may have told the trap that it is finished with it, and then the engine takes it away.
-                flag = actor.GetArgument(BrokenSlot, 1);
+                // The engine takes the broken crate away itself.
+                actor.Frames = CrateFrames;
             }
-            if (parts == TrapParts && flag == 2 && actor.Frames < 0) actor.Frames = TrapFrames;
             if (actor.Frames > 0)
             {
                 actor.Frames--;
@@ -3083,6 +3093,170 @@ public sealed class FieldMapState
             if (actor.Frames < 0) continue;
             actor.Gone = true;
         }
+    }
+
+    /// <summary>The thirty-a-second tick the map units last counted.</summary>
+    private long _unitTick;
+
+    /// <summary>
+    /// The trap's words: the radius its burst reaches (a float at 0x24), the frames its burst hits for (0x3c) and the
+    /// effect it bursts into (0x40).
+    /// </summary>
+    private const int TrapReachSlot = 0x24, TrapFramesSlot = 0x3c, TrapEffectSlot = 0x40;
+
+    /// <summary>The radius the trap set-up gives every trap's burst.</summary>
+    private const float TrapReach = 3f;
+
+    /// <summary>The effect a trap the script finishes with bursts into, whatever its kind.</summary>
+    private const int TrapPuffEffect = 0x259;
+
+    /// <summary>The kind of the trap set-up's own records begin at: models 0x7001 to 0x7004 the first four, the rest the fifth.</summary>
+    private const int TrapKinds = 127, OtherTrapKind = TrapKinds + 4;
+
+    /// <summary>
+    /// The trap set-up (0x2c58d0) for a trap with a model: models 0x7001 to 0x7004 take the hits and the effect of their
+    /// own record (kinds 127 to 130); the rest take the hits of kind 131, and the effect of the record 127 past their kind,
+    /// or kind 131's without a kind. The burst reaches three metres. The script's own effect is kept.
+    /// </summary>
+    private void SetUpTrap(FieldActor actor)
+    {
+        var traps = _catalog?.BreakableTraps() ?? Array.Empty<(int Hits, int Effect)>();
+        bool own = actor.ModelId is >= 0x7001 and <= 0x7004;
+        int row = own ? TrapKinds + actor.ModelId - 0x7001 : OtherTrapKind;
+        if (row < traps.Length) actor.Hits = traps[row].Hits;
+        actor.SetArgument(TrapReachSlot, BitConverter.SingleToInt32Bits(TrapReach), 4);
+        if (actor.GetArgument(TrapEffectSlot, 4) != -1) return;
+        int kind = actor.GetArgument(SerialSlot, 2);
+        int effectRow = own ? row : kind >= 0 ? TrapKinds + kind : OtherTrapKind;
+        if (effectRow < traps.Length) actor.SetArgument(TrapEffectSlot, traps[effectRow].Effect, 4);
+    }
+
+    /// <summary>
+    /// A trap's update (MAP_updateUnitTrap): the shot's flag (1) bursts it into its own effect where it stands, the
+    /// script's (2) into a puff; either hides it, takes away its effects and tells the script with the number the script
+    /// gave it. The retail's own point (0x7012) is taken away without a word. A puff is gone after five frames; a burst
+    /// loses its shape after five, hits the enemies it reaches until its frames end, and is gone the frame after.
+    /// </summary>
+    private void StepTrap(FieldActor actor, int flag, bool tick)
+    {
+        if (actor.Step == 0)
+        {
+            if (flag is not (1 or 2)) return;
+            actor.Broken = true;
+            if (actor.ModelId == TriggerModel)
+            {
+                actor.Gone = true;
+                return;
+            }
+            actor.Step = flag == 1 ? 3 : 1;
+            actor.Count = 0;
+            BurstTrap(actor, flag == 1 ? actor.GetArgument(TrapEffectSlot, 4) : TrapPuffEffect);
+            actor.Visible = false;
+            ClearUnitEffects(actor);
+            int call = actor.GetArgument(CallSlot, 2);
+            if (call != -1) Script?.Break(call);
+            return;
+        }
+        if (!tick) return;
+        actor.Count++;
+        if (actor.Count >= TrapFrames) actor.SetArgument(ShapeSlot, 0, 1);
+        if (actor.Step == 1)
+        {
+            if (actor.Count >= TrapFrames) actor.Gone = true;
+            return;
+        }
+        int frames = actor.GetArgument(TrapFramesSlot, 4);
+        if (actor.Count < frames) HitEnemies(actor);
+        else if (actor.Count > frames) actor.Gone = true;
+    }
+
+    /// <summary>The effect a trap bursts into, where it stands and turned as it is (sefCreateEffectCf with its place).</summary>
+    private void BurstTrap(FieldActor actor, int number)
+    {
+        if (number < 0) return;
+        var effect = new Effect
+        {
+            Id = number,
+            GroupId = $"trap_burst_{number}_{_effectCounter++}",
+            Sim = new EffectSimulation { Definition = _catalog?.Effect(number) },
+            Translate = WorldPosition(actor),
+            Rotate = actor.Turn,
+            Called = true,
+            Shown = true,
+        };
+        effect.Sim.Rewind();
+        effect.Sim.Shown = true;
+        _effects[new object()] = effect;
+    }
+
+    /// <summary>
+    /// The enemies a trap's burst reaches (GivesEnemyDamage): each one shown, not yet hit and nearer than the burst's
+    /// reach is hit, once, with the hit its trap gives: an electric trap (0x400000) stuns it, a burning one (0x800000)
+    /// burns it, 0x1000000 gives 0x4000000, 0x4000000 seals it and 0x2000000 hits it alone.
+    /// </summary>
+    private void HitEnemies(FieldActor trap)
+    {
+        float reach = BitConverter.Int32BitsToSingle(trap.GetArgument(TrapReachSlot, 4));
+        var at = WorldPosition(trap);
+        foreach (var (_, enemy) in _loaded)
+        {
+            if (!enemy.Enemy || enemy.Gone || !enemy.Visible || (enemy.Hits & EnemyHit) != 0) continue;
+            if (Vector3.Distance(WorldPosition(enemy), at) >= reach) continue;
+            int hit = (trap.Hits & 0x400000) != 0 ? EnemyElectric
+                : (trap.Hits & 0x800000) != 0 ? EnemyBurnt
+                : (trap.Hits & 0x1000000) != 0 ? 0x4000000
+                : (trap.Hits & 0x4000000) != 0 ? EnemySealed
+                : 0;
+            enemy.Hits |= EnemyHit | hit;
+            StrikeEnemy(enemy, hit);
+        }
+    }
+
+    /// <summary>The enemy's flags a trap's hit gives it: hit at all, burnt, stunned by electricity, sealed.</summary>
+    private const int EnemyHit = 0x800000, EnemyBurnt = 0x1000000, EnemyElectric = 0x2000000, EnemySealed = 0x8000000;
+
+    /// <summary>
+    /// What an enemy's hit shows (the enemy's state setter, 0x2d3828, states 11 to 13): the screen's word of the hit
+    /// (0x2e5 burnt, 0x2e4 stunned, 0x2e6 sealed), made without a place, and the hit's own effect on the enemy (0x2e0,
+    /// 0x2df, 0x2e1).
+    /// </summary>
+    private void StrikeEnemy(FieldActor enemy, int hit)
+    {
+        var (word, own) = hit switch
+        {
+            EnemyBurnt => (0x2e5, 0x2e0),
+            EnemyElectric => (0x2e4, 0x2df),
+            EnemySealed => (0x2e6, 0x2e1),
+            _ => (-1, -1),
+        };
+        if (word < 0) return;
+        var screen = new Effect
+        {
+            Screen = true,
+            Id = word,
+            GroupId = $"enemy_hit_{word}_{_effectCounter++}",
+            Sim = new EffectSimulation { Definition = _catalog?.Effect(word) },
+            Called = true,
+            Shown = true,
+        };
+        screen.Sim.Rewind();
+        screen.Sim.Shown = true;
+        _effects[new object()] = screen;
+        var effect = new Effect
+        {
+            Id = own,
+            GroupId = $"enemy_hit_{own}_{_effectCounter++}",
+            Sim = new EffectSimulation { Definition = _catalog?.Effect(own) },
+            Owner = enemy,
+            Called = true,
+            Shown = true,
+        };
+        effect.Sim.Anchor = _ => _actorNodes.TryGetValue(enemy, out var node) && _portableField?.HasActor(node) == true
+            ? _portableField.ActorWorldMatrix(node)
+            : System.Numerics.Matrix4x4.CreateTranslation(WorldPosition(enemy));
+        effect.Sim.Rewind();
+        effect.Sim.Shown = true;
+        _effects[new object()] = effect;
     }
 
     /// <summary>
@@ -3911,12 +4085,23 @@ public sealed class FieldMapState
     private const int BattleGroupSlot = 80;
     private const int BattleModeSlot = 108;
     private const int JumpBattleFlag = 8;
-    private const float EncounterDistance = 1.4f;
+    private const int EnemyTypeSlot = 44;
+    private const int EnemyRadiusSlot = 64;
+    /// <summary>The radius the retail gives every actor it makes (ACT_create, +0x9e8): the player's.</summary>
+    private const float ActorRadius = 0.35f;
+    /// <summary>How much farther than their two radii the enemy and the player meet (ACT_updateEnemy, $gp−0x7b2c).</summary>
+    private const float EncounterReach = 0.3f;
+    /// <summary>How far above or below the player an enemy still meets it ($gp−0x7b28).</summary>
+    private const float EncounterHeight = 1.9f;
+    private float[]? _enemyRadii;
 
     /// <summary>
     /// Checks for forced <c>JumpBattle</c> stages (bit 0x08 at argument offset 108, e.g. ST9001..ST9026) or player
     /// contact with a visible field enemy (<c>xeno/Enepc</c>) carrying battle groups (&gt;= 0) in its eight halfwords from argument offset 80; as the retail's
-    /// Check_Encount, the battle takes one of them at random.
+    /// Check_Encount, the battle takes one of them at random. ACT_updateEnemy tests every enemy's touch, whether it runs
+    /// its own state or its script's commands: it meets the player within the two radii and 0.3 m more, measured
+    /// in three dimensions, and less than 1.9 m above or below. An enemy's radius is its type's (Enemy_Init); an enemy
+    /// of no type keeps the one its arguments give it at 64.
     /// </summary>
     public void CheckEncounters(Vector3? from = null)
     {
@@ -3936,16 +4121,22 @@ public sealed class FieldMapState
                 _battleOnStage = true;
                 return;
             }
-            if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0 || !actor.Touchable) continue;
+            if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0) continue;
             Vector3 pos = WorldPosition(actor);
-            float dx = pos.X - origin.X, dz = pos.Z - origin.Z;
-            if (dx * dx + dz * dz <= EncounterDistance * EncounterDistance)
+            if (MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
             {
                 PendingBattle = new BattleTrigger(group, mode, actor);
                 _battleOnStage = false;
                 return;
             }
         }
+    }
+
+    private float EnemyRadius(FieldActor actor)
+    {
+        _enemyRadii ??= _catalog?.EnemyRadii() ?? Array.Empty<float>();
+        int type = actor.GetArgument(EnemyTypeSlot, 4);
+        return type >= 0 && type < _enemyRadii.Length ? _enemyRadii[type] : BitConverter.Int32BitsToSingle(actor.GetArgument(EnemyRadiusSlot, 4));
     }
 
     /// <summary>
@@ -4213,6 +4404,11 @@ public sealed class FieldMapState
             // The battle steps its effects thirty times a second, as it steps its units' motions.
             if (effect.Battle && _effectFrame % 2 == 0) continue;
             effect.Sim.Step();
+            if (effect.Screen)
+            {
+                ShowScreenEffect(effect);
+                continue;
+            }
             if (!_effectsDrawn || !effect.Sim.Shown)
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
@@ -4233,6 +4429,45 @@ public sealed class FieldMapState
             effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
         if (_effectFrame % 2 != 0 && (_effectLit.Count > 0 || _battleEffects.Count > 0)) LightBattleUnits();
+    }
+
+    /// <summary>The pictures each screen effect has given the engine, which keeps a picture only once a drawing uses it.</summary>
+    private readonly Dictionary<string, HashSet<string>> _screenPictures = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Draws an effect of the screen (sefDrawEffect2D): each particle's point counts from the frame's centre, down the
+    /// frame's 448 lines and across a 512-wide frame drawn 640 wide, and its picture, centred on it, is as many of those
+    /// pixels as it has, scaled. The longplay puts the trap words' banner (ef10105c, its rows keyed at 66 and 44 above
+    /// the centre and settling at 170 right of it) there, its pictures' keyed centre (32 below) not moving it. The
+    /// screen layer is half the 640 by 448 frame.
+    /// </summary>
+    private void ShowScreenEffect(Effect effect)
+    {
+        if (_portableField == null) return;
+        if (!_effectsDrawn || !effect.Sim.Shown || EncounterSwirling)
+        {
+            _portableField.HideScreenQuads(effect.GroupId);
+            return;
+        }
+        effect.Sim.FillPortableBillboards(System.Numerics.Matrix4x4.Identity, _billboardScratch);
+        if (!_screenPictures.TryGetValue(effect.GroupId, out var given)) _screenPictures[effect.GroupId] = given = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, RasterImage>? fresh = null;
+        var quads = new List<PortableScreenQuad>(_billboardScratch.Count);
+        for (int i = 0; i < _billboardScratch.Count && i < effect.Sim.Sprites.Count; i++)
+        {
+            var sprite = _billboardScratch[i];
+            var point = effect.Sim.Sprites[i].LocalPosition / EffectDefinition.Hundredth;
+            if (sprite.TextureName.Length == 0) continue;
+            var picture = _loadImage!(sprite.TextureName);
+            if (given.Add(sprite.TextureName)) (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[sprite.TextureName] = picture;
+            float wide = RetailScreen.X / 512f;
+            float width = picture.Width * sprite.Scale.X * wide, height = picture.Height * sprite.Scale.Y;
+            float x = RetailScreen.X / 2f + point.X * wide, y = RetailScreen.Y / 2f + point.Y;
+            quads.Add(new PortableScreenQuad(sprite.TextureName,
+                new System.Numerics.Vector2((x - width / 2f) / 2f, (y - height / 2f) / 2f), new System.Numerics.Vector2(width / 2f, height / 2f),
+                Tint: sprite.Colour, Blend: sprite.Blend, RotationRadians: DegToRad(sprite.TurnDegrees)));
+        }
+        _portableField.ShowScreenQuads(effect.GroupId, quads, fresh, System.Numerics.Vector2.Zero);
     }
 
     /// <summary>
@@ -5071,6 +5306,7 @@ public sealed class FieldMapState
                 actor.SetArgument(ShootableSlot, 4, 0);
                 if (actor.ModelId == TriggerModel) actor.SetArgument(ShapeSlot, 1, 0);
             }
+            else if (actor.Breakable && actor.GetArgument(PartsSlot, 2) == TrapParts && actor.ModelId is not (>= 0x7014 and <= 0x7032)) SetUpTrap(actor);
             if (actor.Model.Length == 0 && UwamonoModel(actor) is { Length: > 0 } drawn) actor.Model = drawn;
             // An object the disc holds no model of is there, but there is nothing of it to draw.
             if (actor.Model.Length == 0) continue;

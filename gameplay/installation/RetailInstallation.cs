@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 85;
+    public const int Schema = 87;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -175,17 +175,28 @@ public sealed class RetailInstallation
                 // 1, sprite table 4's entry in its low byte), a line a character.
                 // The sizes of the objects the player can break (GetPartsSize's table at 0x36e000, a record of 0x30 a
                 // kind): the shape their distance is measured to (1 a circle, 2 a box) and their half width, height and
-                // half depth, a line a kind until the table ends.
+                // half depth, a line a kind until the table ends. Then the flags a trap of the kind gives its unit and the
+                // effect it bursts into (the record's words at 0x20 and 0x24): the trap set-up (0x2c58d0) reads them from
+                // kind 127 on, its models 0x7001 to 0x7004 the kinds 127 to 130 and the rest kind 131.
                 var breakableSizes = new List<string>();
                 for (uint kind = 0; kind < 256; kind++)
                 {
                     byte[] record = executable.Data(0x36e000 + kind * 0x30, 0x30);
                     if (record[0] is not (1 or 2)) break;
                     breakableSizes.Add(FormattableString.Invariant(
-                        $"{record[0]}\t{BitConverter.ToSingle(record, 0x10)} {BitConverter.ToSingle(record, 0x14)} {BitConverter.ToSingle(record, 0x18)}"));
+                        $"{record[0]}\t{BitConverter.ToSingle(record, 0x10)} {BitConverter.ToSingle(record, 0x14)} {BitConverter.ToSingle(record, 0x18)}\t{BitConverter.ToInt32(record, 0x20)} {BitConverter.ToInt32(record, 0x24)}"));
                 }
                 File.WriteAllLines(Path.Combine(stage, "breakable_sizes.txt"), breakableSizes);
                 files["breakable_sizes"] = "breakable_sizes.txt";
+                // The radius each type of field enemy is touched within (matumoto/enemy.dat: a count, then a record of 0x40
+                // a type, its radius the float at 0x1c), a line a type: Enemy_Init gives it to the enemy's unit (+0x9e8),
+                // and ACT_updateEnemy meets the player when the two radii and 0.3 m more reach.
+                byte[] enemyTypes = data.Read("matumoto/enemy.dat");
+                var enemyRadii = new List<string>();
+                for (int type = 0, count = BitConverter.ToInt32(enemyTypes, 0); type < count && 4 + type * 0x40 + 0x40 <= enemyTypes.Length; type++)
+                    enemyRadii.Add(FormattableString.Invariant($"{BitConverter.ToSingle(enemyTypes, 4 + type * 0x40 + 0x1c)}"));
+                File.WriteAllLines(Path.Combine(stage, "enemy_radii.txt"), enemyRadii);
+                files["enemy_radii"] = "enemy_radii.txt";
                 // The maps by their numbers (a pointer to each one's name from 0x362858, a map's number its index, ending at a
                 // null pointer): Runtime.setLocation's MapChange2 loads the map its number names. A number the retail left
                 // without a map has an empty line.
@@ -776,6 +787,16 @@ public sealed class RetailInstallation
                     // The field's aim cursor (DrawActiveCursol): 0x2e2 round what can be shot, 0x2e3 round the aimed one.
                     effects.Add(0x2e2);
                     effects.Add(0x2e3);
+                    // The traps' bursts (the trap set-up's records from kind 127 on, the word at 0x24) and the puff of one the
+                    // script finishes with (0x259); an enemy's hits: the screen's word of a burn, a stun or a seal (0x2e5,
+                    // 0x2e4, 0x2e6) and the hit on the enemy itself (0x2e0, 0x2df, 0x2e1).
+                    for (uint kind = 127; kind < 256; kind++)
+                    {
+                        byte[] record = executable.Data(0x36e000 + kind * 0x30, 0x30);
+                        if (record[0] is not (1 or 2)) break;
+                        if (BitConverter.ToInt32(record, 0x24) > 0) effects.Add(BitConverter.ToInt32(record, 0x24));
+                    }
+                    foreach (int effect in new[] { 0x259, 0x2df, 0x2e0, 0x2e1, 0x2e4, 0x2e5, 0x2e6 }) effects.Add(effect);
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";

@@ -270,6 +270,27 @@ public sealed class RetailCatalog : IDisposable
         : Array.Empty<(int, System.Numerics.Vector3)>();
 
     /// <summary>
+    /// The same table's flags a trap of each kind gives its unit (which hit the enemies it reaches) and the effect it
+    /// bursts into, as the trap set-up reads them from kind 127 on; empty before schema 86.
+    /// </summary>
+    public (int Hits, int Effect)[] BreakableTraps() => InstalledPath("breakable_sizes") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts =>
+        {
+            if (parts.Length < 3) return (0, -1);
+            var words = parts[2].Split(' ');
+            return (int.Parse(words[0], CultureInfo.InvariantCulture), int.Parse(words[1], CultureInfo.InvariantCulture));
+        }).ToArray()
+        : Array.Empty<(int, int)>();
+
+    /// <summary>
+    /// The radius each type of field enemy is touched within (matumoto/enemy.dat's float at 0x1c of each type's record), in
+    /// metres; empty before schema 87.
+    /// </summary>
+    public float[] EnemyRadii() => InstalledPath("enemy_radii") is { } path
+        ? File.ReadAllLines(path).Select(line => float.Parse(line, CultureInfo.InvariantCulture)).ToArray()
+        : Array.Empty<float>();
+
+    /// <summary>
     /// The face each character (line n − 1 for character n) shows on a save: sprite table 4's entry (menu_save_face_n), as
     /// MenuFaceEpidGet names it; empty before schema 65.
     /// </summary>

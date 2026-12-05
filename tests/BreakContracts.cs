@@ -65,9 +65,9 @@ public partial class BreakContracts : Node
             await Settle();
             if (field.State.Flag(4004, 1) != 1)
                 throw new InvalidOperationException($"The place 140's script should have been told of the break, not {field.State.Flag(4004, 1)}.");
-            // The broken trap is left where it is: the retail's engine leaves it to the script, which hides it.
+            // The broken trap stays while its burst counts its frames (MAP_updateUnitTrap), hidden.
             if (first.Gone)
-                throw new InvalidOperationException("The place 140's broken crate was taken away, though the retail leaves it to the script.");
+                throw new InvalidOperationException("The place 140's broken trap was taken away before its burst counted its frames.");
             // The crate is broken, and the flag it was broken with is the one the retail keeps.
             if (!first.Broken)
                 throw new InvalidOperationException("The place 140's crate was not marked as broken.");

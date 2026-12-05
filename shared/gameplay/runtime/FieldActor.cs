@@ -163,6 +163,12 @@ public sealed class FieldActor
     /// </summary>
     public int Step { get; set; }
 
+    /// <summary>
+    /// The hits a trap gives the enemies its burst reaches (its unit's flags 0x400000 to 0x4000000, which the trap set-up
+    /// gives it by its kind), or the hits an enemy has taken (the enemy's flags 0x800000 to 0x8000000).
+    /// </summary>
+    public int Hits { get; set; }
+
     /// <summary>The frames the retail's own object has counted (the unit's halfword at 0xa8): how far the item box's lid has turned.</summary>
     public int Count { get; set; }
 
@@ -198,22 +204,5 @@ public sealed class FieldActor
             value |= _arguments[at] << (i * 8);
         }
         return width == 2 ? (short)value : value;
-    }
-
-    /// <summary>
-    /// Whether a field enemy meets the player by touch: the retail's enemy runs its command list every frame
-    /// (Start_Enemy_Command: the count at 96, each command's kind from 128 and first operand from 192, a word each),
-    /// and only a freeze command (kind 4) with an operand other than 0 lets ACT_updateEnemy test the touch;
-    /// ACT_createEnemy starts the list empty. Place 210's tutorial enemy has none, and Shion stands on it.
-    /// </summary>
-    public bool Touchable
-    {
-        get
-        {
-            int state = 0, count = System.Math.Clamp(GetArgument(96, 4), 0, 16);
-            for (int command = 0; command < count; command++)
-                if (GetArgument(128 + command * 4, 4) == 4) state = GetArgument(192 + command * 4, 4);
-            return state != 0;
-        }
     }
 }
