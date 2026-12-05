@@ -871,9 +871,9 @@ public sealed class RetailEffect
             // The eight-bit tables of the retail are held in the order of the GS: inside every group of thirty two
             // the eighth to the fifteenth entry and the sixteenth to the twenty third are swapped.
             // A sixteen-colour table is held as it is.
-            int at = i;
-            if (image.Bits == 8 && i >= 8 && i < 16) at = i + 8;
-            else if (image.Bits == 8 && i >= 16 && i < 24) at = i - 8;
+            int at = i, within = i & 0x1f;
+            if (image.Bits == 8 && within >= 8 && within < 16) at = i + 8;
+            else if (image.Bits == 8 && within >= 16 && within < 24) at = i - 8;
             if (at * 4 + 3 >= table.Length) continue;
             colours[i * 4] = table[at * 4];
             colours[i * 4 + 1] = table[at * 4 + 1];

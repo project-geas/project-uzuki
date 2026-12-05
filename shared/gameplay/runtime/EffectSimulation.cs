@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using Wol.Engine.Imaging;
 using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Runtime;
@@ -20,7 +21,8 @@ public readonly record struct EffectSprite(
     float Green,
     float Blue,
     float Alpha,
-    Vector2 Centre = default);
+    Vector2 Centre = default,
+    bool Flat = false);
 
 /// <summary>
 /// One particle drawn as a model for a frame of <see cref="EffectSimulation"/> (sefDrawParticleList's model pass,
@@ -146,6 +148,7 @@ public sealed class EffectSimulation
         Vector3 right = camera?.Right ?? Vector3.UnitX, up = camera?.Up ?? Vector3.UnitY;
         foreach (var sprite in _sprites)
         {
+            if (sprite.Flat) continue;
             var worldPos = Vector3.Transform(sprite.LocalPosition, worldTransform);
             if (sprite.Centre != Vector2.Zero)
             {
@@ -163,6 +166,47 @@ public sealed class EffectSimulation
                 sprite.TurnDegrees,
                 new Vector4(sprite.Red, sprite.Green, sprite.Blue, sprite.Alpha)));
         }
+    }
+
+    /// <summary>The quads the effect draws on the screen this frame.</summary>
+    private readonly List<PortableScreenQuad> _screenQuads = new();
+
+    /// <summary>The pictures the effect has given the screen: the engine keeps one once a quad of a drawing uses it.</summary>
+    private readonly HashSet<string> _screenPictures = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Draws the frame's sprites drawn on the screen (sefDrawParticle2D) as quads named <paramref name="group"/>, on a
+    /// screen <paramref name="screen"/> wide and high whose layer is half that: each particle's point counts from the
+    /// middle of a 512 by 448 frame, in pixels, that the screen shows <paramref name="screen"/> wide, and its picture,
+    /// centred on it, is as many of those pixels as it has, scaled. <paramref name="all"/> draws every sprite so, as an
+    /// effect made without a place does (sefDrawEffect2D); otherwise only the lines drawn flat are.
+    /// </summary>
+    /// <param name="load">The picture of a sprite, by its file.</param>
+    public void ShowScreen(IPortableFieldPresentation field, string group, Vector2 screen, bool all, Func<string, RasterImage> load)
+    {
+        _screenQuads.Clear();
+        float wide = screen.X / 512f;
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var sprite in _sprites)
+        {
+            if (!all && !sprite.Flat || sprite.Picture.File.Length == 0 || sprite.Picture.Width <= 0) continue;
+            var point = sprite.LocalPosition / EffectDefinition.Hundredth;
+            float width = sprite.Picture.Width * sprite.Scale.X * wide, height = sprite.Picture.Height * sprite.Scale.Y;
+            float x = screen.X / 2f + point.X * wide, y = screen.Y / 2f + point.Y;
+            _screenQuads.Add(new PortableScreenQuad(sprite.Picture.File,
+                new Vector2((x - width / 2f) / 2f, (y - height / 2f) / 2f), new Vector2(width / 2f, height / 2f),
+                Tint: new Vector4(sprite.Red, sprite.Green, sprite.Blue, sprite.Alpha), Blend: sprite.Blend,
+                RotationRadians: sprite.TurnDegrees * MathF.PI / 180f));
+            if (_screenPictures.Add(sprite.Picture.File)) (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[sprite.Picture.File] = load(sprite.Picture.File);
+        }
+        if (_screenQuads.Count > 0) field.ShowScreenQuads(group, _screenQuads, fresh, Vector2.Zero);
+        else HideScreen(field, group);
+    }
+
+    /// <summary>Takes away the quads the effect draws on the screen, if it has drawn any.</summary>
+    public void HideScreen(IPortableFieldPresentation field, string group)
+    {
+        if (_screenPictures.Count > 0) field.HideScreenQuads(group);
     }
 
     /// <summary>The actors the particles drawn as models wear, by the model and blend they were made for.</summary>
@@ -251,12 +295,21 @@ public sealed class EffectSimulation
 
         public int Count => _particles.Count;
 
+        /// <summary>
+        /// Whether the line is drawn on the screen rather than in the scene: sefDrawParticleList keeps a line whose
+        /// position or direction counts from place 3 for the 2D pass (sefDrawParticle2D), where its points are the
+        /// frame's pixels from its middle, wherever the effect stands. A unit's death in a battle (def007) washes the
+        /// whole screen in its turning colours so (longplay 2110.5 to 2111.3 s).
+        /// </summary>
+        public bool Flat { get; }
+
         public Running(EffectSimulation sim, EffectDefinition.Line line, EffectDefinition.Line? parent)
         {
             Sim = sim;
             Line = line;
             _parent = parent;
             _end = line.End == 0 ? -1 : line.End - line.Start;
+            Flat = Kind(line.Position) == 3 || Kind(line.Direction) == 3;
         }
 
         public bool Tick(List<EffectSprite> output)
@@ -357,14 +410,14 @@ public sealed class EffectSimulation
         /// <summary>The turn of the place a track's first prefix names, without its size: none for the effect's own frame.</summary>
         private Matrix4x4 Frame(EffectDefinition.Track track)
         {
-            if (track.Prefix.Count == 0 || Sim.Anchor?.Invoke(track.Prefix[0]) is not { } from) return Matrix4x4.Identity;
+            if (Flat || track.Prefix.Count == 0 || Sim.Anchor?.Invoke(track.Prefix[0]) is not { } from) return Matrix4x4.Identity;
             if (!Matrix4x4.Decompose(from, out _, out Quaternion turn, out _)) return Matrix4x4.Identity;
             return Matrix4x4.CreateFromQuaternion(turn);
         }
 
         /// <summary>A track's point, counted from the place the track's first prefix names.</summary>
         private Vector3 Placed(EffectDefinition.Track track, Vector3 point) =>
-            track.Prefix.Count > 0 && Sim.Anchor?.Invoke(track.Prefix[0]) is { } from
+            !Flat && track.Prefix.Count > 0 && Sim.Anchor?.Invoke(track.Prefix[0]) is { } from
                 ? Vector3.Transform(point / EffectDefinition.Hundredth * Sim.AnchorUnit, from)
                 : point;
 
@@ -486,7 +539,7 @@ public sealed class EffectSimulation
             int worn = Worn();
             EffectDefinition? definition = _running.Sim.Definition;
             if (definition != null && definition.Pictures.TryGetValue(worn, out var picture))
-                output.Add(new EffectSprite(picture, line.Blend, _position, scale, turn, red, green, blue, alpha, centre));
+                output.Add(new EffectSprite(picture, line.Blend, _position, scale, turn, red, green, blue, alpha, centre, _running.Flat));
             else if (definition != null && definition.Models.TryGetValue(worn, out var model))
             {
                 // A model keeps its size along its depth too, and turns about all three axes (sefCalcRotChange: the

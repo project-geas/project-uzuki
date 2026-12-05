@@ -1026,6 +1026,7 @@ public sealed class SceneStageState
             if (!effect.Sim.Shown)
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
+                effect.Sim.HideScreen(_portableField, effect.GroupId);
                 effect.Sim.ShowModels(_portableField, Matrix4x4.Identity, EffectModel, effect.GroupId);
                 continue;
             }
@@ -1033,6 +1034,7 @@ public sealed class SceneStageState
                       * Matrix4x4.CreateTranslation(effect.Position.X, effect.Position.Y, effect.Position.Z);
             effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadRasterImage);
+            effect.Sim.ShowScreen(_portableField, effect.GroupId, FieldMapState.RetailScreen, false, _loadRasterImage);
             effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
     }
@@ -1078,6 +1080,7 @@ public sealed class SceneStageState
         effect.Shown = false;
         effect.Sim.Clear();
         _portableField?.ClearEffectBillboards(effect.GroupId);
+        if (_portableField != null) effect.Sim.HideScreen(_portableField, effect.GroupId);
     }
 
     /// <summary>Where an effect stands, as the script writes it into its own fields.</summary>

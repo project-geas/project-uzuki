@@ -344,7 +344,7 @@ public sealed class FieldMapState
     /// The retail's screen: the window and the menu are placed on it, and the engine's dialogue layer is half of it.
     /// </summary>
     /// <summary>The retail's screen, which its scripts place windows in: 640 across and 448 lines down.</summary>
-    private static readonly Vector2 RetailScreen = new(640, 448);
+    internal static readonly Vector2 RetailScreen = new(640, 448);
     /// <summary>Where the retail puts a window its script gives no location.</summary>
     private static readonly Vector2 DefaultWindowLocation = new(36, 350);
     /// <summary>Where that window ends across (the longplay's tutorial windows, 811 s: 37 to 617 of 640).</summary>
@@ -1723,7 +1723,7 @@ public sealed class FieldMapState
         _battleModels.Clear();
         _battleFrame = null;
         foreach (var key in _battleEffects)
-            if (_effects.Remove(key, out var ended)) { _portableField.ClearEffectBillboards(ended.GroupId); ended.Sim.RemoveModels(_portableField); }
+            if (_effects.Remove(key, out var ended)) Undraw(ended);
         _battleEffects.Clear();
         foreach (string actor in _effectLit.Keys) _portableField.SetActorVertexLight(actor, null);
         _effectLit.Clear();
@@ -2449,7 +2449,7 @@ public sealed class FieldMapState
         }
         if (!found && _warning != null)
         {
-            if (_effects.Remove(_warning, out var ended)) _portableField?.ClearEffectBillboards(ended.GroupId);
+            if (_effects.Remove(_warning, out var ended)) Undraw(ended);
             _warning = null;
         }
         if (!hunting || _warning != null || _catalog?.Effect(WarningEffect) is not { } definition) return;
@@ -4091,7 +4091,7 @@ public sealed class FieldMapState
     private void DropCursor(FieldActor actor)
     {
         if (!_cursors.Remove(actor, out var cursor) || !_effects.Remove(cursor.Key, out var effect)) return;
-        _portableField?.ClearEffectBillboards(effect.GroupId);
+        Undraw(effect);
     }
 
     /// <summary>
@@ -4722,11 +4722,7 @@ public sealed class FieldMapState
             if (effect.Owner == unit) (ended ??= new List<object>()).Add(key);
         if (ended == null) return;
         foreach (object key in ended)
-            if (_effects.Remove(key, out var effect) && _portableField != null)
-            {
-                _portableField.ClearEffectBillboards(effect.GroupId);
-                effect.Sim.RemoveModels(_portableField);
-            }
+            if (_effects.Remove(key, out var effect)) Undraw(effect);
     }
 
     private void StepEffects()
@@ -4750,13 +4746,14 @@ public sealed class FieldMapState
             if (!_effectsDrawn || !effect.Sim.Shown)
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
+                ShowScreenEffect(effect);
                 effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId);
                 continue;
             }
             if (effect.Owner is { } owner)
             {
                 effect.Sim.Shown = owner.Visible && !owner.Gone;
-                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId); continue; }
+                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId); continue; }
             }
             // An owned effect's anchor already carries it to its unit.
             var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
@@ -4764,48 +4761,35 @@ public sealed class FieldMapState
                   * System.Numerics.Matrix4x4.CreateTranslation(effect.Translate.X, effect.Translate.Y, effect.Translate.Z);
             effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
+            ShowScreenEffect(effect);
             effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
         }
         if (_effectFrame % 2 != 0 && (_effectLit.Count > 0 || _battleEffects.Count > 0)) LightBattleUnits();
     }
 
-    /// <summary>The pictures each screen effect has given the engine, which keeps a picture only once a drawing uses it.</summary>
-    private readonly Dictionary<string, HashSet<string>> _screenPictures = new(StringComparer.Ordinal);
+    /// <summary>
+    /// Takes away what an effect that has ended draws: its particles in the scene, its quads on the screen and the
+    /// models its particles wear.
+    /// </summary>
+    private void Undraw(Effect effect)
+    {
+        if (_portableField == null) return;
+        _portableField.ClearEffectBillboards(effect.GroupId);
+        effect.Sim.HideScreen(_portableField, effect.GroupId);
+        effect.Sim.RemoveModels(_portableField);
+    }
 
     /// <summary>
-    /// Draws an effect of the screen (sefDrawEffect2D): each particle's point counts from the frame's centre, down the
-    /// frame's 448 lines and across a 512-wide frame drawn 640 wide, and its picture, centred on it, is as many of those
-    /// pixels as it has, scaled. The longplay puts the trap words' banner (ef10105c, its rows keyed at 66 and 44 above
-    /// the centre and settling at 170 right of it) there, its pictures' keyed centre (32 below) not moving it. The
-    /// screen layer is half the 640 by 448 frame.
+    /// Draws what an effect draws on the screen (sefDrawEffect2D, sefDrawParticle2D): all of an effect made without a
+    /// place, and the lines of any other drawn flat. The longplay puts the trap words' banner (ef10105c, its rows keyed
+    /// at 66 and 44 above the centre and settling at 170 right of it) there, its pictures' keyed centre (32 below) not
+    /// moving it, and washes the whole screen as a drone dies (def007, 2110.5 s).
     /// </summary>
     private void ShowScreenEffect(Effect effect)
     {
         if (_portableField == null) return;
-        if (!_effectsDrawn || !effect.Sim.Shown || EncounterSwirling)
-        {
-            _portableField.HideScreenQuads(effect.GroupId);
-            return;
-        }
-        effect.Sim.FillPortableBillboards(System.Numerics.Matrix4x4.Identity, _billboardScratch);
-        if (!_screenPictures.TryGetValue(effect.GroupId, out var given)) _screenPictures[effect.GroupId] = given = new HashSet<string>(StringComparer.Ordinal);
-        Dictionary<string, RasterImage>? fresh = null;
-        var quads = new List<PortableScreenQuad>(_billboardScratch.Count);
-        for (int i = 0; i < _billboardScratch.Count && i < effect.Sim.Sprites.Count; i++)
-        {
-            var sprite = _billboardScratch[i];
-            var point = effect.Sim.Sprites[i].LocalPosition / EffectDefinition.Hundredth;
-            if (sprite.TextureName.Length == 0) continue;
-            var picture = _loadImage!(sprite.TextureName);
-            if (given.Add(sprite.TextureName)) (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[sprite.TextureName] = picture;
-            float wide = RetailScreen.X / 512f;
-            float width = picture.Width * sprite.Scale.X * wide, height = picture.Height * sprite.Scale.Y;
-            float x = RetailScreen.X / 2f + point.X * wide, y = RetailScreen.Y / 2f + point.Y;
-            quads.Add(new PortableScreenQuad(sprite.TextureName,
-                new System.Numerics.Vector2((x - width / 2f) / 2f, (y - height / 2f) / 2f), new System.Numerics.Vector2(width / 2f, height / 2f),
-                Tint: sprite.Colour, Blend: sprite.Blend, RotationRadians: DegToRad(sprite.TurnDegrees)));
-        }
-        _portableField.ShowScreenQuads(effect.GroupId, quads, fresh, System.Numerics.Vector2.Zero);
+        if (!_effectsDrawn || !effect.Sim.Shown || EncounterSwirling) effect.Sim.HideScreen(_portableField, effect.GroupId);
+        else effect.Sim.ShowScreen(_portableField, effect.GroupId, RetailScreen, effect.Screen, _loadImage!);
     }
 
     /// <summary>
@@ -4921,7 +4905,7 @@ public sealed class FieldMapState
         _radarLevel = 0;
         Menu = null;
         // The effects of the last place are the last place's: their particles go with them.
-        if (_portableField != null) foreach (Effect effect in _effects.Values) _portableField.ClearEffectBillboards(effect.GroupId);
+        foreach (Effect effect in _effects.Values) Undraw(effect);
         _effects.Clear();
         _warning = null;
         _effectModels.Clear();
