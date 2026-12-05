@@ -46,7 +46,10 @@ public sealed class FieldMapState
     /// <param name="Azimuth">The horizontal direction the camera stands in, in degrees.</param>
     /// <param name="Distance">How far the camera stands from the player.</param>
     /// <param name="Field">How much the camera sees, in degrees.</param>
-    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field, Vector3? PedestalEye = null);
+    /// <param name="PedestalEye">Where a pedestal camera (setCFPedestal, CameraType4) stands, fixed.</param>
+    /// <param name="PedestalLook">The point a pedestal camera looks at, when it does not watch the player: its own point
+    /// (mode 0), or a point along the fixed angles it is given (mode 2). Null watches the player (mode 1).</param>
+    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field, Vector3? PedestalEye = null, Vector3? PedestalLook = null);
 
     /// <summary>
     /// The height the retail's field camera looks down from: every camera of the retail starts with this angle, and
@@ -710,9 +713,8 @@ public sealed class FieldMapState
         if (_portableField == null) return;
         if (preset.PedestalEye is { } pedestalEye)
         {
-            var target = _playerId >= 0 && _portableField.HasActor(_playerId.ToString())
-                ? _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, 1.0f, 0f)
-                : (PlayerPosition?.Position ?? Vector3.Zero) + new Vector3(0f, 1.0f, 0f);
+            var target = preset.PedestalLook ?? (_playerId >= 0 && _portableField.HasActor(_playerId.ToString())
+                ? _portableField.ActorPosition(_playerId.ToString()) : PlayerPosition?.Position ?? Vector3.Zero) + new Vector3(0f, FollowFocusHeight, 0f);
             _portableField.CameraScriptMode = true;
             _portableField.CameraEye = pedestalEye;
             _portableField.CameraTarget = target;
@@ -3786,7 +3788,7 @@ public sealed class FieldMapState
         {
             if (activePreset.PedestalEye is { } pedestalEye)
             {
-                var target = _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, 1.0f, 0f);
+                var target = activePreset.PedestalLook ?? _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, FollowFocusHeight, 0f);
                 _portableField.CameraEye = pedestalEye;
                 _portableField.CameraTarget = target;
                 _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
@@ -4504,7 +4506,17 @@ public sealed class FieldMapState
                 float fov = call.Floats[3] > 0f ? call.Floats[3] : 40f;
                 float pitch = MathF.Abs(call.Floats[4]) > 0.1f ? MathF.Abs(call.Floats[4]) : CameraPitch;
                 float azimuth = call.Floats[5];
-                _cameras[call.Ints[0]] = new CameraPreset(pitch, azimuth, 15f, fov, eye);
+                // The last argument is how it looks (CameraType4): 0 at the point the three before it name, 1 at the
+                // player (GetCenter, 1.2 m above its feet), 2 along the angles they name, in degrees: pitch, yaw, roll.
+                // A yaw of θ looks along (−sin θ, −cos θ), as the follow camera's eye stands at +θ from what it watches.
+                Vector3? look = (int)call.Floats[7] switch
+                {
+                    0 => new Vector3(call.Floats[4], call.Floats[5], call.Floats[6]),
+                    2 => eye + new Vector3(-MathF.Sin(DegToRad(call.Floats[5])) * MathF.Cos(DegToRad(call.Floats[4])), MathF.Sin(DegToRad(call.Floats[4])),
+                        -MathF.Cos(DegToRad(call.Floats[5])) * MathF.Cos(DegToRad(call.Floats[4]))),
+                    _ => null,
+                };
+                _cameras[call.Ints[0]] = new CameraPreset(pitch, azimuth, 15f, fov, eye, look);
             },
             ["xeno/Camera.setCFPedestalHokan(II)V"] = (_, call) => SetCameraPedestalHokan(call.Ints[0], call.Ints[1] != 0),
             ["xeno/Camera.fovSPL([FI)V"] = (scene, call) => { _cameraFovMove = FieldCameraSpline(call.References[0] as float[], scene.Tick); _scriptedCamera = true; },
