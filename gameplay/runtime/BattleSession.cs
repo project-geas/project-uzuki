@@ -3012,9 +3012,8 @@ public sealed class BattleSession
         // The second page's windows slide in from 0x340 to rest at 0x70 (tskSeisanItem's MoveSlide, a third of the way
         // each 30 Hz frame); the longplay's are 92, 25 and 6 short of rest a tenth of a second apart (2116.2 s).
         var secondPage = new System.Numerics.Vector2(RetailMenuScreen.Slid(SecondPageSlideFrom, (_resultFrames - _secondPageFrom) / 2), 0f);
-        // Its windows take the menus' shade, darker by about a fifth over the result's backdrop (2116.6 s).
-        var dim = new System.Numerics.Vector4(0.78f, 0.78f, 0.78f, 1f);
-        var (left, right, foot) = (RetailMenuScreen.ShadeTopLeft * dim, RetailMenuScreen.ShadeRight * dim, RetailMenuScreen.ShadeBottomLeft * dim);
+        // Its windows take the menus' shade as it is: the longplay's match it across the width over the backdrop (2116.6 s).
+        var (left, right, foot) = (RetailMenuScreen.ShadeTopLeft, RetailMenuScreen.ShadeRight, RetailMenuScreen.ShadeBottomLeft);
         if (_resultPage == 1)
         {
             screen.Offset = new System.Numerics.Vector2(RetailMenuScreen.Slid(ResultSlideFrom, shown / 2), 0f);
