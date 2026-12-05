@@ -476,6 +476,7 @@ public sealed class FieldMapState
     {
         _loadImage = loadImage;
         _windowGiven.Clear();
+        _menuGiven.Clear();
         _overlay = overlay;
         _radarPictures = false;
         _audioProvider = audioProvider;
@@ -2821,7 +2822,12 @@ public sealed class FieldMapState
 
         var menu = Menu;
         bool choices = menu != null && menu.Visible && menu.Items.Count > 0 && !menu.Ended;
-        if (choices && menu != null)
+        if (choices && menu != null && WindowPicturesReady())
+        {
+            MenuLetters(menu);
+            _menuOpen = true;
+        }
+        else if (choices && menu != null)
         {
             var text = string.Join("\n", menu.Items);
             _portableField.SetDialogueBox(MenuChannel, new PortableDialogueBox(
@@ -2837,12 +2843,54 @@ public sealed class FieldMapState
         else if (_menuOpen)
         {
             _portableField.CloseDialogue(MenuChannel);
+            _portableField.HideScreenQuads(MenuLettersKey);
             _menuOpen = false;
         }
     }
 
     private const string WindowLettersKey = "field_window";
-    private static readonly string[] WindowPictureNames = { RetailMenuScreen.FontPicture, "menu_marker_0", "menu_marker_1", "menu_marker_2", "menu_marker_3" };
+    private static readonly string[] WindowPictureNames = { RetailMenuScreen.FontPicture, "menu_marker_0", "menu_marker_1", "menu_marker_2", "menu_marker_3",
+        "menu_arrow_0", "menu_arrow_1", "menu_arrow_2", "menu_arrow_3", "menu_arrow_4", "menu_arrow_5", "menu_arrow_6", "menu_arrow_7" };
+    private const string MenuLettersKey = "field_menu";
+    private readonly List<PortableScreenQuad> _menuQuads = new();
+
+    /// <summary>
+    /// Where the menu's box stands from the place the script gives the menu, in the 640-by-448 frame, and how far
+    /// its letters and its arrow stand in from the box's left, in the 512-by-448 frame (place 230's "Yes, understood",
+    /// longplay 1153 s: the box from 77, 77 of the 640-by-448 frame for a menu at 48, 64).
+    /// </summary>
+    private static readonly System.Numerics.Vector2 MenuBoxOffset = new(29f, 13f);
+    private const float MenuTextIn = 22f, MenuArrowIn = 6f, MenuTextDown = 2f, MenuArrowDown = 6f, MenuRightMargin = 38f, MenuBottomMargin = 6f;
+
+    /// <summary>
+    /// Draws the field's menu as the retail does: its choices in the retail's own font in a window's box, the lines a
+    /// window's 24 apart, the gold arrow turning beside the choice under the cursor.
+    /// </summary>
+    private void MenuLetters(FieldMenu menu)
+    {
+        if (_portableField == null || _catalog == null) return;
+        _menuQuads.Clear();
+        var screen = new RetailMenuScreen(_menuQuads, _windowPictures, _catalog.SystemFont);
+        float pitch = WindowLineHeight * 2f;
+        float left = (menu.X + MenuBoxOffset.X) * 0.8f, top = menu.Y + MenuBoxOffset.Y;
+        float widest = 0f;
+        foreach (string item in menu.Items) widest = MathF.Max(widest, screen.TextWidth(item));
+        float width = MenuTextIn + widest + MenuRightMargin, height = menu.Items.Count * pitch + MenuBottomMargin;
+        _portableField.SetDialogueBox(MenuChannel, new PortableDialogueBox("", new Vector2(left / 1.6f, top / 2f), new Vector2(width / 1.6f, height / 2f),
+            ShowPortrait: false, Wrap: false, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines));
+        for (int row = 0; row < menu.Items.Count; row++)
+            screen.Text(menu.Items[row], left + MenuTextIn, top + MenuTextDown + row * pitch, edged: true);
+        screen.Quad($"menu_arrow_{_windowFrame / 4 % 8}", left + MenuArrowIn, top + MenuArrowDown + menu.Cursor * pitch, 16, 16, System.Numerics.Vector4.One);
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var quad in _menuQuads)
+            if (quad.TextureName.Length > 0 && !_menuGiven.Contains(quad.TextureName) && _windowPictures.TryGetValue(quad.TextureName, out var picture))
+                (fresh ??= new Dictionary<string, RasterImage>(StringComparer.Ordinal))[quad.TextureName] = picture;
+        _portableField.ShowScreenQuads(MenuLettersKey, _menuQuads, fresh, System.Numerics.Vector2.Zero);
+        if (fresh != null) _menuGiven.UnionWith(fresh.Keys);
+        _windowFrame++;
+    }
+
+    private readonly HashSet<string> _menuGiven = new(StringComparer.Ordinal);
     private readonly List<PortableScreenQuad> _windowQuads = new();
     private readonly Dictionary<string, RasterImage> _windowPictures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _windowGiven = new(StringComparer.Ordinal);
