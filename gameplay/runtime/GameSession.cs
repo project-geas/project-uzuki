@@ -284,6 +284,7 @@ public sealed class GameSession : IDisposable
             foreach (var (unit, at) in Battle.TakeMoves()) _field.MoveBattleUnit(unit, at);
             foreach (var (unit, toward) in Battle.TakeTurns()) _field.TurnBattleUnit(unit, toward);
             foreach (var (unit, motion, loop, weapon, pack) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop, weapon, pack);
+            foreach (var (unit, motion, loop) in Battle.TakeFaces()) _field.PlayBattleFace(unit, motion, loop);
             foreach (var (effect, source, target, size) in Battle.TakeEffects()) _field.PlayBattleEffect(effect, source, target, size);
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
         }

@@ -30,6 +30,7 @@ public sealed class RetailRigState
     private int _first, _last;
     private float _speed = 1f;
     private bool _loop;
+    private bool _hold;
     private float _frame;
     private bool _played;
 
@@ -170,8 +171,10 @@ public sealed class RetailRigState
         Apply();
     }
 
-    public void Play(RetailMotion.CurveSet motion, int start, int end, float speed, bool loop)
+    /// <param name="hold">Whether a held rig keeps the motion's last frame at its end, as a face does, rather than resting.</param>
+    public void Play(RetailMotion.CurveSet motion, int start, int end, float speed, bool loop, bool hold = false)
     {
+        _hold = hold;
         _motion = motion;
         _first = start < 0 ? motion.First : start;
         _last = end <= 0 ? motion.Last : end;
@@ -201,7 +204,7 @@ public sealed class RetailRigState
         {
             // A held rig goes back to its holder's hand when its motion is done (Shion's case, closed at her side by
             // 882 s of the longplay); anything else holds the motion's last frame.
-            if (!_loop && _holder >= 0) { Stop(); return; }
+            if (!_loop && !_hold && _holder >= 0) { Stop(); return; }
             if (!_loop) { _frame = _last; Sample(); return; }
             float span = _last - _first + 1;
             _frame = _first + (_frame - _first) % span;

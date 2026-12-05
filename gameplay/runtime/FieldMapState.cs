@@ -1378,6 +1378,22 @@ public sealed class FieldMapState
     /// when it names one that moves their skeleton; <see cref="BattleSession.WeaponsAtRest"/> puts them back at rest in the hand.
     /// A special plays from a pack of its own (<paramref name="pack"/>, as shio_sp1), loaded beside the unit's.
     /// </summary>
+    /// <summary>
+    /// Plays motion <paramref name="motion"/> of battle unit <paramref name="unit"/>'s pack on its face (unitFaceMotSet),
+    /// whose skeleton the face motions are made for; a face holds the last frame of a motion that does not loop.
+    /// </summary>
+    public void PlayBattleFace(int unit, int motion, bool loop)
+    {
+        if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held || held.Pack is not { } motions) return;
+        if (motion < 1 || motion > motions.Count || motions.Motions[motion - 1] is not { } curve) return;
+        foreach (var (body, face) in _faceLinks)
+            if (body == held.Actor && _rigs.TryGetValue(face, out var rig) && RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton))
+            {
+                rig.Play(curve, -1, -1, 1f, loop, hold: true);
+                SyncRig(face, rig);
+            }
+    }
+
     public void PlayBattleMotion(int unit, int motion, bool loop, int weapon = 0, string? pack = null)
     {
         if (unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;

@@ -616,6 +616,27 @@ public sealed class BattleSession
         };
     }
 
+    /// <summary>The face motions the units' faces play, as <see cref="TakeFaces"/> hands them on.</summary>
+    private readonly List<(int Unit, int Motion, bool Loop)> _faces = new();
+
+    /// <summary>The face motions started since the last call, each a unit's number, the motion's and whether it loops.</summary>
+    public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
+    {
+        var taken = _faces.ToArray();
+        _faces.Clear();
+        return taken;
+    }
+
+    /// <summary>
+    /// Sets <paramref name="unit"/>'s face going in motion <paramref name="motion"/> of its pack (unitFaceMotSet: the face's
+    /// own actor plays it): 53 its usual face, 54 a special's charge, 57 its victory, 58 and 59 its pain at a strike and
+    /// a critical one, which loop (flag 8) until it stands again. A unit without a face has none to play.
+    /// </summary>
+    private void Face(BattleCombatant unit, int motion)
+    {
+        if (UnitIndex(unit) is >= 0 and var index) _faces.Add((index, motion, motion is 58 or 59));
+    }
+
     public IReadOnlyList<(int Unit, int Motion, bool Loop, int Weapon, string? Pack)> TakeMotions()
     {
         var taken = _motions.ToArray();
@@ -1064,6 +1085,7 @@ public sealed class BattleSession
             _shows.Enqueue((camera, actor, technique, target, SpecialChargeFrames, () =>
             {
                 Play(actor, SpecialChargeMotion);
+                Face(actor, 54);
                 if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
                     StartEffect(decoration, charging, charging);
             }));
@@ -1071,6 +1093,7 @@ public sealed class BattleSession
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
             Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
+            if (pack != null) Face(actor, 53);
             // A special's effect runs its own timeline from the motion's start, its camera with it (c_so07: the close-up
             // from 945.27 s, the burst and the wide shot 72 steps on, 947.6 s).
             if (pack != null && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
@@ -1099,6 +1122,7 @@ public sealed class BattleSession
             {
                 // Each strike plays the target's damage motion (unitCmdDmg), which stands it again once it ends.
                 Play(target, struckMotion);
+                Face(target, struckMotion == 4 ? 58 : 59);
                 _recovering[target] = (recover, blown);
                 if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
@@ -1187,6 +1211,7 @@ public sealed class BattleSession
         {
             if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
             if (!_leaps.Any(leap => leap.Unit == actor)) Play(actor, 1, loop: true);
+            Face(actor, 53);
             _comboMember = null;
         }));
         ShowStill();
@@ -1219,6 +1244,7 @@ public sealed class BattleSession
                 _moves.Add((thrown, new Vector3(-x, 0f, z)));
             }
             if (unit.Alive) Play(unit, 1, loop: true);
+            Face(unit, 53);
         }
         for (int index = _falling.Count - 1; index >= 0; index--)
         {
@@ -1253,7 +1279,7 @@ public sealed class BattleSession
             if (arrives > 0)
             {
                 _entering[member] = (arrives - 1, frames);
-                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); }
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
             }
             else if (frames > 1) _entering[member] = (0, frames - 1);
             // The member stands, and its weapons' motions stop with the entry (unitMotStandSet, unitWpnMotSet 0xff).
@@ -1415,6 +1441,7 @@ public sealed class BattleSession
         _messagesHeld = 0;
         _showFrames = 0;
         _motions.Clear();
+        _faces.Clear();
         _shown.Clear();
         _bannerX = null;
         _turnShown = null;
@@ -1977,7 +2004,7 @@ public sealed class BattleSession
             _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
             {
                 _victory = true;
-                foreach (var member in _party) if (member.Alive) Play(member, 36);
+                foreach (var member in _party) if (member.Alive) { Play(member, 36); Face(member, 57); }
             }));
             _comboOpen = null;
             _comboKeys.Clear();
