@@ -267,13 +267,13 @@ public static class RetailModel
             foreach (var part in groups[index].Parts)
             {
                 int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
-                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}|{part.Specular}|p{groups[index].SpecularPower}|{(groups[index].Reflection != null ? "reflect" + index : "")}";
+                string key = $"{(kept != NoGroup ? (apart ? "" : "part") + kept + "|" : "")}{part.TextureName}|{(part.Unshaded ? "plain" : "lit")}|edge{part.SoftEdge}|{(part.Normals.Count > 0 ? "own" : "flat")}|{part.Diffuse}|{part.Specular}|p{groups[index].SpecularPower}{(groups[index].SpecularOwn ? "own" : "")}|{(groups[index].Reflection != null ? "reflect" + index : "")}";
                 if (!surfaces.TryGetValue(key, out var surface))
                 {
                     // A surface drawn in the retail's own groups names the group it draws; a surface that draws several
                     // groups at once — a map's, which the retail draws as one model — names none, unless its part is one
                     // the scripts hide by number, which it names instead.
-                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Specular = part.Specular, SpecularPower = groups[index].SpecularPower, Reflection = groups[index].Reflection, ReflectionStrength = groups[index].ReflectionStrength, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
+                    surface = new Surface { TextureName = part.TextureName, Texture = part.Texture, Unshaded = part.Unshaded, Diffuse = part.Diffuse, Specular = part.Specular, SpecularPower = groups[index].SpecularPower, SpecularOwn = groups[index].SpecularOwn, Reflection = groups[index].Reflection, ReflectionStrength = groups[index].ReflectionStrength, SoftEdge = part.SoftEdge, Group = kept, WrapU = part.Texture.MaskU > 0, WrapV = part.Texture.MaskV > 0 };
                     surfaces[key] = surface;
                     drawn.Add(key);
                 }
@@ -335,7 +335,7 @@ public static class RetailModel
             // A model drawn in the retail's own groups: a group is drawn in one surface, and the surfaces of a group
             // that are drawn with different materials keep their own surface, for one surface is drawn with one material.
             foreach (var group in surfaces.GroupBy(surface => surface.Group))
-                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse, surface.Specular, surface.SpecularPower, surface.SoftEdge)))
+                foreach (var material in group.GroupBy(surface => (surface.Unshaded, surface.Normals.Count > 0, surface.Diffuse, surface.Specular, surface.SpecularPower, surface.SpecularOwn, surface.SoftEdge)))
                 {
                     var set = material.ToList();
                     if (set.Count == 1) { packed.Add(set[0]); continue; }
@@ -356,7 +356,7 @@ public static class RetailModel
                 {
                     var first = packed[index]; var second = packed[index + 1];
                     if (first.TextureName.Length == 0 || second.TextureName.Length == 0 || first.Group != second.Group) continue;
-                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge || first.Specular != second.Specular || first.SpecularPower != second.SpecularPower || first.Reflection != null || second.Reflection != null) continue;
+                    if (first.Unshaded != second.Unshaded || (first.Normals.Count > 0) != (second.Normals.Count > 0) || first.Diffuse != second.Diffuse || first.SoftEdge != second.SoftEdge || first.Specular != second.Specular || first.SpecularPower != second.SpecularPower || first.SpecularOwn != second.SpecularOwn || first.Reflection != null || second.Reflection != null) continue;
                     at = index; break;
                 }
                 if (at < 0) throw new InvalidDataException("The model holds pictures that cannot be drawn in fewer surfaces.");
@@ -398,6 +398,7 @@ public static class RetailModel
             Diffuse = surfaces[0].Diffuse,
             Specular = surfaces[0].Specular,
             SpecularPower = surfaces[0].SpecularPower,
+            SpecularOwn = surfaces[0].SpecularOwn,
             SoftEdge = surfaces[0].SoftEdge,
             Group = surfaces[0].Group,
         };
@@ -610,6 +611,13 @@ public static class RetailModel
         public int SpecularPower { get; init; } = 2;
 
         /// <summary>
+        /// Whether the group's highlights keep their own strength where the model's fade by its size on the screen: the
+        /// retail gives a group whose name holds "eye" or "lenz" the fog's share alone (nmlPacketAddBlockMaterial's
+        /// strstr, 0x237274), so Shion's eyes keep their shine where her face's skin loses it.
+        /// </summary>
+        public bool SpecularOwn { get; init; }
+
+        /// <summary>
         /// The picture the group reflects, null for none: the retail draws its strips again with it, the coordinates the
         /// eye's direction reflected about the normal, x and y taken from -1..1 to the picture's 0..1 (its lit program's
         /// 0x1d40), and adds it times <see cref="ReflectionStrength"/>. Shion's eyes reflect a 64 by 64 window.
@@ -744,6 +752,9 @@ public static class RetailModel
 
         /// <summary>The power the surface's specular L·R is raised to (<see cref="Group.SpecularPower"/>).</summary>
         public int SpecularPower { get; init; } = 2;
+
+        /// <summary>Whether the surface's highlights keep their own strength (<see cref="Group.SpecularOwn"/>).</summary>
+        public bool SpecularOwn { get; init; }
 
         /// <summary>The picture the surface reflects (<see cref="Group.Reflection"/>), null for none; the installation packs it beside the surface's own.</summary>
         public Texture? Reflection { get; init; }
@@ -945,6 +956,7 @@ public static class RetailModel
             Alpha = Math.Clamp(Float(model, offset + MaterialAlpha), 0f, 1f),
             Diffuse = Diffuse(model, offset),
             Specular = (flags & SpecularFlag) == 0 ? Vector3.Zero : new Vector3(Float(model, offset + MaterialSpecular), Float(model, offset + MaterialSpecular + 4), Float(model, offset + MaterialSpecular + 8)),
+            SpecularOwn = name.Contains("eye", StringComparison.Ordinal) || name.Contains("lenz", StringComparison.Ordinal),
             SpecularPower = (flags & SpecularFlag) == 0 ? 2 : 1 << (Math.Clamp(Word(model, offset + MaterialSpecularSquarings), 0, MaxSpecularSquarings) + 1),
             Part = Word(model, offset + GroupPart),
             Matrices = matrices,
@@ -1434,6 +1446,7 @@ public static class RetailModel
                 LightDiffuse = vertexLit && src.Diffuse != Vector3.One ? src.Diffuse : null,
                 LightSpecular = vertexLit && src.Specular != Vector3.Zero ? src.Specular : null,
                 LightSpecularPower = src.SpecularPower,
+                LightSpecularOwn = src.SpecularOwn,
                 ReflectionWindow = vertexLit && src.ReflectionWindow != Vector4.Zero ? src.ReflectionWindow : null,
                 ReflectionStrength = src.ReflectionStrength,
                 Uvs = uvs,

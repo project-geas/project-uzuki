@@ -77,7 +77,7 @@ public sealed class RetailAsset
             string texture = reader.ReadString();
             // The surface's flags: unshaded, then whether its picture repeats across it horizontally and vertically, then
             // whether its edge is soft, whose reference follows, then whether it has a specular colour, which follows, then
-            // the power its L·R is raised to, then whether it adds a reflection, whose window in its picture
+            // the power its L·R is raised to, then whether its highlights keep their own strength (32), then whether it adds a reflection, whose window in its picture
             // and strength follow.
             int flags = reader.ReadByte();
             int softEdge = (flags & 8) != 0 ? reader.ReadByte() : 0;
@@ -92,7 +92,7 @@ public sealed class RetailAsset
             var diffuse = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
             int vertices = reader.ReadInt32();
             if (vertices < 0) throw new InvalidDataException("The installed model holds a negative number of vertices.");
-            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Diffuse = diffuse, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0, SoftEdge = softEdge, Specular = specular, SpecularPower = power, ReflectionWindow = reflection, ReflectionStrength = reflects };
+            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Diffuse = diffuse, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0, SoftEdge = softEdge, Specular = specular, SpecularPower = power, SpecularOwn = (flags & 32) != 0, ReflectionWindow = reflection, ReflectionStrength = reflects };
             for (int i = 0; i < vertices; i++)
                 surface.Vertices.Add(new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
             for (int i = 0; i < vertices; i++)
@@ -132,7 +132,7 @@ public sealed class RetailAsset
         foreach (var surface in Surfaces)
         {
             writer.Write(surface.TextureName);
-            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0) | (surface.SoftEdge > 0 ? 8 : 0) | (surface.Specular != Vector3.Zero ? 16 : 0) | (surface.ReflectionWindow != Vector4.Zero ? 64 : 0)));
+            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0) | (surface.SoftEdge > 0 ? 8 : 0) | (surface.Specular != Vector3.Zero ? 16 : 0) | (surface.SpecularOwn ? 32 : 0) | (surface.ReflectionWindow != Vector4.Zero ? 64 : 0)));
             if (surface.SoftEdge > 0) writer.Write((byte)surface.SoftEdge);
             if (surface.Specular != Vector3.Zero) { writer.Write(surface.Specular.X); writer.Write(surface.Specular.Y); writer.Write(surface.Specular.Z); writer.Write((ushort)surface.SpecularPower); }
             if (surface.ReflectionWindow != Vector4.Zero)
