@@ -4395,6 +4395,10 @@ public sealed class FieldMapState
         State.TechniqueNames ??= catalog.TechniqueNames();
         State.EtherTexts ??= catalog.EtherTexts();
         _entrance = entrance;
+        // The place's loadmap makes its map the game's location (command_loadmap writes the map's number where
+        // Runtime.setLocation does, 0x3386d0) before the place's script runs; the battles fought here take their monster
+        // sets by it.
+        if (catalog.NumberOfMap(found.Map) is >= 0 and var location) State.SetLocation(location);
         // The screen's own effects are there before the place's script runs, for the script asks for them as it goes.
         Defocus = new DefocusState();
         ApplyFade();

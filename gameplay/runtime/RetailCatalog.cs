@@ -340,6 +340,16 @@ public sealed class RetailCatalog : IDisposable
         return number < names.Length ? names[number] : "";
     }
 
+    /// <summary>
+    /// The number the retail names a map by (its index in the table at 0x362858, which <c>command_loadmap</c> searches),
+    /// or −1 where the table has no such map or the installation predates schema 72.
+    /// </summary>
+    public int NumberOfMap(string map)
+    {
+        if (map.Length == 0 || InstalledPath("map_numbers") is not { } path) return -1;
+        return Array.IndexOf(File.ReadAllLines(path), map);
+    }
+
     /// <summary>The field menu's entries and their help lines, as the retail lists them, or null before schema 45.</summary>
     public (string Name, string Help)[]? MenuEntries() => InstalledPath("menu_entries") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Where(parts => parts.Length == 2).Select(parts => (parts[0], parts[1])).ToArray()
