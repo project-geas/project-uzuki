@@ -619,7 +619,9 @@ public sealed class RetailCatalog : IDisposable
                 break;
             }
         }
-        return (curve.Frames, hits.ToArray(), draws.ToArray(), stows.ToArray());
+        // ANM_reset plays a curve set from its first frame to its last (+0x08, +0x0a), a frame a battle step, and ANM_update
+        // marks it ended (0x1000) on the step past the last: Drone M's fall is 47 steps though its curves run 90 frames.
+        return (Math.Max(1, curve.Last - curve.First + 1), hits.ToArray(), draws.ToArray(), stows.ToArray());
     }
 
     public byte[]? MotionPack(string name) => InstalledPath($"motion/{name}") is { } path ? File.ReadAllBytes(path) : null;

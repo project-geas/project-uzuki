@@ -997,8 +997,7 @@ public sealed class BattleSession
         if (_comboOpen is not { } actor) return;
         _comboOpen = null;
         _comboKeys.Clear();
-        ShowReturn(actor, _comboTechnique);
-        ShowFalls();
+        ShowFalls(actor, _comboTechnique);
         if (!_active) return;
         FinishTurn(actor, extraTurn: false);
     }
@@ -1081,6 +1080,8 @@ public sealed class BattleSession
         // hit one short of its count), and a critical strike slides the HI-CRITICAL banner in with it (menuCritDispOn)
         // until the camera turns away: the longplay's Lightning Blast puts its 51 up at its sixth strike (948.7 s).
         int shown = technique > 0 && _state?.Units is { } counts ? Math.Clamp(counts.Hits(technique) - 1, 0, hits.Length - 1) : 0;
+        int recover = models != null && target.CharacterId > 0 && target.CharacterId < models.Length
+            && _catalog!.BattleMotionTiming(models[target.CharacterId], critical ? 5 : 4) is { } struckMotion ? struckMotion.Frames * 2 : 0;
         for (int hit = 0; hit < hits.Length; hit++)
         {
             // A show lasts a step past its count, so the strikes wait one short of their spacing: Lightning Blast's
@@ -1092,6 +1093,7 @@ public sealed class BattleSession
                 // Each strike plays the target's damage motion (unitCmdDmg): 4, or 5 for a critical one, whose result
                 // calcCrit marks (0x100) and calcDmg hands on as the damage's kind.
                 Play(target, critical ? 5 : 4);
+                _recovering[target] = recover;
                 if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
@@ -1107,21 +1109,20 @@ public sealed class BattleSession
         // longplay's Drone M falls only after Shion's Lightning Blast (949 s); a unit falls once.
         bool deferred = kills && _party.Contains(actor);
         if (deferred && !_felled.Contains(target)) _felled.Add(target);
-        else if (kills && !deferred) ShowFall(target);
         if (returns) ShowReturn(actor, technique);
-        _shows.Enqueue((0, null, 0, null, 0, () =>
-        {
-            if (!kills) Play(target, 1, loop: true);
-            else if (!deferred) Leave(target);
-        }));
+        if (kills && !deferred) ShowFall(target);
+        else if (!kills) _shows.Enqueue((0, null, 0, null, 0, () => Play(target, 1, loop: true)));
     }
 
     /// <summary>The units a member's open combo has felled, which fall when the combo is over.</summary>
     private readonly List<BattleCombatant> _felled = new();
 
     /// <summary>
-    /// A unit struck down falls in its pack's motion 6 (unitCmdDead); an enemy falls in its death effect
-    /// (battleExecDead's decoEffCall), which the longplay shows as it falls.
+    /// A unit struck down falls in its pack's motion 6 and an enemy then leaves the field (unitCmdDead, unitTelOut) in
+    /// its death effect (decoEffCall). battleExecDead only sets that going once every unit stands still, and the turn
+    /// goes on while it plays: the longplay's Drone G1 flashes green at 2204.73 s and KOS-MOS's list is up 0.14 s on,
+    /// its fall still to come. Only a points banner holds the turn (battleExec's step 9), 60 passes of the loop: Drone M
+    /// bleeds from 951.27 s and the next list comes up at 953.25.
     /// </summary>
     private void ShowFall(BattleCombatant target)
     {
@@ -1130,26 +1131,40 @@ public sealed class BattleSession
         int pointsBanner = CurrentEventSlot == BattleEventSlotKind.PointsX2 ? _pointsTimes == 10 ? 3 : _pointsTimes == 4 ? 2 : 1 : 0;
         string[]? models = _catalog?.BattleModels();
         var fall = models != null && target.CharacterId > 0 && target.CharacterId < models.Length ? _catalog!.BattleMotionTiming(models[target.CharacterId], 6) : null;
-        _shows.Enqueue((0, null, 0, null, fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60, () =>
+        int frames = fall is { } falling ? Math.Max(2, falling.Frames * 2) : 60;
+        // busyUnitChk(2): the fall waits for every unit to stand still, the one it fells among them, whose last damage
+        // motion runs on: the longplay's Drone G1 takes S-SAULT's critical 45 at 2174.0 s and plays motion 5's 69 steps
+        // before it flashes and Shion's list comes up (2176.4 s).
+        _shows.Enqueue((0, null, 0, null, 0, () => _showFrames = Math.Max(_showFrames, _recovering.Values.DefaultIfEmpty().Max())));
+        _shows.Enqueue((0, null, 0, null, pointsBanner > 0 ? PointsBannerFrames : 0, () =>
         {
             Play(target, 6);
             if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
             if (pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
+            _falling.Add((target, frames));
         }));
     }
 
-    /// <summary>A fallen enemy leaves the field (unitTelOut) as the camera turns away; a fallen member stays where it lies.</summary>
+    /// <summary>The frames a points banner holds the turn after a kill: battleExec's 60 passes, 30 a second.</summary>
+    private const int PointsBannerFrames = 120;
+
+    /// <summary>The units struck and the frames until their damage motion (unitCmdDmg's 4 or 5) ends.</summary>
+    private readonly Dictionary<BattleCombatant, int> _recovering = new();
+
+    /// <summary>The units falling and the frames until their fall ends, when an enemy leaves the field.</summary>
+    private readonly List<(BattleCombatant Unit, int Frames)> _falling = new();
+
+    /// <summary>A fallen enemy leaves the field (unitTelOut) once its fall has ended; a fallen member stays where it lies.</summary>
     private void Leave(BattleCombatant target)
     {
         if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
     }
 
-    /// <summary>The units the combo that has just ended felled fall, once its user has stepped back.</summary>
-    private void ShowFalls()
+    /// <summary>The units the combo that has just ended felled fall once <paramref name="returning"/>, its user, is back.</summary>
+    private void ShowFalls(BattleCombatant? returning, int technique)
     {
+        if (returning != null) ShowReturn(returning, technique);
         foreach (var target in _felled) ShowFall(target);
-        var gone = _felled.ToList();
-        if (gone.Count > 0) _shows.Enqueue((0, null, 0, null, 0, () => { foreach (var target in gone) Leave(target); }));
         _felled.Clear();
     }
 
@@ -1180,6 +1195,15 @@ public sealed class BattleSession
     {
         if (!_active && !Busy) return;
         if (_active) _battleFrames++;
+        foreach (var unit in _recovering.Keys.ToList())
+            if (--_recovering[unit] <= 0) _recovering.Remove(unit);
+        for (int index = _falling.Count - 1; index >= 0; index--)
+        {
+            var (unit, frames) = _falling[index];
+            if (frames > 1) { _falling[index] = (unit, frames - 1); continue; }
+            _falling.RemoveAt(index);
+            Leave(unit);
+        }
         if (_resultPage > 0) _resultFrames++;
         else if (_resultPending && _showFrames == 0 && _shows.Count == 0) { _resultPending = false; _resultPage = 1; _resultFrames = 0; _resultBackdrop = new RetailMenuBackdrop(Random.Shared); }
         if (_bannerX is { } banner) _bannerX = banner + (BannerTo - banner) / 4f;
@@ -1194,8 +1218,8 @@ public sealed class BattleSession
         else if (_shows.TryDequeue(out var show))
         {
             if (show.Event > 0) CameraEvent(show.Event, show.Source, show.Technique, show.Other);
-            show.Start?.Invoke();
             _showFrames = show.Frames;
+            show.Start?.Invoke();
         }
         // The camera's program runs once a pass of the battle's loop (battleProc's thinkProcessExec), 30 times a second,
         // so its waits count passes of two frames: Firecracker's close-up holds its 24 before the next roll.
@@ -1361,6 +1385,8 @@ public sealed class BattleSession
         _leaps.Clear();
         _moves.Clear();
         _shows.Clear();
+        _falling.Clear();
+        _recovering.Clear();
         _unstruck.Clear();
         _panelShown.Clear();
         _messagesHeld = 0;
@@ -1731,6 +1757,8 @@ public sealed class BattleSession
         _active = false;
         _entryFrames = 0;
         _shows.Clear();
+        _falling.Clear();
+        _recovering.Clear();
         _unstruck.Clear();
         _panelShown.Clear();
         _messagesHeld = 0;
@@ -1922,8 +1950,7 @@ public sealed class BattleSession
                 if (member.Alive && models != null && member.CharacterId > 0 && member.CharacterId < models.Length
                     && _catalog!.BattleMotionTiming(models[member.CharacterId], 36) is { } timing)
                     pose = Math.Max(pose, timing.Frames * 2);
-            if (_comboKeys.Count > 0) ShowReturn(actor, _comboTechnique);
-            ShowFalls();
+            ShowFalls(_comboKeys.Count > 0 ? actor : null, _comboTechnique);
             _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
             {
                 _victory = true;
@@ -1942,8 +1969,7 @@ public sealed class BattleSession
             return;
         }
         _comboOpen = null;
-        if (_comboKeys.Count > 0) ShowReturn(actor, _comboTechnique);
-        ShowFalls();
+        ShowFalls(_comboKeys.Count > 0 ? actor : null, _comboTechnique);
         _comboKeys.Clear();
         FinishTurn(actor, extraTurn);
     }
