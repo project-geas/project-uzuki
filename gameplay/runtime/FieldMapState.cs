@@ -2454,9 +2454,32 @@ public sealed class FieldMapState
         float facing = DegToRad(actor.Turn.Y);
         float toward = MathF.Atan2(toPlayer.X, toPlayer.Z);
         float off = MathF.Abs(MathF.IEEERemainder(toward - facing, 2f * MathF.PI));
-        if (off > DegToRad(preset.Fan) * 0.5f) return;
+        if (off > DegToRad(preset.Fan) * 0.5f || !FloorReaches(actor.Position, playerPos)) return;
         SetEnemyState(actor, EnemyState.Found);
     }
+
+    /// <summary>
+    /// Whether the walk floor runs unbroken from one point to another, as Check_InsideFan's Check_Undu walks it: in steps
+    /// of 0.1 m, each over a floor no more than <see cref="SightStep"/> above or below the last, ending within 0.1 m of
+    /// the floor under the far point. A wall, a gap or a drop between an enemy and the player hides the player from it.
+    /// An enemy over no floor hides nothing.
+    /// </summary>
+    private bool FloorReaches(Vector3 from, Vector3 to)
+    {
+        if (FloorUnder(from + new Vector3(0f, SightStep, 0f), out float height) < 0) return true;
+        var flat = new Vector3(to.X - from.X, 0f, to.Z - from.Z);
+        int steps = (int)MathF.Ceiling(flat.Length() / 0.1f);
+        for (int step = 1; step <= steps; step++)
+        {
+            var point = from + flat * (step / (float)steps);
+            if (FloorUnder(new Vector3(point.X, height + SightStep, point.Z), out float floor) < 0 || MathF.Abs(floor - height) > SightStep) return false;
+            height = floor;
+        }
+        return FloorUnder(to + new Vector3(0f, SightStep, 0f), out float end) < 0 || MathF.Abs(height - end) < 0.1f;
+    }
+
+    /// <summary>How far the floor may rise or fall between two of the sight's steps.</summary>
+    private const float SightStep = 0.35f;
 
     private static void SetEnemyState(FieldActor actor, EnemyState state)
     {
@@ -2471,13 +2494,24 @@ public sealed class FieldMapState
         actor.Turn = new Vector3(actor.Turn.X, RadToDeg(MathF.Atan2(direction.X, direction.Z)), actor.Turn.Z);
     }
 
-    private static void MoveEnemy(FieldActor actor, Vector3 direction, float step)
+    /// <summary>
+    /// Moves an enemy a step its way over the walk floor (TM_Enemy_Move_Step): it stands at the floor's height, and where
+    /// the floor ends or climbs or drops more than a step it stays where it is.
+    /// </summary>
+    private void MoveEnemy(FieldActor actor, Vector3 direction, float step)
     {
         direction.Y = 0f;
         float length = direction.Length();
         if (length < 1e-4f) return;
         FaceTowards(actor, direction);
-        actor.Position += direction / length * MathF.Min(step, length);
+        var next = actor.Position + direction / length * MathF.Min(step, length);
+        // A flying enemy keeps its height above the floor as it goes.
+        if (FloorUnder(actor.Position + new Vector3(0f, SightStep, 0f), out float under) >= 0)
+        {
+            if (FloorUnder(new Vector3(next.X, under + SightStep, next.Z), out float floor) < 0 || MathF.Abs(floor - under) > SightStep) return;
+            next.Y += floor - under;
+        }
+        actor.Position = next;
     }
 
     /// <summary>
