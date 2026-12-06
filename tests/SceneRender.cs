@@ -76,6 +76,8 @@ public partial class SceneRender : Node
             stage.Show(content, place);
             var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
             stage.Bind(natives);
+            // The map changes the game makes for a scene (GameSession.SetSceneLocation): SCE01002 cuts to the ruins.
+            natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => { if (call.Ints[2] == 0) stage.State.ChangeMap(content.Catalog.MapOfNumber(call.Ints[0])); };
             using var document = JsonDocument.Parse(scene.Length > 0 ? content.StageScript(scene) : content.OpeningScenes[1]);
             var script = new SceneScript(document.RootElement, natives);
             script.Start();
@@ -234,6 +236,11 @@ public partial class SceneRender : Node
                     $"at {effect.Position} group={effect.GroupId} " +
                     $"turn {effect.Rotation} size {effect.Size} flags {effect.Flags}");
             using var drawn = GetViewport().GetTexture().GetImage();
+            // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
+            if (GetViewport().UseHdr2D)
+                for (int y = 0; y < drawn.GetHeight(); y++)
+                    for (int x = 0; x < drawn.GetWidth(); x++)
+                        drawn.SetPixel(x, y, drawn.GetPixel(x, y).LinearToSrgb());
             if (drawn.GetWidth() < 8 || drawn.GetHeight() < 8) throw new InvalidOperationException("The picture has no size.");
             int lit = 0;
             for (int y = 0; y < drawn.GetHeight(); y++)

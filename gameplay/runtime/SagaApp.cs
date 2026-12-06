@@ -32,7 +32,10 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
         ControlLabels: SagaAppDefaults.ControlLabels,
         RequiredNativeClass: "NativePs2IopAudioSandbox",
         VirtualWidth: SagaAppDefaults.VirtualWidth,
-        VirtualHeight: SagaAppDefaults.VirtualHeight);
+        VirtualHeight: SagaAppDefaults.VirtualHeight,
+        // Scenes are drawn in the 4:3 screen's shape: the retail's camera projects for the 512-by-448 frame shown at 4:3
+        // (SCE01002's Allen stood 7/6 too wide in a picture of the frame's own shape).
+        StageSquarePixels: true);
 
     private readonly RetailCatalog _catalog = new();
     private readonly Dictionary<string, RasterImage> _rasterCache = new(StringComparer.Ordinal);
@@ -123,11 +126,15 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     public void PhysicsProcess(double delta)
     {
         _session.StepPhysics();
+        _field.HeldPad = (_host.IsActionPressed("ps_up") ? FieldMapState.PadUp : 0) | (_host.IsActionPressed("ps_down") ? FieldMapState.PadDown : 0)
+            | (_host.IsActionPressed("ps_left") ? FieldMapState.PadLeft : 0) | (_host.IsActionPressed("ps_right") ? FieldMapState.PadRight : 0);
+        _session.Battle.BoostHeld = _host.IsActionPressed("ps_r1") || _host.IsActionPressed("ps_r2");
         _field.PhysicsProcess(delta, _session.Stage == GameStage.Field);
     }
 
     public bool HandleInputAction(string action)
     {
+        _session.Battle.BoostHeld = _host.IsActionPressed("ps_r1") || _host.IsActionPressed("ps_r2");
         var mapped = action switch
         {
             "ps_start" => GameAction.Start,
@@ -137,6 +144,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
             "ps_square" => GameAction.Square,
             "ps_up" => GameAction.Up,
             "ps_down" => GameAction.Down,
+            "ps_left" => GameAction.Left,
+            "ps_right" => GameAction.Right,
             "ps_l1" => GameAction.L1,
             "ps_r1" => GameAction.R1,
             _ => GameAction.None,
@@ -153,6 +162,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
                 "ps_down" => FieldMapState.KeyDown,
                 "ps_left" => FieldMapState.KeyLeft,
                 "ps_right" => FieldMapState.KeyRight,
+                "ps_l1" => FieldMapState.KeyL1,
+                "ps_r1" => FieldMapState.KeyR1,
                 _ => 0,
             };
             if (fieldKey != 0 && _field.HandleKey(fieldKey)) return true;
@@ -176,6 +187,7 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     // IGameSessionHost implementation (zero Godot!)
     string IGameSessionHost.SaveRoot => _host.InstallRoot;
     bool IGameSessionHost.SettingsOpen => _host.SettingsOpen;
+    RasterImage? IGameSessionHost.CaptureView() => _host.CaptureViewport();
     void IGameSessionHost.OpenSettings() => _host.OpenSettings();
     void IGameSessionHost.SetNoticeText(string text) => _host.SetNoticeText(text);
     void IGameSessionHost.SetPauseVisible(bool visible) => _host.SetPauseVisible(visible);

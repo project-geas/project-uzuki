@@ -391,16 +391,75 @@ public sealed class RetailJoint
             var local = new JointTransform(new JointBasis(basis.X * scale.X, basis.Y * scale.Y, basis.Z * scale.Z), pose.Translation[index]);
             // A joint's parent always comes before it, so one pass down the joints is enough.
             int parent = channel.Parent;
+            int from = pose.TranslationFrom[index];
+            // The end of a chain that takes its place from another joint is a goal the chain reaches for: its links
+            // are turned to reach it, and the end then hangs from the last of them, where the reach puts it.
+            bool reached = channel.Kind == Kind.End && from >= 0 && from < index && Reach(joints, pose, index, joints[from].Origin);
             var place = parent < index && parent >= 0 ? joints[parent] * local : local;
             // A joint may take its place or its turn from another joint, which the motion reaches before it.
-            int from = pose.TranslationFrom[index];
-            if (from >= 0 && from < index) place = place with { Origin = joints[from].Origin };
+            if (!reached && from >= 0 && from < index) place = place with { Origin = joints[from].Origin };
             int turn = pose.RotationFrom[index];
             if (turn >= 0 && turn < index) place = place with { Basis = joints[turn].Basis };
             joints[index] = place;
         }
         return joints;
     }
+
+    /// <summary>
+    /// Turns the links of the chain that ends at <paramref name="end"/> for the end to reach <paramref name="goal"/>, as
+    /// the retail's chains reach (JNT_constructMatrix). A chain is a root, its links one after another, and the end;
+    /// each link lies along its parent's x axis, as long as its own x offset. The first link points from the root
+    /// at the goal, rolled about that line by its own x angle, or toward its pole when the motion names one; a
+    /// single link stops there. With two, the first then turns about its z axis by the angle the two lengths and
+    /// the distance to the goal make, against the way a link's own z angle turns, so the knee stands on the side its
+    /// motion bends it to; the second points from the knee at the goal. Longer chains are left as the motion turns
+    /// them.
+    /// </summary>
+    /// <returns>Whether the chain was turned.</returns>
+    private bool Reach(JointTransform[] joints, Pose pose, int end, Vector3 goal)
+    {
+        int root = end - 1;
+        while (root >= 0 && Channels[root].Kind == Kind.Link && Channels[root].Parent == root - 1) root--;
+        int links = end - 1 - root;
+        if (root < 0 || links is < 1 or > 2 || Channels[root].Kind != Kind.Root || Channels[end].Parent != end - 1) return false;
+        var start = joints[root];
+        var toward = start.Inverse() * new JointTransform(JointBasis.Identity, goal);
+        float distance = toward.Origin.Length();
+        if (!(distance > 1e-6f)) return false;
+        int first = root + 1;
+        var aim = Aim(toward.Origin);
+        float roll = pose.Rotation[first].X;
+        if (pose.PoleFrom[first] is int pole && pole >= 0 && pole < end)
+        {
+            var bent = (start * new JointTransform(aim, Vector3.Zero)).Inverse() * new JointTransform(JointBasis.Identity, joints[pole].Origin);
+            roll = MathF.Atan2(bent.Origin.Z, bent.Origin.Y);
+        }
+        var scale = pose.Scale[first];
+        var turned = aim * Rotation(new Vector3(roll, 0f, 0f)) * new JointBasis(Vector3.UnitX * scale.X, Vector3.UnitY * scale.Y, Vector3.UnitZ * scale.Z);
+        if (links == 1)
+        {
+            joints[first] = start * new JointTransform(turned, Vector3.Zero);
+            return true;
+        }
+        int second = root + 2;
+        var reach = pose.Translation[second];
+        float upper = MathF.Abs(reach.X), lower = pose.Translation[end].X;
+        float cosine = Math.Clamp((distance * distance + upper * upper - lower * lower) / (2f * upper * distance), -1f, 1f);
+        if (!float.IsFinite(cosine)) return false;
+        float sine = MathF.Sqrt(1f - cosine * cosine);
+        joints[first] = start * new JointTransform(turned * Rotation(new Vector3(0f, 0f, -MathF.Atan2(sine, cosine))), Vector3.Zero);
+        var knee = joints[first] * new JointTransform(JointBasis.Identity, reach with { X = upper });
+        joints[second] = knee * new JointTransform(Aim((knee.Inverse() * new JointTransform(JointBasis.Identity, goal)).Origin), Vector3.Zero);
+        return true;
+    }
+
+    /// <summary>
+    /// The turn that points the x axis along <paramref name="direction"/> without rolling it (alignXAxis): a turn about
+    /// y, then about z, so the z axis stays level.
+    /// </summary>
+    private static JointBasis Aim(Vector3 direction) =>
+        Rotation(new Vector3(0f, MathF.Atan2(-direction.Z, direction.X), 0f))
+        * Rotation(new Vector3(0f, 0f, MathF.Atan2(direction.Y, MathF.Sqrt(direction.X * direction.X + direction.Z * direction.Z))));
 
     /// <summary>
     /// The basis of a joint's rest rotation: the angles about x, y and z, turned about the x axis first.
@@ -486,6 +545,11 @@ public sealed class RetailJoint
         public int[] RotationFrom { get; }
 
         /// <summary>
+        /// The joint each chain's first link bends toward, or -1 when it bends by its own roll.
+        /// </summary>
+        public int[] PoleFrom { get; }
+
+        /// <summary>
         /// Makes a pose of the given number of joints.
         /// </summary>
         /// <param name="joints">The number of joints the pose holds.</param>
@@ -497,11 +561,13 @@ public sealed class RetailJoint
             Flag = new float[joints];
             TranslationFrom = new int[joints];
             RotationFrom = new int[joints];
+            PoleFrom = new int[joints];
             for (int index = 0; index < joints; index++)
             {
                 Scale[index] = Vector3.One;
                 TranslationFrom[index] = -1;
                 RotationFrom[index] = -1;
+                PoleFrom[index] = -1;
             }
         }
     }

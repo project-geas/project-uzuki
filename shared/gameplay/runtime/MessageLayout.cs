@@ -22,8 +22,16 @@ public sealed class RetailFontMetrics
     private readonly int[] _left;
     private readonly int[] _width;
 
-    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width)
+    /// <summary>The glyph of the full-width times sign, '×', or -1 when the font has none.</summary>
+    private readonly int _times;
+
+    /// <summary>The glyph of the full-width white triangle, '△', or -1 when the font has none.</summary>
+    private readonly int _triangle;
+
+    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width, int times = -1, int triangle = -1)
     {
+        _times = times;
+        _triangle = triangle;
         CellWidth = cellWidth;
         CellHeight = cellHeight;
         Columns = columns;
@@ -40,7 +48,9 @@ public sealed class RetailFontMetrics
         return new RetailFontMetrics(cellWidth, cellHeight, columns,
             ReadArray(metrics["ascii"]!.AsArray()),
             ReadArray(metrics["left"]!.AsArray()),
-            ReadArray(metrics["width"]!.AsArray()));
+            ReadArray(metrics["width"]!.AsArray()),
+            metrics["times"] is { } times ? (int)times : -1,
+            metrics["triangle"] is { } triangle ? (int)triangle : -1);
     }
 
     private static int[] ReadArray(JsonArray array)
@@ -50,7 +60,7 @@ public sealed class RetailFontMetrics
         return values;
     }
 
-    public int GlyphOf(char ch) => ch >= 0x20 && ch - 0x20 < _ascii.Length ? _ascii[ch - 0x20] : -1;
+    public int GlyphOf(char ch) => ch == '\u00d7' ? _times : ch == '\u25b3' ? _triangle : ch >= 0x20 && ch - 0x20 < _ascii.Length ? _ascii[ch - 0x20] : -1;
 
     public int MeasureChar(char ch)
     {
@@ -92,6 +102,8 @@ public static class MessageLayout
     public const int ScreenWidth = 512, ScreenHeight = 448;
     public const int DefaultWidth = 480, DefaultHeight = 86, DefaultLines = 3, LineSpacing = 26;
     public const int OffsetX = 16, OffsetY = 16, TextOffsetY = 4;
+    /// <summary>How much wider than the font a subtitle's letters are drawn.</summary>
+    public const float SubtitleStretch = 1.25f;
 
     private readonly record struct Segment(string Text, Rgba32 Colour);
 
@@ -115,19 +127,27 @@ public static class MessageLayout
         }
         float effectiveY = windowY > 0 ? windowY : ScreenHeight - DefaultHeight - OffsetY;
         float originY = effectiveY + TextOffsetY;
+        // The retail sets a subtitle's letters a quarter wider than the font holds them, a column apart, and inks each
+        // twice a column over for its heavier stroke: the longplay's lines stand 1.4 times as wide as the font's own
+        // widths at the same height. The letters are placed in a screen a quarter narrower, which the overlay widens.
+        float width = ScreenWidth / SubtitleStretch;
         var glyphs = new List<OverlayGlyph>();
         for (int row = 0; row < lines.Count; row++)
         {
             var line = lines[row];
-            float lineX = windowX > 0 ? windowX + OffsetX : MathF.Floor((ScreenWidth - line.Width) * 0.5f);
+            int set = line.Width + line.Glyphs.Count;
+            float lineX = windowX > 0 ? (windowX + OffsetX) / SubtitleStretch : MathF.Floor((width - set) * 0.5f);
             float y = originY + row * LineSpacing;
-            foreach (var placed in line.Glyphs)
+            for (int index = 0; index < line.Glyphs.Count; index++)
             {
+                var placed = line.Glyphs[index];
                 var (sx, sy, sw, sh) = font.GlyphRect(placed.Glyph);
-                glyphs.Add(new OverlayGlyph(sx, sy, sw, sh, lineX + placed.X, y, placed.Colour));
+                float x = lineX + placed.X + index;
+                glyphs.Add(new OverlayGlyph(sx, sy, sw, sh, x, y, placed.Colour));
+                glyphs.Add(new OverlayGlyph(sx, sy, sw, sh, x + 1, y, placed.Colour));
             }
         }
-        overlay.SetBitmapGlyphs(atlasId, atlas, ScreenWidth, ScreenHeight, glyphs, OutlineColour);
+        overlay.SetBitmapGlyphs(atlasId, atlas, width, ScreenHeight, glyphs, OutlineColour);
     }
 
     public static IReadOnlyList<LaidOutLine> Layout(string raw, RetailFontMetrics font, int maxWidth = DefaultWidth, int maxLines = DefaultLines)
@@ -234,6 +254,14 @@ public static class MessageLayout
         string trimmed = argument.Trim().Trim('(', ')');
         if (trimmed.Length == 0) return White;
         string[] parts = trimmed.Split(new[] { ',', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        // The retail's own code is one word, 0xrrggbb (MIF2_color), in the GS's scale where 0x80 is the letters' own
+        // colour and above it brighter, as far as they go: 0x808080 white, the names' 0x329bbe a light blue.
+        if (parts.Length == 1 && parts[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(parts[0][2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int packed))
+        {
+            static byte Lit(int channel) => (byte)Math.Min(255, channel * 255 / 0x80);
+            return new Rgba32(Lit(packed >> 16 & 0xff), Lit(packed >> 8 & 0xff), Lit(packed & 0xff), 255);
+        }
         if (parts.Length < 3) return fallback;
         if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int r)
             || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int g)

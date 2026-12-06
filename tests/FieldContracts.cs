@@ -43,9 +43,10 @@ public partial class FieldContracts : Node
             if (Mathf.Abs(enemy.Position.X - 0.98f) > 0.001f || Mathf.Abs(enemy.Position.Y) > 0.001f || Mathf.Abs(enemy.Position.Z + 2.4f) > 0.001f)
                 throw new InvalidOperationException($"Feso should stand at 0.98, 0, -2.4, not {enemy.Position}.");
 
-            // The place's lights: the ambient light and the light that shines on the map.
-            if (field.Lights.Count != 1) throw new InvalidOperationException($"The place 210 should hold {field.Lights.Count} light sets, not 1.");
-            var lights = field.Lights[1];
+            // The place's lights: the stage's light object writes the studio's own light (set 0), the ambient light and the
+            // lights that shine on the map.
+            if (field.Lights.Count != 1 || !field.Lights.ContainsKey(0)) throw new InvalidOperationException($"The place 210 should hold the studio's light set alone, not {string.Join(",", field.Lights.Keys)}.");
+            var lights = field.Lights[0];
             if (!lights.Lit[0] || Mathf.Abs(lights.Colours[0].X - 0.5f) > 0.001f)
                 throw new InvalidOperationException($"The place 210 should be lit by an ambient light of 0.5, not {lights.Colours[0]}.");
             if (!lights.Lit[1] || Mathf.Abs(lights.Colours[1].X - 0.6f) > 0.001f)
@@ -88,8 +89,9 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"The engine should know the player as 1, not {field.Field.PlayerId}.");
             if (field.Field.PlayerTriangle < 0)
                 throw new InvalidOperationException("The player does not stand on the map's walk floor.");
-            if (Mathf.Abs(player.Position.X + 1f) > 0.001f || Mathf.Abs(player.Position.Y) > 0.001f || Mathf.Abs(player.Position.Z - 2f) > 0.001f)
-                throw new InvalidOperationException($"The player should stand at -1, 0, 2, not {player.Position}.");
+            // ST0210 places the player nowhere, so it stands at the map's origin facing +z, as the longplay's Shion does.
+            if (player.Position.Length() > 0.001f || Mathf.Abs(player.Rotation) > 0.001f)
+                throw new InvalidOperationException($"The player should stand at the origin facing +z, not {player.Position} turned {player.Rotation}.");
 
             // The game's flags and the party: the place's stage script sets them as the game goes on.
             if (field.State.Flag(1012, 1) != 1)
@@ -99,13 +101,20 @@ public partial class FieldContracts : Node
             // The party the script sets: the members it names.
             if (field.State.PartyMembers[0].Character != 3 || field.State.PartyMembers[1].Character != 2 || field.State.PartyMembers[2].Character != 0)
                 throw new InvalidOperationException($"The place 210 should have set the party's members to 3, 2 and 0, not {field.State.PartyMembers[0].Character}, {field.State.PartyMembers[1].Character} and {field.State.PartyMembers[2].Character}.");
+            // The members are numbered as the battle numbers its characters, and start with the battle table's
+            // statistics: the tutorial's Shion and KOS-MOS, as the longplay's battle shows them.
+            var shion = field.State.Vitals(3);
+            var kosmosVitals = field.State.Vitals(2);
+            if (shion.Name != "Shion" || shion.MaxHp != 80 || shion.MaxEp != 14 || kosmosVitals.Name != "KOS-MOS" || kosmosVitals.MaxHp != 120 || kosmosVitals.MaxEp != 20)
+                throw new InvalidOperationException($"The party should start as Shion 80/14 and KOS-MOS 120/20, not {shion.Name} {shion.MaxHp}/{shion.MaxEp} and {kosmosVitals.Name} {kosmosVitals.MaxHp}/{kosmosVitals.MaxEp}.");
             // The party the script names by its own numbers reads back what it wrote.
             if (field.State.PartyData(0x01010000) != 3 || field.State.PartyData(0x01010004) != 2 || field.State.PartyData(0x01010008) != 0)
                 throw new InvalidOperationException("The place 210 should have set the party's members by the retail's own numbers.");
             if (field.State.PartyData(0x010002) != 1 || field.State.PartyData(0x010006) != 2 || field.State.PartyData(0x01000a) != 0)
                 throw new InvalidOperationException("The place 210 should have set the party's own fields by the retail's own numbers.");
-            // The characters the script makes friends: the first two are friends, the rest are not.
-            if (field.State.Friend != 3)
+            // The characters the script makes friends: the first two are friends, the rest are not. The retail word
+            // holds a character at its place in cid2bic's table, so 1 and 2 are bits 2 and 1.
+            if (field.State.Friend != 6 || !field.State.IsFriend(1) || !field.State.IsFriend(2) || field.State.IsFriend(3))
                 throw new InvalidOperationException($"The place 210 should have made the characters 1 and 2 friends, not {field.State.Friend}.");
 
             // The player's control: the map unit of the place 210 talks to the player when the place opens, and it
@@ -123,12 +132,20 @@ public partial class FieldContracts : Node
             field.Press(FieldWindow.ConfirmKey);
             if (field.Signal != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException($"The player's answer should be the signal {FieldWindow.ConfirmKey}, not {field.Signal}.");
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!field.Message.Contains("trigger a battle", StringComparison.Ordinal))
                 throw new InvalidOperationException($"The place 210's window should show the map unit's second message, but shows '{field.Message}'.");
+            // The message fills the window's three rows and waits; the button scrolls it on to its last row without
+            // answering the script (the longplay, 815 to 821 s).
+            if (field.Message.Contains("soldier to start the battle", StringComparison.Ordinal))
+                throw new InvalidOperationException($"The full window should hold the message's last row back, but shows '{field.Message}'.");
+            field.Press(FieldWindow.ConfirmKey);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (!field.Message.Contains("soldier to start the battle", StringComparison.Ordinal) || field.Signal != 0)
+                throw new InvalidOperationException($"The button should scroll the window on without a signal, but it shows '{field.Message}' with the signal {field.Signal}.");
             // The player answers the map unit again, and the control is theirs again.
             field.Press(FieldWindow.ConfirmKey);
-            for (int frame = 0; frame < 4; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!field.HasControl)
                 throw new InvalidOperationException("The player should have the control of their actor once the map unit has answered them.");
             if (!field.Field.ControlEnabled)
@@ -217,6 +234,7 @@ public partial class FieldContracts : Node
             var unfinished = new List<string>();
             var withoutPlayer = new List<int>();
             var controlledPlaces = new List<int>();
+            var boxPlaces = new List<(int Place, int Serial)>();
             foreach (var place in content.Places.Values)
             {
                 if (place.Id >= 0x10000000) continue;
@@ -234,6 +252,7 @@ public partial class FieldContracts : Node
                 if (field.HasControl) controlled++; else controlledPlaces.Add(place.Id);
                 if (field.Window is { Open: true }) windows.Add(place.Id);
                 if (field.Menu is { Items.Count: > 0 }) menus.Add(place.Id);
+                foreach (var itemBox in field.ItemBoxes) boxPlaces.Add((place.Id, itemBox.GetArgument(2, 2)));
                 if (field.Script != null) foreach (var (signature, count) in field.Script.Unpresented) unpresented[signature] = unpresented.GetValueOrDefault(signature) + count;
                 foreach (int id in field.Missing) if (!missing.Contains(id)) missing.Add(id);
             }
@@ -267,12 +286,25 @@ public partial class FieldContracts : Node
             if (field.Camera != followed)
                 throw new InvalidOperationException($"The camera should follow the player into the camera {followed}, not {field.Camera}.");
 
+            // Every battle program the installation holds (the AI files' code, the battle maps' cameras) is a set of
+            // flows the scene runner compiles.
+            int thinkFlows = 0;
+            foreach (string kind in new[] { "think", "camera" })
+                for (int number = 0; number < 100; number++)
+                    if (content.Catalog.InstalledPath($"battle/{kind}/{number:000}.flows") is { } flowsPath)
+                    {
+                        using var flowDocument = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(flowsPath));
+                        thinkFlows += new SceneScript(flowDocument.RootElement).Flows.Count;
+                    }
+            if (thinkFlows == 0) throw new InvalidOperationException("The installation should hold the battle's translated think code.");
+            GD.Print($"FIELD_CONTRACTS_OK: {thinkFlows} flows of the battle's think code compile");
             GD.Print($"FIELD_CONTRACTS_OK: the place 210 holds {placed} actors, placed where the script puts them");
             GD.Print($"FIELD_CONTRACTS_OK: the {places} places of the field run their stage scripts and place {actors} actors");
             GD.Print($"FIELD_CONTRACTS_OK: {players} places put the player on one of the map's points");
             GD.Print($"FIELD_CONTRACTS_OK: {controlled} places give the player the control, and {string.Join(", ", controlledPlaces)} take it away");
             GD.Print($"FIELD_CONTRACTS_OK: {windows.Count} places open the retail's window: {string.Join(", ", windows)}");
             GD.Print($"FIELD_CONTRACTS_OK: {menus.Count} places open the retail's menu: {string.Join(", ", menus)}");
+            GD.Print($"FIELD_CONTRACTS_OK: {boxPlaces.Count} item boxes (place:serial): {string.Join(", ", boxPlaces.Select(found => $"{found.Place}:{found.Serial}"))}");
             GD.Print($"FIELD_CONTRACTS_OK: the places load the faces of their characters: {dressed.Faces.Count} in the place 322");
             int calls = 0;
             foreach (var count in unpresented.Values) calls += count;
@@ -286,6 +318,16 @@ public partial class FieldContracts : Node
             if (testWindow.TakeSignal() != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException("FieldWindow did not signal confirm key after Press.");
             GD.Print("FIELD_CONTRACTS_OK: FieldWindow preserves speaker labels and waitkey signals");
+            // The retail's colour codes (MIF2_color) stay with the letters they colour, at the start of a line too, and
+            // the layout gives those letters the colour in the GS's scale (0x80 the letters' own).
+            var colourWindow = new FieldWindow();
+            colourWindow.Print(new[] { "/[color(0x329bbe)]", "Inserted the /[color(0x329bbe)]Mission Key/[color(0x808080)]!/[waitkey(64)]" });
+            if (colourWindow.Text != "Inserted the Mission Key!" || !colourWindow.Lettering.Contains("/[color(0x329bbe)]Mission Key/[color(0x808080)]", StringComparison.Ordinal))
+                throw new InvalidOperationException($"FieldWindow should keep its colour codes apart from its text: '{colourWindow.Text}' / '{colourWindow.Lettering}'.");
+            var colourLine = MessageLayout.Layout(colourWindow.Lettering, content.Catalog.SystemFont)[0];
+            if (colourLine.Glyphs[^2].Colour != new Wol.Engine.Imaging.Rgba32(99, 255, 255) || colourLine.Glyphs[^1].Colour != new Wol.Engine.Imaging.Rgba32(255, 255, 255))
+                throw new InvalidOperationException($"The layout should colour the Mission Key light blue and the rest white, not {colourLine.Glyphs[^2].Colour} and {colourLine.Glyphs[^1].Colour}.");
+            GD.Print("FIELD_CONTRACTS_OK: the window keeps the retail's colour codes and colours the letters they name");
 
             // Place 210 (ST0210) registers Chr.talkto("Talk_npc1") on its NPC; talking to it runs the translated
             // ST0210.Talk_npc1 flow and opens the field window. Show(210) also attaches RetailRig skeletons to characters.
@@ -299,6 +341,146 @@ public partial class FieldContracts : Node
             if (field.Window == null || !field.Window.Open)
                 throw new InvalidOperationException("Place 210's talkto handler should open the field window.");
             GD.Print($"FIELD_CONTRACTS_OK: Chr.talkto opens the field window in place 210 and {field.RigCount} rigs are attached");
+
+            // Place 231's item box (InitItemBox, serial 4: the longplay's two Med Kit S): the player stands in front of it, facing it, and presses the circle
+            // (checkTalkPoint, checkItemBox). The box gives what itembox.dat says it holds and says so (taskItemGet),
+            // sets its opened flag, and its lid turns until its count passes 16 (MAP_updateUnitItemBox).
+            field.Show(content, 231);
+            var box = field.ItemBoxes.FirstOrDefault(held => held.Step == 0)
+                ?? throw new InvalidOperationException($"Place 231 should hold a shut item box, not {field.ItemBoxes.Count} boxes.");
+            int serial = box.GetArgument(2, 2);
+            var contents = content.Catalog.ItemBox(serial) ?? throw new InvalidOperationException($"The installation should say what item box {serial} holds.");
+            string itemName = content.Catalog.ItemName(contents.Kind, contents.Item);
+            int held = field.State.ItemCount(contents.Item, contents.Kind), gold = field.State.Gold;
+            // The place opens with a message that holds the player; the player answers it first.
+            for (int frame = 0; frame < 3000 && !field.HasControl; frame++)
+            {
+                if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            if (!field.HasControl) throw new InvalidOperationException($"The player should have the control in place 231, but the window shows '{field.Message}'.");
+            float yaw = Mathf.DegToRad(box.Turn.Y);
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(box.Position.X - 0.7f * Mathf.Sin(yaw), box.Position.Y, box.Position.Z - 0.7f * Mathf.Cos(yaw));
+            ((FieldScene)field.Field).ActorHeadings[field.PlayerNode] = yaw;
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (!field.Core.HandleKey(FieldWindow.ConfirmKey))
+                throw new InvalidOperationException($"The circle in front of item box {serial} should open it.");
+            for (int frame = 0; frame < 2000 && box.Step != 3; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (box.Step != 3 || box.Count != 17)
+                throw new InvalidOperationException($"Item box {serial} should stand open with its count at 17, not step {box.Step} count {box.Count}.");
+            if (!field.State.ItemBoxOpened(serial))
+                throw new InvalidOperationException($"Opening item box {serial} should set its flag.");
+            bool given = contents.Gold != 0 ? field.State.Gold == gold + contents.Gold : field.State.ItemCount(contents.Item, contents.Kind) == held + Math.Min(contents.Count, 99);
+            if (!given || !field.Message.StartsWith("Obtained ", StringComparison.Ordinal) || (contents.Gold == 0 && !field.Message.Contains(itemName, StringComparison.Ordinal)))
+                throw new InvalidOperationException($"Item box {serial} ({contents}) should give its {itemName} and say so, but says '{field.Message}'.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 231's item box {serial} opens: '{field.Message}'");
+
+            // Place 231's item in the open (InitItemSymbol, serial 3) draws the model its contents name (SetItemSymbolRsrc)
+            // and turns; the player walking into it takes it (MAP_updateUnitItemSymbol: within 0.8 m, no window up).
+            for (int frame = 0; frame < 600 && field.Window is { Open: true }; frame++)
+            {
+                if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            var symbol = field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) == 5 && !other.Gone)
+                ?? throw new InvalidOperationException("Place 231 should hold an item in the open.");
+            int symbolSerial = symbol.GetArgument(2, 2);
+            var symbolContents = content.Catalog.ItemBox(symbolSerial) ?? throw new InvalidOperationException($"The installation should say what item {symbolSerial} is.");
+            if (!symbol.Model.StartsWith("obj/muobj/MU_", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Item {symbolSerial} should draw one of the symbols' models, not '{symbol.Model}'.");
+            float turned = symbol.Turn.Y;
+            for (int frame = 0; frame < 10; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (symbol.Turn.Y == turned) throw new InvalidOperationException($"Item {symbolSerial} should turn.");
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(symbol.Position.X, symbol.Position.Y, symbol.Position.Z);
+            for (int frame = 0; frame < 30 && !symbol.Gone; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!symbol.Gone || !field.State.ItemBoxOpened(symbolSerial) || !field.Message.StartsWith("Obtained ", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Walking into item {symbolSerial} ({symbolContents}) should take it, but it is {(symbol.Gone ? "gone" : "there")} and the window says '{field.Message}'.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 231's item {symbolSerial} ({symbol.Model}) is taken: '{field.Message}'");
+
+            // Place 231's crates and traps can be shot (InitMapKoware makes their word at 0x44 one unless the script gives it;
+            // the trap set-up hides the retail's own points, 0x7012, and clears it): the
+            // player standing by one aims at it (AimMapUnit: in reach, the nearest), and the shot breaks the aimed one.
+            for (int frame = 0; frame < 600 && field.Window is { Open: true }; frame++)
+            {
+                if (field.Waiting) field.Press(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            var crate = field.BreakableActors.FirstOrDefault(other => other.GetArgument(0, 2) is 2 or 3 && other.GetArgument(0x44, 4) is var shootable && (shootable == -1 || (shootable & 1) == 1) && !other.Gone && other.Visible && other.Model.Length > 0 && other.GetArgument(48, 2) != -1)
+                ?? throw new InvalidOperationException("Place 231 should hold a crate the player can shoot.");
+            // The shot is the player's from the places before (Runtime.setShootFlag, setShootRange), which the sweep has left off.
+            field.State.ShootEnabled = true;
+            field.State.ShootRange = 5f;
+            // The player stands on the side away from the door the map's own unit 158 makes, which is nearer the crate's
+            // other side.
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(crate.Position.X, crate.Position.Y, crate.Position.Z + 1.5f);
+            for (int frame = 0; frame < 10; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (field.AimTarget != crate)
+                throw new InvalidOperationException($"The player beside crate {crate.Serial} should aim at it, not at {field.AimTarget?.Serial.ToString() ?? "nothing"} (shot {field.State.ShootEnabled}, range {field.State.ShootRange}, height {field.State.ShootHeightCheck}, control {field.HasControl}, crate at {crate.Position} visible {crate.Visible} kind {crate.GetArgument(2, 2)} word {crate.GetArgument(0x44, 4)}).");
+            if (!field.Core.HandleKey(FieldMap.KeyShoot) || crate.GetArgument(4, 1) != 1)
+                throw new InvalidOperationException($"The shot should break the aimed crate {crate.Serial}.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 231's crate {crate.Serial} (kind {crate.GetArgument(2, 2)}) is aimed at and shot");
+
+            // Place 180's item box 33 raises its special symbol (unit 2, MU_055) as it opens: hidden until then, it climbs
+            // and grows each frame until whole (MAP_updateUnitSpecialSymbol).
+            field.State.Reset();
+            field.Show(content, 180);
+            var raising = field.ItemBoxes.FirstOrDefault(other => (sbyte)other.GetArgument(5, 1) >= 0)
+                ?? throw new InvalidOperationException("Place 180 should hold an item box with a special symbol.");
+            var special = field.BreakableActors.First(other => other.Serial == (sbyte)raising.GetArgument(5, 1));
+            for (int frame = 0; frame < 30; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (special.Visible) throw new InvalidOperationException("A special symbol should stay hidden in its shut box.");
+            float low = special.Position.Y;
+            raising.SetArgument(4, 1, 1);
+            for (int frame = 0; frame < 600 && special.Step != 2; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (!special.Visible || special.Step != 2 || special.Scale != System.Numerics.Vector3.One || Math.Abs(special.Position.Y - low - 17 * 0.03f) > 0.001f)
+                throw new InvalidOperationException($"Item box {raising.GetArgument(2, 2)} should raise its symbol whole 0.51 m, not step {special.Step} scale {special.Scale} rise {special.Position.Y - low}.");
+            GD.Print($"FIELD_CONTRACTS_OK: place 180's item box {raising.GetArgument(2, 2)} raises its {special.Model}");
+
+            // Place 230's ladder (ST0230 queues it as command 19: ladder 1, direction 0, 9.26 m, its foot climbed down
+            // to): the player who walks onto its foot takes it, climbs it a rung of 0.7 m every fifteen ticks, and steps
+            // off sideways at its top onto the balcony's landing, 9.04 m up (Ladder_Main).
+            field.State.Reset();
+            field.Show(content, 230);
+            for (int frame = 0; frame < 6000 && !(field.HasControl && field.Window is not { Open: true }); frame++)
+            {
+                // The tutorial's windows and its question are answered as they come.
+                if (field.Waiting || frame % 30 == 29) field.Core.HandleKey(FieldWindow.ConfirmKey);
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            }
+            if (!field.HasControl) throw new InvalidOperationException($"Place 230 should give the player the control (window {field.Window?.Open}, waiting {field.Waiting}, message '{field.Message}').");
+            field.Field.Actors[field.PlayerNode].Position = new Vector3(-8.475f, 0f, 6.88f);
+            for (int frame = 0; frame < 120 && !field.Core.Climbing; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (!field.Core.Climbing) throw new InvalidOperationException("The player on place 230's ladder foot should take the ladder.");
+            field.Core.HeldPad = FieldMapState.PadUp;
+            float climbed = 0f;
+            int ticks = 0;
+            for (; ticks < 2400 && climbed < 9f; ticks++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+                climbed = field.Field.Actors[field.PlayerNode].Position.Y;
+            }
+            for (int frame = 0; frame < 60; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            climbed = field.Field.Actors[field.PlayerNode].Position.Y;
+            if (Mathf.Abs(climbed - 9.1f) > 0.01f) throw new InvalidOperationException($"The climber should hold the top rung at 9.1 m, not {climbed}.");
+            field.Core.HeldPad = FieldMapState.PadRight;
+            for (int frame = 0; frame < 240 && field.Core.Climbing; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            field.Core.HeldPad = 0;
+            var landed = field.Field.Actors[field.PlayerNode].Position;
+            if (field.Core.Climbing || Mathf.Abs(landed.Y - 9.04f) > 0.05f)
+                throw new InvalidOperationException($"The climber should step off onto the balcony at 9.04 m, not stand at {landed} (climbing {field.Core.Climbing}).");
+            GD.Print($"FIELD_CONTRACTS_OK: place 230's ladder is climbed in {ticks} frames and left onto the balcony at {landed}");
+
+            // The balcony's event line (the map's event points, pair 1: z = 5, walked over) calls ST0230's KickEvent(100, 1),
+            // which walks the player on and gives Shion's word on choosing with L1 and R1 (msg_2F).
+            for (float z = landed.Z; z > 4.6f; z -= 0.05f)
+            {
+                field.Field.Actors[field.PlayerNode].Position = new Vector3(landed.X, landed.Y, z);
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            }
+            for (int frame = 0; frame < 600 && !(field.Message ?? "").Contains("L1 and R1"); frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            if (!(field.Message ?? "").Contains("L1 and R1"))
+                throw new InvalidOperationException($"Walking over place 230's balcony line should give Shion's word on L1 and R1, not '{field.Message}'.");
+            GD.Print("FIELD_CONTRACTS_OK: place 230's balcony line calls KickEvent and gives the L1 and R1 word");
 
             GetTree().Quit(0);
         }

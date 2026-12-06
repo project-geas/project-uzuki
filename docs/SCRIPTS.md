@@ -54,7 +54,7 @@ The natives of a scene's *stage* are bound by the stage that presents it (`runti
 | `Camera.setTranslate`, `setRotate`, `setFov`, `transSPL`, `rotateSPL` | The camera of the scene: where it stands, which way it looks, how much it sees, and the smooth moves it makes along the points the script gives it. |
 | `Camera.change`, `start` | The retail's eight-camera studio: `Camera.create(id)` creates a studio camera, `change` makes it the active camera the scene is drawn with, and `start(mode, target)` records its mode and follow target. |
 | `Light.setColor`, `Light.setDirection2`, `Stage.setColor` | The light of the scene and the colour the stage tints it by. |
-| `Stage.setEffectRender` | Whether the effects of the scene are drawn. |
+| `Stage.setEffectRender` | Called with 0 by the opening before its realtime scene; it does not hide the scene's effects. |
 | `Stage.renderCommand`, `Chr.renderCommand`, `Unit.renderCommand` | The level the map and the characters are shaded with. The number is carried; the engine's materials know no such word. |
 | `Effect.disp`, `setTranslate`, `setTransOffset`, `setRotate`, `setScale`, `setClip`, `setForceLoop`, `setMotion`, `noAttach`, `clearEffect` | The effects of the scene: where they stand, which way they face, how big they are and the retail's own flags of them. |
 | `Runtime.setDefocus`, `setDefocusQuick`, `setDefocusParam` | The screen's own effects: the depth of field and the washes (`runtime/Defocus.cs`). |
@@ -70,9 +70,15 @@ The retail's own code says so: `TCAMERA_setTranslate` writes the place as it is,
 
 The retail's studio holds eight cameras (`0x465e10`, created by `Camera.create(id)` at `0x2fb790`), and `Camera.change` makes one of them the camera the scene is drawn with: `camera_change` (`0x2fb598`) switches to the camera the script names and writes its number into the game state at + 0xc8. `Camera.start(mode, target)` (`0x2fbea0`) sets the camera's mode and, when `mode == 3`, its follow target. The stage keeps each camera's own position, rotation, field of view, splines and mode independently, advances all active splines on the script clock, and draws with the active camera.
 
+A spline the scripts build is an array of (time, x, y, z) records, the same layout a camera's move takes (`Camera.transSPL`, `rotateSPL`, `viewSPL`), and `Spline.setCtrlVertex(points, a, b, c)` hands the whole array over at once. Camera moves and character splines (`Chr.move`, `rotate`, `scale`) run to their last record, whatever tick the call's last number names: SCE010B00's last shot pulls the camera back over 100 frames under a call that names 30, and its soldiers grow from nothing along records that end at frame 90 under a `setCtrlVertex` that names 60, and the longplay shows the camera pulled back and the soldiers whole. The number after the spline in `Chr.move`, `rotate` and `scale` is constant for each (16, 56 and 7 across the disc), so it is not a length.
+
+`Stage.setFade(1, frames, r, g, b)` brings the stage in from the colour and `setFade(0, …)` takes it out to it: the disc's only two calls, `setFade(1, 0, black)` at the head of the tutorial battles SCE010B00 and SCE010B01, show the stage at once, and the longplay shows SCE010B00 on the simulator's floor.
+
+`Chr.setParent(holder, bone, …)` hangs a character on a bone of another: the low byte names the bone of the holder's rig (SCE010B00 hangs Shion's weapon box on her bone 0x18 with 0x8018), and the held character stands in that bone's space for as long as the holder moves. Only scenes call it; the field's scripts never do.
+
 ## The effects of the scene
 
-The script turns the effect renderer off before the realtime scene begins (`Stage.setEffectRender(0)`), and the retail writes the effects to the screen only while the renderer is on: the flag the native sets is read where the effects are drawn, and the drawing is skipped when it is off (`nmlModelSetEffectWrite`, and the `sefDrawEffect` it guards at 0x2361cc). The opening's scene is therefore drawn without its seven effects, although their particles keep running.
+The script calls `Stage.setEffectRender(0)` once, before the realtime scene begins, and never again; the retail goes on drawing the scene's effects after it (the longplay shows the fire of effect 1402 at (7.751, 0, 6.093) burning behind Shion and under the fallen barrel throughout the scene), so the call does not hide them and the port draws them.
 
 ## The light of the scene
 
@@ -167,6 +173,14 @@ The two differ in their size and in their look:
 | The colour behind | 0xff00fff1 | 0xff00fff0 |
 
 `WIN_initScene` (0x25db00) and `WIN_initCF` (0x25dad0) set those numbers, and the script's own `Window.setSize` and `Window.setLocation` change them: the size is the number of lines and the number of columns (0x2f8948), and the place is a pair of numbers the window keeps as floats at +0x20 and +0x24 (0x2f8978). The window is drawn sixteen pixels right of and below the place the script gives it, and its text four pixels lower still: the text part is 480 wide and 86 high, of three lines 26 apart (`TWIN_drawScene2`, 0x25eb4c).
+
+The field's windows are placed in the retail's own screen of 640 by 448. A window the script gives no place stands at 36, 350 and reaches to 36 short of the right edge and eight lines short of the foot: the longplay's tutorial windows in place 210, which `ST0210` never places, span 36 to 616 across and 350 to 432 down.
+
+The window is translucent slate and unedged: over the tutorial room's white floor the longplay's window reads (72, 90, 118). The screen blends in linear light, where a translucent box over white comes out much lighter than the PS2's blend, so the field gives the box a nearly opaque fill of (39, 68, 105) that lands on the same colour.
+
+The field's following camera watches a point 1.4 units above the player's feet and lifts its eye by the same amount, so the script's pitch (28 degrees in the tutorial room) holds about that point. No script names that height: the third number of all 2,018 `setCFAnglePers` calls is zero. It is measured from where the party's feet and heads stand in the longplay's tutorial room.
+
+`Runtime.setDefocusQuick` gives the scene its depth of field. Preset 1 draws the picture again, offset by a pixel or more at half strength, as a sprite at a value of the 24-bit depth buffer under the depth test that passes where the scene lies farther (the retail's own test is GREATER, nearer being larger), so what lies beyond softens. Preset 2 marks what lies farther than its value and draws three offset copies over the rest, so what lies nearer softens: the rubble in the foreground of the opening's shot at 710 s is blurred in the longplay and the street behind it is sharp. A value stands for a distance under the retail's projection, the near clip at 0xffffff and the far clip at zero, with the retail's default clip range of 0.01 to 99000 until a script sets another; the opening's 116880 is 1.44 units and its 16264 is 10.3. A copy's window shift is the blur's size; a window number no shift reaches is a colour an earlier preset left in the slot.
 
 The text is drawn through the game's own font. `xglFontLoad` (0x21b5b0) reads `data\font0.tex` for the font zero and `data\font1.tex` for the font one, and the game loads font one at boot (`xglFontInitial`, 0x21b620): the two files are the same size and the same layout, and only the font one is loaded by the game itself. Its 256 proportional glyphs live in layer 3 (the second image transfer's high two bits, rows 28–29 and 27 down to 22), mapped from ASCII 0x20–0x7f through `0x21ad60` (table at `0x490890` in `SLUS_204.69`) and `0x21ab78` (with `0x490a70` for row `0xa3`). Their left and right bounds are the 512-byte table at offset `0x78040` of `font1.tex`, which `xglFontGetProportionalSize` (0x21ac78) reads and `0x21b4ec` advances by `right - left + 1` pixels (with space width 4 from `xglFontInitial`, advancing 5 pixels).
 

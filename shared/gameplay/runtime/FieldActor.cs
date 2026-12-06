@@ -15,8 +15,11 @@ namespace Wol.Games.Saga.Runtime;
 /// </remarks>
 public sealed class FieldActor
 {
-    /// <summary>The number of bytes the retail's argument block holds.</summary>
-    private const int ArgumentBytes = 128;
+    /// <summary>
+    /// The bytes of the retail's argument block the game reads: Chr.setArgs writes into the actor from 0xc0 unbounded,
+    /// and an enemy's command list runs to 512 (six arrays of sixteen words from 128).
+    /// </summary>
+    private const int ArgumentBytes = 512;
 
     /// <summary>The model's name, as the retail names it ("char/pc/kosmos1").</summary>
     public string Model { get; set; } = "";
@@ -85,6 +88,9 @@ public sealed class FieldActor
     /// <summary>The motion the actor is playing, and whether it loops.</summary>
     public int Motion { get; set; } = -1;
 
+    /// <summary>The motion pack the actor's script loaded for it (the place's <c>loadmot</c> buffer it names); empty when none.</summary>
+    public string MotionPack { get; set; } = "";
+
     /// <summary>Whether the motion loops.</summary>
     public bool Loops { get; set; }
 
@@ -152,6 +158,39 @@ public sealed class FieldActor
     public int Frames { get; set; }
 
     /// <summary>
+    /// The step the retail's own object's update has reached (the unit's byte at 0xa2): the item box's 0 shut, 1
+    /// asked to open, 2 its lid turning and 3 open.
+    /// </summary>
+    public int Step { get; set; }
+
+    /// <summary>
+    /// The hits a trap gives the enemies its burst reaches (its unit's flags 0x400000 to 0x4000000, which the trap set-up
+    /// gives it by its kind), or the hits an enemy has taken (the enemy's flags 0x800000 to 0x8000000).
+    /// </summary>
+    public int Hits { get; set; }
+
+    /// <summary>
+    /// The thirty-a-second frames a hit enemy still stands where it is: the hit's own state (Enemy_Damage_Explosion, 30
+    /// frames), then for a burnt one the stun its burn gave it (Enemy_Stiff, the enemy's +0x4e, 300 a burn).
+    /// </summary>
+    public int Held { get; set; }
+
+    /// <summary>What a field enemy is doing (the retail's state, ext+0x48).</summary>
+    public EnemyState EnemyState { get; set; }
+
+    /// <summary>The thirty-a-second frames the enemy has been in its state (ext+0x44).</summary>
+    public int StateFrames { get; set; }
+
+    /// <summary>Where a wandering enemy is walking to.</summary>
+    public Vector3 RouteTarget { get; set; }
+
+    /// <summary>The frames the enemy has chased for (ext+0x6e).</summary>
+    public int ChaseFrames { get; set; }
+
+    /// <summary>The frames the retail's own object has counted (the unit's halfword at 0xa8): how far the item box's lid has turned.</summary>
+    public int Count { get; set; }
+
+    /// <summary>
     /// Writes the bytes of the argument block, as the retail's own setter does: the offset is the byte offset of the
     /// field the bytes belong to and the width is the width of the field.
     /// </summary>
@@ -185,3 +224,9 @@ public sealed class FieldActor
         return width == 2 ? (short)value : value;
     }
 }
+
+/// <summary>
+/// What a field enemy is doing, by the retail's own numbers (ACT_updateEnemy's states): it stands, it has just seen the
+/// player, it chases them, or it has given up and goes back to where it stood.
+/// </summary>
+public enum EnemyState { Pause = 1, Threat = 2, Route = 4, Found = 5, Chase = 6, Tentacle = 10 }

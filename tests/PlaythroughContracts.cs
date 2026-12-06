@@ -195,7 +195,7 @@ public partial class PlaythroughContracts : Node
             GD.Print($"PLAY: Place {nextField} triggered PendingBattle group={battle.Group} mode={battle.Mode} source={battle.Source.Model}");
             field.ClearPendingBattle();
 
-            var combat = new BattleSession();
+            var combat = new BattleSession(catalog: content.Catalog);
             BattleOutcome? outcome = null;
             combat.Finished += (res, _, _) => outcome = res;
             combat.Start(battle, field.State, nextField);
@@ -208,6 +208,29 @@ public partial class PlaythroughContracts : Node
                         if (outcome != BattleOutcome.Victory)
                 throw new InvalidOperationException($"Expected Victory in Place {nextField} battle, got {outcome} after {rounds} turns.");
             GD.Print($"PLAY: Won Place {nextField} battle in {rounds} turns (gold={field.State.Gold})");
+            // The tutorial's three drones are worth 2 experience and a T, E and S point each, and no money (batdat's gain
+            // records 115-117): the longplay's result screen shows each of the two +3 experience, 37 to the next level.
+            // The 6 experience is split among the members still standing: when the Drone's grenade fells one, the other
+            // takes it all (34 to the next level).
+            int standing = combat.Rewards.Count, share = standing > 0 ? 6 / standing : 0;
+            if (combat.RewardMoney != 0 || standing is < 1 or > 2 || combat.Rewards.Any(r => r.Gain.Experience != share || r.Gain.Tech < 1 || r.Levels != 0)
+                || combat.Rewards.Any(r => field.State.Vitals(r.Character).ToNextLevel(field.State.Units) != 40 - share))
+                throw new InvalidOperationException($"The tutorial battle's rewards differ from the retail's: {string.Join(", ", combat.Rewards)} money {combat.RewardMoney}.");
+            // calcLvUp: a level grows each statistic toward the growth table's level-99 mark. Shion (3) starts her HP's
+            // growth at 80 with 1,404 to reach, so level 2 adds (100 × 1,324 ÷ 98 + 25) ÷ 50 = 27, and strength
+            // (8 toward 79) adds (100 × 71 ÷ 98 + 25) ÷ 50 = 1.
+            var grower = new GameState { Units = field.State.Units };
+            var shion = grower.Vitals(3);
+            int hpBefore = shion.MaxHp, strengthBefore = shion.Attack;
+            if (shion.AwardProgress(40, 0, 0, 0, grower.Units) != 1 || shion.MaxHp != hpBefore + 27 || shion.Attack != strengthBefore + 1)
+                throw new InvalidOperationException($"Shion's level 2 should add 27 HP and 1 strength: level {shion.Level}, HP {hpBefore} -> {shion.MaxHp}, strength {strengthBefore} -> {shion.Attack}.");
+            // dataEtherInitGet and dataEthGet: Shion starts with Medica alone, whose technique takes 2 EP (calcTakeEpGet) and
+            // restores her ether attack × its power of 5 (calcDmg's kind 1), as the longplay's Ether screen shows.
+            int medica = grower.Units!.EtherTechnique(1);
+            if (!shion.Ethers.SequenceEqual(new[] { 1 }) || grower.Units.EpCost(medica) != 2 || !grower.Units.Restores(medica) || grower.Units.Power(medica) != 5
+                || field.State.EtherTexts is not { Length: 79 } etherTexts || etherTexts[0].Name != "Medica" || etherTexts[0].Description[1] != "HP recovery/Low")
+                throw new InvalidOperationException($"Shion's ethers differ from the retail's: [{string.Join(", ", shion.Ethers)}], Medica technique {medica} costs {grower.Units.EpCost(medica)}.");
+            GD.Print($"PLAYTHROUGH: Shion at level {shion.Level} has ether attack {shion.EtherAttack}; Medica restores {shion.EtherAttack * grower.Units.Power(medica)}.");
 
             int postEvent = BattleRules.PostBattleEvent(nextField);
             if (postEvent != 1020) throw new InvalidOperationException($"Expected PostBattleEvent(9001) == 1020, got {postEvent}.");
@@ -242,26 +265,24 @@ public partial class PlaythroughContracts : Node
             // test remapped ps_circle input, and walk onto exit floor group to jump to Place 240!
             field.Show(content, nextField, nextEntrance);
             await Frames(3);
+            GD.Print($"PLAY: Entered Place {nextField} at location {field.State.Location}");
             if (field.Jump != null)
                 throw new InvalidOperationException($"Place 230 bounced immediately on spawn to {field.Jump}.");
-            for (int step = 0; step < 60 && field.Window is { Open: true }; step++)
+            // The lab's intro talks and asks (its menus are answered with their first item) until the player has control.
+            for (int step = 0; step < 3000 && !(field.HasControl && field.Window is not { Open: true }); step++)
             {
-                if (field.Window.Waiting)
-                {
-                    Input.ParseInputEvent(new InputEventAction { Action = "ps_circle", Pressed = true });
-                    await Frames(1);
-                    Input.ParseInputEvent(new InputEventAction { Action = "ps_circle", Pressed = false });
-                }
-                await Frames(1);
+                if (field.Menu is { Ended: false, Items.Count: > 0 } menu) menu.Choose();
+                else if (field.Window is { Open: true, Waiting: true }) field.Press(FieldWindow.ConfirmKey);
+                await Frames(2);
             }
             // Find a non-zero floor group triangle in MC_VOK23 and step the player onto it to trigger the door jump
             // (ST0230.entered waits 30 ticks for the door effect before calling jumpCF(240, 5)).
-            var exitPos = GroupTrianglePoint(content, "MC_VOK23");
+            var exitPos = GroupTrianglePoint(content, "MC_VOK23", 1);
             if (exitPos is { } door)
             {
-                field.Field.Actors["1"].Position = door;
-                for (int step = 0; step < 60 && field.Jump == null; step++) await Frames(1);
-                GD.Print($"PLAY: Stepped onto MC_VOK23 floor group -> jump={field.Jump}");
+                field.Field.Actors[field.PlayerNode].Position = door;
+                for (int step = 0; step < 240 && field.Jump == null; step++) await Frames(1);
+                GD.Print($"PLAY: Stepped onto MC_VOK23 floor group -> jump={field.Jump} at {door}");
                 if (field.Jump is not { Event: false } nextRoom)
                     throw new InvalidOperationException("Stepping onto MC_VOK23 exit floor group did not jump to the next room.");
                 field.Show(content, nextRoom.Place, nextRoom.Entrance);
@@ -273,9 +294,10 @@ public partial class PlaythroughContracts : Node
             // (240 -> 250 -> 240 -> 260 -> 240 -> 220) via real floor-group door transitions!
             if (field.BreakableActors.Count > 0)
             {
-                var crate = field.BreakableActors[0];
+                // The first object the player can see and shoot (the place's invisible trigger points are not shot).
+                var crate = field.BreakableActors.First(actor => actor.Visible && !actor.Broken);
                 bool shot = field.Shoot(crate.Position);
-                for (int step = 0; step < 10 && !crate.Gone; step++) await Frames(1);
+                for (int step = 0; step < 30 && !crate.Gone; step++) await Frames(1);
                 GD.Print($"PLAY: Shot crate in Place 240 (shot={shot}, broken={crate.Broken}, gone={crate.Gone})");
                 if (!shot || !crate.Broken)
                     throw new InvalidOperationException($"Failed to break crate in Place 240 (shot={shot}, broken={crate.Broken}).");
@@ -286,8 +308,14 @@ public partial class PlaythroughContracts : Node
                 if (GroupTrianglePoint(content, "MC_VOK24", group) is not { } doorPt) continue;
                 field.Show(content, 240, 6);
                 await Frames(2);
-                field.Field.Actors["1"].Position = doorPt;
-                for (int step = 0; step < 60 && field.Jump == null; step++) await Frames(1);
+                for (int step = 0; step < 600 && !(field.HasControl && field.Window is not { Open: true }); step++)
+                {
+                    if (field.Menu is { Ended: false, Items.Count: > 0 } menu) menu.Choose();
+                    else if (field.Window is { Open: true, Waiting: true }) field.Press(FieldWindow.ConfirmKey);
+                    await Frames(2);
+                }
+                field.Field.Actors[field.PlayerNode].Position = doorPt;
+                for (int step = 0; step < 240 && field.Jump == null; step++) await Frames(1);
                 if (field.Jump is { Event: false } dest && visitedWoglinde.Add(dest.Place))
                 {
                     field.Show(content, dest.Place, dest.Entrance);
@@ -311,7 +339,8 @@ public partial class PlaythroughContracts : Node
                 GD.Print($"PLAY: Elsa Place 390 TalkNPC1 attempt={attempt} talked={shopTalked} visible={shopNpc.Visible}");
                 if (!shopTalked)
                     throw new InvalidOperationException($"Elsa Place 390 TalkNPC1 attempt {attempt} failed to start (stuck wait?).");
-                for (int step = 0; step < 240 && field.PendingShop < 0; step++)
+                // The script may wait (ST0390 waits 30 ticks after its last window before it opens the shop).
+                for (int step = 0, idle = 0; step < 1500 && field.PendingShop < 0; step++)
                 {
                     if (field.Menu is { Items.Count: > 0, Ended: false } sm)
                     {
@@ -323,7 +352,7 @@ public partial class PlaythroughContracts : Node
                     {
                         field.Press(FieldWindow.ConfirmKey);
                     }
-                    else if (step > 5 && field.Window is not { Open: true } && field.HasControl)
+                    else if (field.Window is not { Open: true } && field.HasControl && ++idle > 90)
                     {
                         break;
                     }
@@ -337,10 +366,12 @@ public partial class PlaythroughContracts : Node
             field.Show(content, 240, 6);
             await Frames(2);
 
-            // Step 6: Buy a Med Kit S with Gold won in Step 4, trigger a field battle, use the item in combat, and win!
+            // Step 6: Buy a Med Kit S, trigger a field battle, use the item in combat, and win! The tutorial battle pays no
+            // money (its drones' gain records hold none), so the purse is given what the purchase costs.
+            field.State.AddGold(40);
             int goldBeforeShop = field.State.Gold;
             if (!field.State.RemoveGold(40))
-                throw new InvalidOperationException($"Expected at least 40 Gold from Step 4 battle, got {goldBeforeShop}.");
+                throw new InvalidOperationException($"Expected at least 40 Gold before the shop, got {goldBeforeShop}.");
             field.State.AddItem(1, 1);
             if (!field.State.HasItem(1, 1) || field.State.Gold != goldBeforeShop - 40)
                 throw new InvalidOperationException("Shop purchase did not update Gold/Items.");
@@ -369,7 +400,7 @@ public partial class PlaythroughContracts : Node
             if (field.PendingBattle is not { } battle2)
                 throw new InvalidOperationException("Expected a second battle encounter to trigger.");
             field.ClearPendingBattle();
-            var combat2 = new BattleSession();
+            var combat2 = new BattleSession(catalog: content.Catalog);
             BattleOutcome? outcome2 = null;
             combat2.Finished += (res, _, _) => outcome2 = res;
             combat2.Start(battle2, field.State, field.Place?.Id ?? 9002);
@@ -386,7 +417,8 @@ public partial class PlaythroughContracts : Node
                 combat2.ExecuteAction(rounds2 % 2 == 0 ? BattleActionKind.Tech : BattleActionKind.Attack);
                 rounds2++;
             }
-            int leadId = combat2.Party[0].CharacterId;
+            // Points go to the members still standing at the end, so the check follows one of them.
+            int leadId = (combat2.Party.FirstOrDefault(member => member.Alive) ?? combat2.Party[0]).CharacterId;
                         if (outcome2 != BattleOutcome.Victory)
                 throw new InvalidOperationException($"Expected Victory in second battle, got {outcome2}.");
             battle2.Source.Visible = false;
