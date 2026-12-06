@@ -933,15 +933,31 @@ public sealed class BattleSession
     /// <summary>
     /// The model <paramref name="fighter"/>'s body is drawn with, given its unit's <paramref name="model"/>
     /// (dataPackPcMdlNameGet, which names the member's pack, yamamoto/pc/NAME.bin: its body, the body's pictures and
-    /// joints, then its face). KOS-MOS fights in her first body (kosmos1.bin, which holds the field's char/pc/kosmos1, her
-    /// visor down) while the story is short of its tenth scenario (MenuScenarioNoGet), as the longplay's tutorial shows
-    /// her (881.5 and 970.85 s); both her packs wear the same face, her unit's own. The packs an accessory (0x2d, the
-    /// "m" bodies) or a status of group 7 (MOMO's) choose have no model of the field's and are not drawn here.
+    /// joints, then its face, the unit's own). Each pack's body is one of the field's models, byte for byte. In the
+    /// retail's order: a member wearing accessory 0x2d in any of its three slots (calcAccEquChk) fights in its "m" body
+    /// (shionm, momom, chaosm, jrm); KOS-MOS fights in her first body (kosmos1, her visor down) while the story is short
+    /// of its tenth scenario (MenuScenarioNoGet), as the longplay's tutorial shows her (881.5 and 970.85 s); and any member
+    /// holding group 7's 0x2 or 0x1 (calcStatGet) is drawn as momoa or momob.
     /// </summary>
-    public string FighterBody(BattleCombatant fighter, string model) =>
-        fighter.CharacterId == 2 && _party.Contains(fighter) && _state is { } state && state.ScenarioNumber() < 10 ? KosmosFirstBody : model;
+    public string FighterBody(BattleCombatant fighter, string model)
+    {
+        if (!_party.Contains(fighter)) return model;
+        string body = model;
+        if (_state?.Units is { } units && units.Wears(fighter.CharacterId, AccessoryBodyAccessory)
+            && AccessoryBodies.TryGetValue(fighter.CharacterId, out var worn)) body = worn;
+        if (fighter.CharacterId == 2 && _state is { } state && state.ScenarioNumber() < 10) body = "char/pc/kosmos1";
+        if (Holds(fighter, 7, 0x2)) body = "char/pc/momo1";
+        else if (Holds(fighter, 7, 0x1)) body = "char/pc/momo2";
+        return body;
+    }
 
-    private const string KosmosFirstBody = "char/pc/kosmos1";
+    /// <summary>The accessory that puts a member in its "m" body, and those bodies by character (shion3, momo3, chaos1 and jr2 are shionm's, momom's, chaosm's and jrm's).</summary>
+    private const int AccessoryBodyAccessory = 0x2d;
+
+    private static readonly Dictionary<int, string> AccessoryBodies = new()
+    {
+        [3] = "char/pc/shion3", [6] = "char/pc/momo3", [1] = "char/pc/chaos1", [7] = "char/pc/jr2",
+    };
 
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
     {

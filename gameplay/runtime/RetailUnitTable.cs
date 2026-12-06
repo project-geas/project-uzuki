@@ -367,6 +367,16 @@ public sealed class RetailUnitTable
         return _data[at + 0x11] switch { 0 => 4, 1 => 6, 2 => 10, _ => 0 };
     }
 
+    /// <summary>Whether <paramref name="character"/> wears accessory <paramref name="accessory"/> in any of its three slots (calcAccEquChk).</summary>
+    public bool Wears(int character, int accessory)
+    {
+        int at = Section(17) + (character - 1) * 32;
+        if (character < 1 || Section(17) <= 0 || at + 32 > _data.Length) return false;
+        for (int slot = 0; slot < 3; slot++)
+            if (BitConverter.ToInt16(_data, at + 0x12 + 2 * slot) == accessory) return true;
+        return false;
+    }
+
     public (int Attack, int Defence, int EtherDefence) Equipment(int character)
     {
         int entries = Section(17), weapons = Section(7), accessories = Section(11);
