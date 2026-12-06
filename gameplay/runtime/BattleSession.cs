@@ -1141,8 +1141,20 @@ public sealed class BattleSession
     /// <summary>The frames a technique's user stands between its choosing and its motion.</summary>
     private const int TechniqueLeadFrames = 20;
 
-    /// <summary>The AP a command key's technique costs (keyCmdApGet).</summary>
+    /// <summary>The AP a command key's technique costs a member (keyCmdApGet).</summary>
     private const int TechniqueAp = 2;
+
+    /// <summary>
+    /// The AP <paramref name="member"/> pays for the command its keys <paramref name="keys"/> name (keyCmdApGet): a
+    /// member's by its table at 0xa3d4f8, 2 a command but 6 for the lone circle's back-pack weapon (7); an A.G.W.S.'s
+    /// the byte 0xf of the weapon the keys fire: 3 for the VX's SWD21AG, 4 for its SMG99AG.
+    /// </summary>
+    private int CommandAp(BattleCombatant member, IReadOnlyList<int> keys) =>
+        member.IsAgws && _state?.Units is { } units && AgwsCommand(keys).Slot is >= 0 and var slot
+            ? units.WeaponAp(units.AgwsWeapon(member.CharacterId, slot)) : !member.IsAgws && keys is [4] ? BackPackAp : TechniqueAp;
+
+    /// <summary>The AP a member's back-pack weapon command (7) costs (keyCmdApGet's table at 0xa3d4f8).</summary>
+    private const int BackPackAp = 6;
 
     /// <summary>The AP a unit gains as its turn starts (calcTurnStart), and the most it holds (calcAp).</summary>
     private const int TurnAp = 4, MostAp = 6;
@@ -1186,7 +1198,11 @@ public sealed class BattleSession
         if (member.IsAgws)
             return AgwsCommand(keys) is var (weaponSlot, offset) and (>= 0, _) ? units.AgwsTechnique(member.CharacterId, weaponSlot, offset) : 0;
         bool circle = keys[^1] == 4;
-        if (keys.Take(keys.Count - 1).Any(key => key == 4) || circle && keys.Count == 1 || !circle && keys.Count == 3) return 0;
+        // A lone circle, command 7, is the back-pack weapon's (keyCmd2tid): a unit whose flags hold 0x10 fires its second
+        // weapon slot's technique (the weapon record's 0x14), KOS-MOS's F·GSHOT (2356 s).
+        if (keys is [4])
+            return ((member.Record?.Flags ?? 0) & 0x10) != 0 && units.AgwsWeapon(member.CharacterId, 1) > 0 ? units.AgwsTechnique(member.CharacterId, 1, 0x14) : 0;
+        if (keys.Take(keys.Count - 1).Any(key => key == 4) || !circle && keys.Count == 3) return 0;
         int first = keys[0] == 1 ? 0 : 1;
         if (!circle)
             return units.Techniques(member.CharacterId)[keys.Count == 1 ? first : first == 0 ? (keys[1] == 1 ? 2 : 3) : (keys[1] == 2 ? 4 : 5)];
@@ -1197,6 +1213,39 @@ public sealed class BattleSession
 
     /// <summary>The weapons' names, read once.</summary>
     private string[]? _weaponNames;
+
+    /// <summary>Loads <paramref name="unit"/>'s weapons with the rounds they start with (unitParaInit).</summary>
+    private void Arm(BattleCombatant unit)
+    {
+        for (int slot = 0; slot < unit.Ammo.Length; slot++) unit.Ammo[slot] = _state?.Units?.StartingAmmo(unit.CharacterId, slot) ?? 0;
+    }
+
+    /// <summary>
+    /// The weapon slot <paramref name="member"/>'s keys fire (keyCmd2wno): an A.G.W.S.'s by its table, a member's the
+    /// second for its lone circle (command 7, its back-pack weapon's) and the first otherwise.
+    /// </summary>
+    private static int WeaponSlot(BattleCombatant member, IReadOnlyList<int> keys) =>
+        member.IsAgws ? AgwsCommand(keys).Slot : keys is [4] ? 1 : 0;
+
+    /// <summary>
+    /// Whether the weapon <paramref name="member"/>'s keys fire has the rounds to (calcWpnEnableChk): one that takes rounds
+    /// needs its equipment's halfword after the side set and a round left.
+    /// </summary>
+    private bool Loaded(BattleCombatant member, IReadOnlyList<int> keys)
+    {
+        int slot = WeaponSlot(member, keys);
+        if (_state?.Units is not { } units || slot is < 0 or > 2) return true;
+        int weapon = units.AgwsWeapon(member.CharacterId, slot);
+        return weapon < 1 || units.WeaponRounds(weapon) == 0 || units.StartingAmmo(member.CharacterId, slot) > 0 && member.Ammo[slot] > 0;
+    }
+
+    /// <summary>Spends the round the weapon <paramref name="member"/>'s keys fire takes (calcWpnUse); 255 is for ever.</summary>
+    private void Fire(BattleCombatant member, IReadOnlyList<int> keys)
+    {
+        int slot = WeaponSlot(member, keys);
+        if (_state?.Units is not { } units || slot is < 0 or > 2) return;
+        if (units.WeaponRounds(units.AgwsWeapon(member.CharacterId, slot)) > 0 && member.Ammo[slot] != 255) member.Ammo[slot] = Math.Max(0, member.Ammo[slot] - 1);
+    }
 
     /// <summary>
     /// The weapon slot an A.G.W.S.'s keys name and the offset of the technique they play in its weapon's record
@@ -1216,8 +1265,9 @@ public sealed class BattleSession
 
     /// <summary>Whether a key may yet carry <paramref name="member"/>'s combo on after the keys it has pressed.</summary>
     private bool ComboGoesOn(BattleCombatant member) =>
-        _party.Contains(member) && member.Alive && member.Ap >= TechniqueAp && _enemies.Any(e => e.Alive) && _comboKeys.Count is 1 or 2
-        && _comboKeys[^1] != 4 && new[] { 1, 2, 4 }.Any(key => ComboTechnique(member, _comboKeys.Append(key).ToList()) > 0);
+        _party.Contains(member) && member.Alive && _enemies.Any(e => e.Alive) && _comboKeys.Count is 1 or 2
+        && _comboKeys[^1] != 4 && new[] { 1, 2, 4 }.Any(key => ComboTechnique(member, _comboKeys.Append(key).ToList()) > 0
+            && member.Ap >= CommandAp(member, _comboKeys.Append(key).ToList()) && Loaded(member, _comboKeys.Append(key).ToList()));
 
     /// <summary>
     /// Carries the open combo on with key <paramref name="key"/> (1 the square, 2 the triangle, 4 the circle): its
@@ -1228,10 +1278,13 @@ public sealed class BattleSession
         if (_comboOpen is not { } actor || !_active) return;
         int technique = ComboTechnique(actor, _comboKeys.Append(key).ToList());
         // manInput: a command key its AP pays for plays the system's sound 1, one it cannot pays 5 (keyCmdApGet).
-        if (technique == 0 || actor.Ap < TechniqueAp || (_comboTarget ?? CurrentTarget()) is not { } target) { _sounds.Add(SoundRefused); return; }
+        var pressed = _comboKeys.Append(key).ToList();
+        int cost = CommandAp(actor, pressed);
+        if (technique == 0 || actor.Ap < cost || !Loaded(actor, pressed) || (_comboTarget ?? CurrentTarget()) is not { } target) { _sounds.Add(SoundRefused); return; }
         _sounds.Add(SoundTaken);
         _comboKeys.Add(key);
-        actor.Ap -= TechniqueAp;
+        actor.Ap -= cost;
+        Fire(actor, pressed);
         var slot = CurrentEventSlot;
         int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
@@ -2038,6 +2091,7 @@ public sealed class BattleSession
                 }
                 _party.Add(fighter);
             }
+        foreach (var member in _party) Arm(member);
         if (_party.Count == 0)
         {
             int leader = state.LeaderMember;
@@ -2188,13 +2242,13 @@ public sealed class BattleSession
         _comboTarget = target;
         _command = action switch
         {
-            BattleActionKind.Attack or BattleActionKind.Tech => 1, BattleActionKind.Ether => 2, BattleActionKind.Item => 3,
+            BattleActionKind.Attack or BattleActionKind.Tech or BattleActionKind.Weapon => 1, BattleActionKind.Ether => 2, BattleActionKind.Item => 3,
             BattleActionKind.Guard => 4, BattleActionKind.Agws => 5, _ => 0,
         };
 
         actor.Guarding = false;
         _comboKeys.Clear();
-        if (action is BattleActionKind.Attack or BattleActionKind.Tech) _comboKeys.Add(action == BattleActionKind.Attack ? 1 : 2);
+        if (action is BattleActionKind.Attack or BattleActionKind.Tech or BattleActionKind.Weapon) _comboKeys.Add(action switch { BattleActionKind.Attack => 1, BattleActionKind.Tech => 2, _ => 4 });
         var slot = CurrentEventSlot;
         float critMult = slot == BattleEventSlotKind.Critical ? 1.5f : 1.0f;
         bool extraTurn = false;
@@ -2202,6 +2256,9 @@ public sealed class BattleSession
         {
             case BattleActionKind.Attack:
             {
+                // manInput: a command key its AP cannot pay for plays the system's sound 5 and is not taken.
+                if (actor.Ap < CommandAp(actor, new[] { 1 }) || !Loaded(actor, new[] { 1 })) { _sounds.Add(SoundRefused); Refresh(); return; }
+                Fire(actor, new[] { 1 });
                 _sounds.Add(SoundTaken);
                 // The command list's first row is the member's first technique slot.
                 int technique = Technique(actor, 0);
@@ -2211,7 +2268,7 @@ public sealed class BattleSession
                 Land(actor, target, damage);
                 Counter(actor, target, technique);
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
-                actor.Ap = Math.Max(0, actor.Ap - TechniqueAp);
+                actor.Ap = Math.Max(0, actor.Ap - CommandAp(actor, new[] { 1 }));
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} attacks {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
@@ -2219,9 +2276,11 @@ public sealed class BattleSession
             case BattleActionKind.Tech:
             {
                 // A command costs the AP keyCmdApGet gives it: 2 for each of the command keys (its table at 0xa3d4f8).
-                if (actor.Ap < TechniqueAp) { _sounds.Add(SoundRefused); _log = $"{actor.Name} needs {TechniqueAp} AP to use a Tech Attack."; Refresh(); return; }
+                int techAp = CommandAp(actor, new[] { 2 });
+                if (actor.Ap < techAp || !Loaded(actor, new[] { 2 })) { _sounds.Add(SoundRefused); _log = $"{actor.Name} needs {techAp} AP to use a Tech Attack."; Refresh(); return; }
+                Fire(actor, new[] { 2 });
                 _sounds.Add(SoundTaken);
-                actor.Ap -= TechniqueAp;
+                actor.Ap -= techAp;
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
                 int technique = Technique(actor, 1);
@@ -2232,6 +2291,42 @@ public sealed class BattleSession
                 Counter(actor, target, technique);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
+                break;
+            }
+            case BattleActionKind.Weapon:
+            {
+                // The back-pack weapon's command (7) costs its AP (keyCmdApGet: 6) and a round (calcWpnUse); a member
+                // without one has no circle row, and the key is refused.
+                int weaponTechnique = ComboTechnique(actor, new[] { 4 }), weaponAp = CommandAp(actor, new[] { 4 });
+                if (weaponTechnique == 0 || actor.Ap < weaponAp || !Loaded(actor, new[] { 4 })) { _comboKeys.Clear(); _sounds.Add(SoundRefused); Refresh(); return; }
+                Fire(actor, new[] { 4 });
+                _sounds.Add(SoundTaken);
+                actor.Ap -= weaponAp;
+                if (_state?.Units is { } delays) actor.Delay += delays.Delay(weaponTechnique);
+                int damage = RetailDamage(actor, target, weaponTechnique) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                ShowAction(actor, weaponTechnique, target, damage, returns: false);
+                Land(actor, target, damage);
+                Counter(actor, target, weaponTechnique);
+                GainBoost(actor, weaponTechnique, slot);
+                _log = $"{actor.Name} fires on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
+                break;
+            }
+            case BattleActionKind.DoubleAct:
+            {
+                // W-ACT (command 0x13) fires the matching weapon's double technique (its record's 0x18, keyCmd2tid) for
+                // all of the unit's 6 AP.
+                int doubleSlot = SameWeaponSlot(actor);
+                if (!DoubleActs(actor) || _state?.Units is not { } doubles) { _sounds.Add(SoundRefused); Refresh(); return; }
+                int doubleTechnique = doubles.AgwsTechnique(actor.CharacterId, doubleSlot, 0x18);
+                actor.Ap -= DoubleActAp;
+                if (doubles.WeaponRounds(doubles.AgwsWeapon(actor.CharacterId, doubleSlot)) > 0 && actor.Ammo[doubleSlot] != 255) actor.Ammo[doubleSlot]--;
+                actor.Delay += doubles.Delay(doubleTechnique);
+                int damage = RetailDamage(actor, target, doubleTechnique) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                ShowAction(actor, doubleTechnique, target, damage, returns: false);
+                Land(actor, target, damage);
+                Counter(actor, target, doubleTechnique);
+                GainBoost(actor, doubleTechnique, slot);
+                _log = $"{actor.Name} strikes {target.Name} twice for {damage} damage!";
                 break;
             }
             case BattleActionKind.Ether:
@@ -3455,6 +3550,7 @@ public sealed class BattleSession
         for (int step = 0; step < Installation.RetailInstallation.BattleMenuFrames; step++) yield return $"battle_menu_frame_{step}";
         for (int label = 0; label < Installation.RetailInstallation.BattleMenuLabels; label++) yield return $"battle_menu_label_{label}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
+        foreach (char wide in "・＾／") yield return $"battle_glyph_{(int)wide}";
         foreach (string name in RetailMenuScreen.Pictures()) yield return name;
     }
 
@@ -4098,7 +4194,7 @@ public sealed class BattleSession
         CloseMenu();
         // manInput gives each choice its camera (camEventExec): 0xd the ethers, 0xe the items, 0xf a guard, 0x10 the
         // A.G.W.S., 0x11 a move.
-        CameraEvent(result switch { 1 => 0xd, 2 => 0xe, 3 => 0xf, 4 => 0x10, _ => 0x11 }, member);
+        CameraEvent(result switch { 1 => 0xd, 2 => 0xe, 3 => 0xf, 4 => 0x10, 6 => 0x16, _ => 0x11 }, member);
         switch (result)
         {
             case 1: OpenList(1, member); break;
@@ -4106,6 +4202,12 @@ public sealed class BattleSession
             case 3: ExecuteAction(BattleActionKind.Guard); break;
             case 4: OpenPlaces(member, agws: true); break;
             case 5: OpenPlaces(member); break;
+            case 6:
+                // W-ACT aims at an enemy (manInput's state 0xf, curEnProc), the camera following it (event 0x15).
+                (_aimFor, _aimId, _aimType) = (3, 0, 0x80);
+                var choices = Aimable(member, _aimType);
+                _aimed = CurrentTarget() is { } current && choices.Contains(current) ? current : choices.FirstOrDefault();
+                break;
         }
     }
 
@@ -4206,6 +4308,8 @@ public sealed class BattleSession
             };
         }
         next.Place = -place;
+        // The new unit is made afresh (unitCreate, unitParaInit): its weapons hold their first rounds again.
+        Arm(next);
         var (x, z) = _places[place];
         var at = new Vector3(-x, 0f, z);
         bool boarding = actor.Pilot == null;
@@ -4473,7 +4577,7 @@ public sealed class BattleSession
         if (next == _aimed) return;
         _aimed = next;
         _sounds.Add(SoundTarget);
-        CameraEvent(_aimFor == 1 ? 9 : 0xa, member, 0, _aimed);
+        CameraEvent(_aimFor switch { 1 => 9, 3 => 0x15, _ => 0xa }, member, 0, _aimed);
     }
 
     /// <summary>
@@ -4483,10 +4587,13 @@ public sealed class BattleSession
     public void AimTake()
     {
         if (_aimFor == 0 || _aimed is not { } on) return;
+        // W-ACT's circle is refused with the system's sound 5 when its command cannot be taken (keyCmdChk 0x13).
+        if (_aimFor == 3 && (ActivePartyMember() is not { } doubler || !DoubleActs(doubler))) { _sounds.Add(SoundRefused); return; }
         var (kind, id, all) = (_aimFor, _aimId, _aimAll);
         (_aimFor, _aimAll) = (0, false);
         _sounds.Add(SoundTaken);
         if (_enemies.IndexOf(on) is >= 0 and var index) _targetIndex = index;
+        if (kind == 3) { _targetIndex = Math.Max(0, _enemies.IndexOf(on)); ExecuteAction(BattleActionKind.DoubleAct); return; }
         ExecuteAction(kind == 1 ? BattleActionKind.Ether : BattleActionKind.Item, id, on, all);
     }
 
@@ -4496,6 +4603,8 @@ public sealed class BattleSession
         if (_aimFor == 0 || ActivePartyMember() is not { } member) return;
         int list = _aimFor;
         (_aimFor, _aimAll) = (0, false);
+        // W-ACT's cross goes back to the battle menu (manInput's state 2).
+        if (list == 3) { _sounds.Add(SoundCross); OpenMenu(); return; }
         OpenList(list, member);
         CameraEvent(list == 1 ? 0xd : 0xe, member);
         _sounds.Add(SoundCross);
@@ -4565,8 +4674,38 @@ public sealed class BattleSession
         4 => (_encounter.Mode & 4) == 0 && ((member.Record?.Flags ?? 0) & 0x20) == 0
             && (member.Pilot != null || _state?.Units?.Agws(member.CharacterId) is > 0),
         5 => MoveChoices(member).Count > 0,
+        6 => DoubleActs(member),
         _ => false,
     };
+
+    /// <summary>
+    /// The weapon slot an A.G.W.S.'s W-ACT fires (calcSameWpnChk): the first of two slots that hold the same weapon, or
+    /// two of one class (0x5b and 0x70, or 0x5c and 0x71); -1 when no two match, as the VX's SWD21AG and SMG99AG do not.
+    /// </summary>
+    private int SameWeaponSlot(BattleCombatant member)
+    {
+        if (_state?.Units is not { } units) return -1;
+        int[] weapons = Enumerable.Range(0, 3).Select(slot => units.AgwsWeapon(member.CharacterId, slot)).ToArray();
+        int Class(int weapon) => weapon is 0x5b or 0x70 ? 1 : weapon is 0x5c or 0x71 ? 2 : 0;
+        bool Pair(int a, int b) => weapons[a] != 0 && (weapons[a] == weapons[b] || Class(weapons[a]) != 0 && Class(weapons[a]) == Class(weapons[b]));
+        return Pair(0, 1) || Pair(0, 2) ? 0 : Pair(1, 2) ? 1 : -1;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="member"/> may take W-ACT, the A.G.W.S. menu's first row (menuCmdExecChk's calcDblActChk):
+    /// two matching weapons, its AP full at 6, the weapon's double technique (its record's 0x18) set, and a round left in
+    /// a weapon that takes rounds.
+    /// </summary>
+    private bool DoubleActs(BattleCombatant member)
+    {
+        int slot = SameWeaponSlot(member);
+        if (slot < 0 || member.Ap != DoubleActAp || _state?.Units is not { } units) return false;
+        int weapon = units.AgwsWeapon(member.CharacterId, slot);
+        return units.AgwsTechnique(member.CharacterId, slot, 0x18) > 0 && (units.WeaponRounds(weapon) == 0 || member.Ammo[slot] > 0);
+    }
+
+    /// <summary>The AP W-ACT (command 0x13) costs (keyCmdApGet).</summary>
+    private const int DoubleActAp = 6;
 
     /// <summary>
     /// Draws the battle menu as menuBatObjDraw does: row n at 8 + 4n, 292 + 28n of the frame, the rows fanning out from
@@ -4604,14 +4743,15 @@ public sealed class BattleSession
     private void Commands(BattleCombatant member, IReadOnlyList<int> keys, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
     {
         string Named(int technique) => _state?.TechniqueNames is { } names && technique >= 1 && technique <= names.Length ? names[technique - 1] : "";
-        var rows = new List<(int Key, string Name, int Colour)>();
+        var rows = new List<(int Key, string Name, int Colour, int Technique)>();
         foreach (int key in new[] { 1, 2, 4 })
             if (ComboTechnique(member, keys.Append(key).ToList()) is > 0 and var technique)
-                // An A.G.W.S.'s row names the weapon the key fires (menuKeyGuideHelp's dataWepNameGet): SWD21AG (1704 s).
-                rows.Add((key, member.IsAgws && AgwsCommand(keys.Append(key).ToList()).Slot is >= 0 and var weaponSlot
+                // A weapon's technique (0x2dc to 0x367) is named by the weapon the key fires (menuKeyGuideHelp's
+                // dataWepNameGet by keyCmd2wno): the VX's SWD21AG (1704 s), KOS-MOS's F·GSHOT (2356 s).
+                rows.Add((key, technique - 0x2dc is >= 0 and < 0x8c && WeaponSlot(member, keys.Append(key).ToList()) is >= 0 and var weaponSlot
                     && (_weaponNames ??= _catalog?.WeaponNames()) is { } weaponNames && _state!.Units!.AgwsWeapon(member.CharacterId, weaponSlot) is > 0 and var weapon
-                    && weapon <= weaponNames.Length ? weaponNames[weapon - 1] : Named(technique), _state!.Units!.Special(technique) ? 1 : 0));
-        rows.Add((3, keys.Count == 0 ? "Menu" : "End", 2));
+                    && weapon <= weaponNames.Length ? weaponNames[weapon - 1] : Named(technique), _state!.Units!.Special(technique) ? 1 : 0, technique));
+        rows.Add((3, keys.Count == 0 ? "Menu" : "End", 2, 0));
         // The keys already pressed stand dimmed before the list, which moves on past them (941.8 s).
         float x = 8, y = 292;
         foreach (int pressed in keys)
@@ -4619,11 +4759,12 @@ public sealed class BattleSession
             put($"battle_key_{(pressed == 4 ? 4 : pressed) + 4}", x, y, 24, 24, null, "mix");
             x += 30;
         }
-        foreach (var (key, name, colour) in rows)
+        foreach (var (key, name, colour, technique) in rows)
         {
             put($"battle_key_{key}", x, y, 24, 24, null, "mix");
             put("battle_bar", x + 24, y, 173, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             put("battle_bar", x + 24, y, 173, 24, BarTints[colour], "add");
+            if (technique > 0) Figures(member, keys.Append(key).ToList(), technique, colour, x, y, put);
             float letter = x + 24 + 2 + (17 - name.Length) * 5;
             foreach (char character in name)
             {
@@ -4634,6 +4775,36 @@ public sealed class BattleSession
             y += 28;
         }
         put("battle_guide", 8, 424, 178, 11, null, "mix");
+    }
+
+    /// <summary>
+    /// Draws a weapon command's figures after its row (menuKeyGuideVal), for an A.G.W.S.'s rows and a member's back-pack
+    /// weapon's (its technique's group 6): a bar of its own from 198 across, 113 long, tinted as the row's; on it the
+    /// weapon's rounds left when it takes rounds (two digits from 206), the EP label at 230 and the technique's EP (two
+    /// digits from 248), the AP label at 272 and the AP the weapon takes (its record's byte 0xf, 6 for a back-pack
+    /// weapon's technique) at 290, all 6 down. The longplay's VX shows SMG99AG's 16 rounds (1704 s) and KOS-MOS's
+    /// F·GSHOT 12, EP 00 and AP 6 (2356 s).
+    /// </summary>
+    private void Figures(BattleCombatant member, IReadOnlyList<int> keys, int technique, int colour, float x, float y, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
+    {
+        if (_state?.Units is not { } units) return;
+        bool backPack = units.TechniqueGroup(technique) == 6;
+        int slot = WeaponSlot(member, keys);
+        if (!member.IsAgws && !backPack || slot is < 0 or > 2) return;
+        int weapon = units.AgwsWeapon(member.CharacterId, slot);
+        void Number(int value, int digits, float at)
+        {
+            value = Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1);
+            for (int place = digits - 1, step = 0; place >= 0; place--, step++)
+                put($"battle_small_{value / (int)Math.Pow(10, place) % 10}", at + step * 10, y + 6, 10, 13, DigitTint, "mix");
+        }
+        put("battle_bar", x + 198, y, 113, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
+        put("battle_bar", x + 198, y, 113, 24, BarTints[colour], "add");
+        if (units.WeaponRounds(weapon) > 0) Number(member.Ammo[slot], 2, x + 206);
+        put("battle_label_ep", x + 230, y + 6, 18, 12, null, "mix");
+        Number(EpCost(member, technique), 2, x + 248);
+        put("battle_label_ap", x + 272, y + 6, 18, 12, null, "mix");
+        Number(backPack ? BackPackAp : units.WeaponAp(weapon), 1, x + 290);
     }
 
     /// <summary>Takes the status panels off the field they were drawn on.</summary>

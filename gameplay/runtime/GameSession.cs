@@ -496,10 +496,11 @@ public sealed class GameSession : IDisposable
                         else if (action == GameAction.Cross) Battle.MenuBack();
                         return action is GameAction.Down or GameAction.Up or GameAction.Circle or GameAction.Cross;
                     }
-                    // The command list's rows: the square for the first technique, the triangle for the second, the cross
-                    // the menu (manInput's state 1); the circle starts nothing at a turn's start.
+                    // The command list's rows: the square for the first technique, the triangle for the second, the circle
+                    // the back-pack weapon's (command 7), the cross the menu (manInput's state 1).
                     if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
                     if (action == GameAction.Triangle) { Battle.ExecuteAction(BattleActionKind.Tech); return true; }
+                    if (action == GameAction.Circle) { Battle.ExecuteAction(BattleActionKind.Weapon); return true; }
                     if (action == GameAction.Cross) { Battle.OpenMenu(); return true; }
                     if (action is GameAction.R1 or GameAction.L1) { Battle.CycleTarget(); return true; }
                     return false;

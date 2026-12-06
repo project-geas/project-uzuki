@@ -312,6 +312,30 @@ public sealed class RetailUnitTable
         return unit < 1 || slot is < 0 or > 2 || Section(17) <= 0 || at >= _data.Length ? 0 : _data[at];
     }
 
+    /// <summary>The AP an A.G.W.S. pays to fire weapon <paramref name="weapon"/> (keyCmdApGet: the weapon record's byte 0xf), or 0.</summary>
+    public int WeaponAp(int weapon)
+    {
+        int record = Section(7) + (weapon - 1) * 32;
+        return weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length ? 0 : (sbyte)_data[record + 0xf];
+    }
+
+    /// <summary>
+    /// The rounds unit <paramref name="unit"/>'s slot <paramref name="slot"/> weapon starts a battle with (unitParaInit):
+    /// its record's byte 0x10 when its default equipment's halfword after the side (calcUP's 0x6a) is set; else none.
+    /// </summary>
+    public int StartingAmmo(int unit, int slot)
+    {
+        int at = Section(17) + (unit - 1) * 32 + 6 * slot, weapon = AgwsWeapon(unit, slot);
+        return weapon < 1 || at + 6 > _data.Length || BitConverter.ToInt16(_data, at + 4) == 0 ? 0 : WeaponRounds(weapon);
+    }
+
+    /// <summary>The rounds weapon <paramref name="weapon"/> holds (its record's byte 0x10), 0 for one that takes none (calcAttWpnChk).</summary>
+    public int WeaponRounds(int weapon)
+    {
+        int record = Section(7) + (weapon - 1) * 32;
+        return weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length ? 0 : _data[record + 0x10];
+    }
+
     /// <summary>The weapon an A.G.W.S. unit holds in slot <paramref name="slot"/> (its default equipment's, 6 bytes a slot), or 0.</summary>
     public int AgwsWeapon(int unit, int slot)
     {

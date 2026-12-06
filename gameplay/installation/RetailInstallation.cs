@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 115;
+    public const int Schema = 116;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1729,7 +1729,22 @@ public sealed class RetailInstallation
             if (code <= 0x20 || code >= 0x7f || !seen.Add(code)) continue;
             yield return ($"battle_glyph_{code}", Cut(font, 512 + index % 25 * 10, index / 25 * 18, 10, 18));
         }
+        // A two-byte EUC letter is cell 0xaf + i of the pair i of menuDFontIdxGet's table (pointed to from 0xa3f7dc):
+        // the slash, the middle dot of F·GSHOT and the caret; the rest of its pairs are the wide space, drawn as none.
+        int pairs = OverlayOffset(overlay, BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa3f7dc)));
+        for (int pair = 0; 0xaf + pair < 0xe6; pair++)
+            if (BattleWideLetter(overlay[pairs + 2 * pair], overlay[pairs + 2 * pair + 1]) is { } letter and not ' ')
+                yield return ($"battle_glyph_{(int)letter}", Cut(font, 512 + (0xaf + pair) % 25 * 10, (0xaf + pair) / 25 * 18, 10, 18));
     }
+
+    /// <summary>
+    /// The letter a two-byte EUC code the battle menu font draws stands for (JIS X 0208's first row: 0xa1a1 the wide
+    /// space, 0xa1a6 the middle dot, 0xa1b0 the caret, 0xa1bf the slash), or null for one it does not draw.
+    /// </summary>
+    public static char? BattleWideLetter(byte first, byte second) => (first, second) switch
+    {
+        (0xa1, 0xa1) => ' ', (0xa1, 0xa6) => '・', (0xa1, 0xb0) => '＾', (0xa1, 0xbf) => '／', _ => null,
+    };
 
     /// <summary>The battle overlay: an ELF on the disc's root that holds the battle's code and its tables.</summary>
     public const string BattleOverlay = "OV01.OVL";
@@ -1836,7 +1851,12 @@ public sealed class RetailInstallation
             int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa40a98 + 12 * (weapon - 1)));
             if (pointer == 0) { yield return ""; continue; }
             int at = OverlayOffset(overlay, pointer);
-            yield return System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at);
+            var name = new System.Text.StringBuilder();
+            // A name's EUC pair is one wide letter (F·GSHOT's middle dot); the rest are ASCII.
+            for (; overlay[at] != 0; at++)
+                if (overlay[at] >= 0xa1 && overlay[at + 1] >= 0xa1) name.Append(BattleWideLetter(overlay[at], overlay[++at]) ?? ' ');
+                else name.Append((char)overlay[at]);
+            yield return name.ToString();
         }
     }
 

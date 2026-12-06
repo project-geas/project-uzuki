@@ -3,7 +3,7 @@ using System;
 
 namespace Wol.Games.Saga.Runtime;
 
-public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Escape, Move }
+public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Escape, Move, Weapon, DoubleAct }
 public enum BattleEventSlotKind { None, Critical, Boost, Skill, PointsX2 }
 public enum BattleOutcome { Victory, Escaped, Defeat }
 
@@ -39,6 +39,12 @@ public sealed class BattleCombatant
     /// <summary>Whether the unit is an A.G.W.S. (its record's 0x40, calcUP's 0x1c).</summary>
     public bool IsAgws => ((Record?.Flags ?? 0) & 0x40) != 0;
     public bool Guarding { get; set; }
+    /// <summary>
+    /// The rounds left in each of the unit's three weapons (calcUP's 0x70): a weapon that takes rounds (calcAttWpnChk)
+    /// starts with its record's byte 0x10 when the unit is made (unitParaInit), loses one a shot (calcWpnUse) and holds
+    /// 255 for ever; 16 for the VX's SMG99AG, 12 for KOS-MOS's back-pack gun.
+    /// </summary>
+    public int[] Ammo { get; } = new int[3];
     /// <summary>
     /// The statuses the unit holds for a number of turns, a mask for each of the battle's eight groups (calcUP's 0xac):
     /// group 0 holds Poison as 0x800, Slow as 0x1000 and Stop as 0x2000, group 1 Sleep as 0x2000 (the installed
