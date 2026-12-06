@@ -5100,6 +5100,7 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.getEntrance()I"] = (_, call) => call.Int = _entrance,
             // The stage script decides when the player has the control of its own actor.
             ["xeno/util/Runtime.setPlayerControl(Z)V"] = (_, call) => SetPlayerControl(call.Ints[0] != 0),
+            ["xeno/Chr.setPlayer()V"] = (scene, call) => { if (call.This is ScriptObject player) scene.Player = player; },
             // Map visibility: negative hides/shows the whole map, non-negative toggles a map surface group (0x3051f8).
             ["xeno/Stage.setVisible(IZ)V"] = (_, call) => SetStageVisible(call.Ints[0], call.Ints[1] != 0),
             // The field's window: the message it shows, the key it waits for and the signal the player gives it.

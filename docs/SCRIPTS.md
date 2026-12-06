@@ -111,6 +111,8 @@ The opening's script asks for the level 4 for the stage, and 534, 0 and 22 for i
 
 ## The characters of the scene
 
+**The cast the runtime makes.** Many scenes never create their characters: SCE01003B1's `allen`, `shion`, `kosmos`, `op_a` and `target_b1` are fields the script only reads. The retail makes them itself. Once the scene is constructed, and before its `init`, `SCENE_instance` (0x25a210) goes through the scene class's own instance fields. Each field whose class is a `xeno/Chr` or `xeno/Unit` declaring `init()V` gets a new object of that class, constructed with the scene (its `(Lscene;)V` constructor), its `init()` run (which calls `Chr.init` with the character's number) and the field set to it. A place's script gets the same from `STAGE_instance` (0x25ae30), for `xeno/Chr` fields only and with `init()` alone. A place's `Player.init()` calls `Chr.setPlayer`, which makes that character the player. The translator emits this step after the scene's constructor (`SceneTranslation.Cast`).
+
 A character is drawn through its skeleton: the joints its motion moves, and the vertices of its model bound to them. The bones of the rig are the links of the skeleton's chains, and the model's own bone numbers are the bones' numbers. A joint may take its place or its turn from another joint, which the motion reaches before it, and the rig follows that link.
 
 The check in `tests/RigContracts.cs` holds the rig to that: at the ninetieth frame of the opening's motion the joints of the posed character stand where an independent composition of the disc's own files puts them.

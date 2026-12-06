@@ -294,8 +294,12 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         return value;
     }
 
-    /// <summary>The actor the game puts under the player's control, when the script has made one.</summary>
-    public ScriptObject? Player { get; private set; }
+    /// <summary>
+    /// The actor the game puts under the player's control, when the script has made one: the stage's player field, or
+    /// the character that last called <c>Chr.setPlayer</c> (a place's own player class calls it from its <c>init</c>,
+    /// which the retail runs as it makes the stage, STAGE_instance).
+    /// </summary>
+    public ScriptObject? Player { get; set; }
 
     /// <summary>A class the script names, with the slots a native needs it to have.</summary>
     /// <param name="name">The class's name ("xeno/util/Layout").</param>

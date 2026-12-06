@@ -182,13 +182,12 @@ public partial class SceneRender : Node
                 var rig = entry.Value.GetNodeOrNull<Node3D>("Rig");
                 if (stage.RigOf(entry.Key) is { } retail && retail.Head >= 0)
                     GD.Print($"  RIG {entry.Key}: head bone {retail.Head} at {retail.WorldPose(retail.Head).Origin} rest {retail.Rest(retail.Head).Origin} bones {retail.Bones}");
-                if (entry.Key == "character0" && model != null)
+                if (entry.Key == "character0" && model?.GetNodeOrNull(model.Skeleton) is Godot.Skeleton3D firstBones)
                 {
-                    var bones = (Godot.Skeleton3D)model.GetNodeOrNull(model.Skeleton);
                     for (int index = 0; index < 3; index++)
                     {
-                        GD.Print($"  BONE {index}: parent {bones.GetBoneParent(index)} rest {bones.GetBoneRest(index).Origin} " +
-                            $"global rest {bones.GetBoneGlobalRest(index).Origin} global pose {bones.GetBoneGlobalPose(index).Origin}");
+                        GD.Print($"  BONE {index}: parent {firstBones.GetBoneParent(index)} rest {firstBones.GetBoneRest(index).Origin} " +
+                            $"global rest {firstBones.GetBoneGlobalRest(index).Origin} global pose {firstBones.GetBoneGlobalPose(index).Origin}");
                         GD.Print($"    bind bone {model.Skin.GetBindBone(index)} pose {model.Skin.GetBindPose(index).Origin}");
                     }
                 }
