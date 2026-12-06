@@ -635,7 +635,7 @@ public sealed class BattleSession
     /// <summary>The face motions started since the last call, each a unit's number, the motion's and whether it loops.</summary>
     /// <summary>
     /// The system set's sounds the battle has played since the last take (sndSysSePlay), in order: 1 a command key
-    /// taken, 2 the cross, 5 a key refused, 0xa the target cursor moving, 0x1d an ether's cast, 0x1e a special's
+    /// taken, 2 the cross, 5 a key refused, 9 a boost, 0xa the target cursor moving, 0x1d an ether's cast, 0x1e a special's
     /// charge, 0x21 to 0x23 an enemy falling and 0x25 the battle starting.
     /// </summary>
     public IReadOnlyList<int> TakeSounds()
@@ -781,7 +781,7 @@ public sealed class BattleSession
         _ => 4,
     };
 
-    private const int SoundTaken = 1, SoundCross = 2, SoundRefused = 5, SoundTarget = 0xa, SoundEtherCast = 0x1d, SoundSpecialCharge = 0x1e, SoundStart = 0x25;
+    private const int SoundTaken = 1, SoundCross = 2, SoundRefused = 5, SoundTarget = 0xa, SoundBoost = 9, SoundEtherCast = 0x1d, SoundSpecialCharge = 0x1e, SoundStart = 0x25;
 
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
     {
@@ -3123,7 +3123,8 @@ public sealed class BattleSession
 
     /// <summary>
     /// Boosts a unit (calcBoost with the boost slot): it spends a boost (calcBc), is marked boosted, waits in the slot and
-    /// shows its boost (decoEffCall kind 100: effect 0xa3d for size classes 0 and 1, 0xa3e for 2, 0xa3f for 3 and 4).
+    /// shows its boost (decoEffCall kind 100: effect 0xa3d for size classes 0 and 1, 0xa3e for 2, 0xa3f for 3 and 4)
+    /// with the system's sound 9: the longplay's Shion boosts at 2196.4 s, her gauge dropping with the sound.
     /// </summary>
     private void BoostUnit(BattleCombatant unit, bool counter = false)
     {
@@ -3134,6 +3135,7 @@ public sealed class BattleSession
         int number = UnitNumber(unit);
         int effect = UnitParameter(number, 13) switch { 0 or 1 => 0xa3d, 2 => 0xa3e, 3 or 4 => 0xa3f, _ => 0 };
         if (effect != 0 && UnitIndex(unit) is >= 0 and var index) StartEffect(effect, index, index);
+        _sounds.Add(SoundBoost);
         _log += $"\n{unit.Name} boosts.";
     }
 
