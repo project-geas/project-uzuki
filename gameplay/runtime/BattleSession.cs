@@ -920,7 +920,7 @@ public sealed class BattleSession
     /// figure's ticks left. A figure lasts 31 of the battle objects' ticks, which run 30 a second, and bounces by the
     /// table at 0xa469c0 as it goes.
     /// </summary>
-    private readonly List<(int Unit, int Value, bool Critical, int Ticks)> _figures = new();
+    private readonly List<(int Unit, int Value, bool Critical, StrikeHit Hit, int Ticks)> _figures = new();
 
     /// <summary>The member whose technique is playing, whose next step the command list offers.</summary>
     private BattleCombatant? _comboMember;
@@ -1057,6 +1057,7 @@ public sealed class BattleSession
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
         string? pack = technique > 0 && _state?.Units is { } packs ? SpecialPack(packs.MotionPack(technique)) : null;
         bool critical = Critical;
+        var met = Hit;
         // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)
         // at each of the motion's strike frames, or when it ends if it names none (scenarioBatExecPhase40), and the
         // action ends with the user's motion (scenarioSrcEndChk). The battle steps 60 times a second, the motions 30.
@@ -1129,9 +1130,15 @@ public sealed class BattleSession
         bool blown = _state?.Units is { } blows && blows.BlowsBack(technique) && _party.Contains(target) && ((target.Record?.Flags ?? 0) & 0x40) == 0
             && target.CharacterId is < 0xbb or >= 0xc3 && Math.Abs(target.Place) < 4
             && !_party.Any(member => Math.Abs(member.Place) == Math.Abs(target.Place) + 3);
-        int struckMotion = blown ? 38 : critical ? 5 : 4;
-        int recover = models != null && target.CharacterId > 0 && target.CharacterId < models.Length
-            && _catalog!.BattleMotionTiming(models[target.CharacterId], struckMotion) is { } struckTiming ? struckTiming.Frames * 2 : 2;
+        // A missed strike plays the target's evasion, motion 26 (unitCmdEva); a guarded one its motion 30, and 28 after
+        // it unless it was guarding (unitCmdDef).
+        blown &= met == StrikeHit.Struck;
+        int struckMotion = met switch { StrikeHit.Missed => 26, StrikeHit.Guarded => 30, _ => blown ? 38 : critical ? 5 : 4 };
+        int MotionFrames(int number) => models != null && target.CharacterId > 0 && target.CharacterId < models.Length
+            && _catalog!.BattleMotionTiming(models[target.CharacterId], number) is { } struckTiming ? struckTiming.Frames * 2 : 2;
+        int recover = MotionFrames(struckMotion);
+        int then = met == StrikeHit.Guarded && !target.Guarding ? 28 : 0;
+        int thenFrames = then > 0 ? MotionFrames(then) : 0;
         for (int hit = 0; hit < hits.Length; hit++)
         {
             // A show lasts a step past its count, so the strikes wait one short of their spacing: Lightning Blast's
@@ -1142,14 +1149,14 @@ public sealed class BattleSession
             {
                 // Each strike plays the target's damage motion (unitCmdDmg), which stands it again once it ends.
                 Play(target, struckMotion);
-                Face(target, struckMotion == 4 ? 58 : 59);
-                _recovering[target] = (recover, blown);
+                if (met == StrikeHit.Struck) Face(target, struckMotion == 4 ? 58 : 59);
+                _recovering[target] = (recover, blown, then, thenFrames);
                 if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
                 landed?.Invoke();
                 if (critical) (_bannerX, _bannerKind) = (BannerFrom, 0);
-                if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, 30));
+                if (UnitIndex(target) is >= 0 and var unit) _figures.Add((unit, damage, critical, met, 30));
             }));
         }
         // A unit struck down falls in its pack's motion 6 (unitCmdDead) once the strikes have landed; an enemy then leaves
@@ -1195,7 +1202,7 @@ public sealed class BattleSession
     private const int PointsBannerFrames = 120;
 
     /// <summary>The units struck, the frames until their damage motion ends and whether the strike blew them back.</summary>
-    private readonly Dictionary<BattleCombatant, (int Frames, bool Blown)> _recovering = new();
+    private readonly Dictionary<BattleCombatant, (int Frames, bool Blown, int Then, int ThenFrames)> _recovering = new();
 
     /// <summary>The units falling and the frames until their fall ends, when an enemy leaves the field.</summary>
     private readonly List<(BattleCombatant Unit, int Frames)> _falling = new();
@@ -1255,7 +1262,9 @@ public sealed class BattleSession
         // of its place and 3), and a unit still standing goes back to its stand (unitMotStandSet).
         foreach (var (unit, struck) in _recovering.ToList())
         {
-            if (struck.Frames > 1) { _recovering[unit] = (struck.Frames - 1, struck.Blown); continue; }
+            if (struck.Frames > 1) { _recovering[unit] = struck with { Frames = struck.Frames - 1 }; continue; }
+            // unitCmdDef: a unit that guards a strike it was not guarding against plays motion 28 after its 30.
+            if (struck.Then > 0) { Play(unit, struck.Then); _recovering[unit] = (Math.Max(1, struck.ThenFrames), false, 0, 0); continue; }
             _recovering.Remove(unit);
             if (struck.Blown && UnitIndex(unit) is >= 0 and var thrown && _places != null && Math.Abs(unit.Place) + 3 < _places.Length)
             {
@@ -2192,13 +2201,54 @@ public sealed class BattleSession
     /// <summary>Whether the last strike was critical.</summary>
     public bool Critical { get; private set; }
 
+    /// <summary>How the last strike met its target (calcHit).</summary>
+    public StrikeHit Hit { get; private set; }
+
+    /// <summary>
+    /// How technique <paramref name="technique"/> meets its target (calcHit, by the record's fifth byte, its kind).
+    /// Kinds 1 to 4 always strike; kind 0 misses a target whose record's 0x1c holds 0x80, and otherwise both it and kinds
+    /// 5 and 6 roll (calcHitRate), though those two are never missed, only guarded.
+    /// calcHitRate: a fallen target is struck; a guarding one (unitCmdGuard's flag 0x800) guards; a technique whose
+    /// halfword 2 holds 0x200 strikes. Otherwise the attacker's dexterity (calcHitParaGet: halved under group 0's 0x400
+    /// or group 4's 0x200, else a quarter more under group 2's 0x40) leads the target's evasion (halved under group 0's
+    /// 0x200 or group 4's 0x100, else a quarter more when the attacker holds group 2's 0x20). A roll of a hundred less
+    /// the lead coming to 90 misses, unless the target's 0x1c holds 0x1 or the technique's halfword 2 0x400, or the
+    /// target cannot act (calcBattleChk); otherwise a second such roll coming to 85 is guarded, unless the target's
+    /// 0x1c holds 0x2 or it cannot act.
+    /// </summary>
+    private StrikeHit Strike(BattleCombatant attacker, BattleCombatant target, int technique, RetailUnitTable units)
+    {
+        int kind = units.Kind(technique);
+        if (kind is < 0 or > 6 or (>= 1 and <= 4)) return StrikeHit.Struck;
+        int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
+        if (kind == 0 && (targetKind & 0x80) != 0) return StrikeHit.Missed;
+        if (target.Hp <= 0) return StrikeHit.Struck;
+        if (target.Guarding) return StrikeHit.Guarded;
+        int flags = units.TechniqueFlags(technique);
+        if ((flags & 0x200) != 0) return StrikeHit.Struck;
+        int accuracy = UnitParameter(UnitNumber(attacker), 6), evasion = UnitParameter(UnitNumber(target), 7);
+        if (Holds(attacker, 0, 0x400) || Holds(attacker, 4, 0x200)) accuracy /= 2;
+        else if (Holds(attacker, 2, 0x40)) accuracy += accuracy / 4;
+        if (Holds(target, 0, 0x200) || Holds(target, 4, 0x100)) evasion /= 2;
+        else if (Holds(attacker, 2, 0x20)) evasion += evasion / 4;
+        int lead = accuracy - evasion;
+        if (Dice.Next(101) - lead >= 90 && (targetKind & 0x1) == 0 && (flags & 0x400) == 0 && CanAct(target))
+            return kind == 0 ? StrikeHit.Missed : StrikeHit.Struck;
+        if (Dice.Next(101) - lead >= 85 && (targetKind & 0x2) == 0 && CanAct(target)) return StrikeHit.Guarded;
+        return StrikeHit.Struck;
+    }
+
     private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
     {
         Critical = false;
+        Hit = StrikeHit.Struck;
         (_inflicted, _cured) = ((8, 0), (8, 0));
         if (_state?.Units is not { } units || attacker.Record is not { } from || target.Record is not { } to) return null;
         int power = units.Power(technique);
         if (power <= 0) return null;
+        // calcHitDmg: a strike that misses (calcHit) does nothing more; calcDmg is not reached.
+        Hit = Strike(attacker, target, technique, units);
+        if (Hit == StrikeHit.Missed) return 0;
         // calcDmg: the statuses move the attacker's strength and ether attack and the target's vitality and ether
         // defence by quarters first: Phys Atk Down (group 0's 0x100, or group 4's 0x1000) and Phys Def Down (group 0's
         // 0x80, or group 4's 0x400) take a quarter off, Ether Atk Down (group 1's 0x800) too; the attacker's Focus Ether
@@ -2235,8 +2285,16 @@ public sealed class BattleSession
             if (Holds(target, 3, 0x400) && !BackLine(target, 1)) defence += defence / 4;
             damage = 4 * attack * power / 20 - 3 * defence;
         }
-        if (damage < 0) return 0;
-        damage += Dice.Next(damage / 10 + 3);
+        // A strike whose defence outweighs it does nought, and takes no roll for the spread.
+        if (damage < 0) damage = 0;
+        else damage += Dice.Next(damage / 10 + 3);
+        // A guarded strike (calcHit's 0x200) takes a fifth off, or half when the technique's attribute (after
+        // calcAtrChg) holds 0x2; an ether technique's takes its fifth off after the Veil below.
+        int struck = units.TechniqueAttribute(technique);
+        if (Holds(attacker, 3, 0x4000)) struck = struck & ~0x1f | 0x10;
+        else if (Holds(attacker, 3, 0x2000)) struck = struck & ~0x1f | 0x8;
+        else if (Holds(attacker, 3, 0x1000)) struck = struck & ~0x1f | 0x4;
+        if (Hit == StrikeHit.Guarded && !units.Special(technique)) damage -= damage * ((struck & 0x2) != 0 ? 50 : 20) / 100;
         // An ether technique does twice as much from an attacker holding group 3's 0x40; unless its flags have 0x1000,
         // the target's Veil (group 3's 0x8) takes a quarter off and its Anti-Veil (0x4) adds a half; then group 6's
         // 0x800 takes a quarter off.
@@ -2250,6 +2308,7 @@ public sealed class BattleSession
                 damage += moved;
                 if (Holds(target, 6, 0x800)) damage -= damage / 4;
             }
+            if (Hit == StrikeHit.Guarded) damage -= damage / 5;
         }
         // calcStat: an ether technique (the record's sixth byte) on a target holding Ether Bomb (group 0's 0x20) does
         // twice as much and spends it. Reverse (group 0's 0x10) turns the strike into a recovery (calcRevHit), which HP
@@ -2319,10 +2378,6 @@ public sealed class BattleSession
         // 0x8000); at most 100. A target holding group 2's 0x8 is never struck critically, and no roll is taken. (Group
         // 7's 0x200 with calcSlotAChk, 50, is not modelled.)
         int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
-        int struck = units.TechniqueAttribute(technique);
-        if (Holds(attacker, 3, 0x4000)) struck = struck & ~0x1f | 0x10;
-        else if (Holds(attacker, 3, 0x2000)) struck = struck & ~0x1f | 0x8;
-        else if (Holds(attacker, 3, 0x1000)) struck = struck & ~0x1f | 0x4;
         if ((units.Field(target.CharacterId, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
         int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
         if (technique == 15 && (targetKind & 0xc00) == 0x400) chance += 50;
@@ -2337,7 +2392,6 @@ public sealed class BattleSession
             attacker.CriticalStreak = true;
             Critical = true;
         }
-        if (target.Guarding) damage -= damage * 20 / 100;
         // calcSpec, unless Reverse has already made the strike a recovery: a target whose record's 0x1c holds 0x200 takes
         // the strike as a recovery (calcRevHit); a target whose 0x1c holds 0x4000, 0x2000 or 0x1000 takes half when the
         // technique's byte 8, 9 or 0x0a is 2. The strike's element (the low five bits calcAtrChg leaves) meets the
@@ -2347,11 +2401,7 @@ public sealed class BattleSession
         // share of a hundred off (calcSkill 0x2000 with 0x8000, and with the element's bits shifted up eight).
         if (damage >= 0)
         {
-            int element = units.TechniqueAttribute(technique);
-            if (Holds(attacker, 3, 0x4000)) element = 0x10;
-            else if (Holds(attacker, 3, 0x2000)) element = 0x8;
-            else if (Holds(attacker, 3, 0x1000)) element = 0x4;
-            element &= 0x1f;
+            int element = struck & 0x1f;
             bool recovery = (targetKind & 0x200) != 0;
             if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 2 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 2
                 || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 2) damage /= 2;
@@ -2633,8 +2683,8 @@ public sealed class BattleSession
         {
             Play(unit, 4);
             Face(unit, 58);
-            _recovering[unit] = (recover, false);
-            if (damage > 0 && UnitIndex(unit) is >= 0 and var index) _figures.Add((index, damage, false, 30));
+            _recovering[unit] = (recover, false, 0, 0);
+            if (damage > 0 && UnitIndex(unit) is >= 0 and var index) _figures.Add((index, damage, false, StrikeHit.Struck, 30));
         }));
         ShowStill();
         if (!unit.Alive && _enemies.Contains(unit)) ShowFall(unit);
@@ -3009,7 +3059,7 @@ public sealed class BattleSession
     {
         foreach (string label in new[] { "hp", "ep", "ap", "bg" }) yield return $"battle_label_{label}";
         for (int digit = 0; digit < 10; digit++) { yield return $"battle_digit_{digit}"; yield return $"battle_small_{digit}"; }
-        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3", "battle_slot_frame", "battle_slot_0", "battle_slot_1", "battle_slot_2", "battle_slot_3" }) yield return name;
+        foreach (string name in new[] { "battle_slash", "battle_ap_on", "battle_ap_off", "battle_boost", "battle_glow", "battle_crit_plate", "battle_crit_hi", "battle_damage_crit", "battle_damage_miss", "battle_damage_guard", "battle_points", "battle_points_1", "battle_points_2", "battle_points_3", "battle_slot_frame", "battle_slot_0", "battle_slot_1", "battle_slot_2", "battle_slot_3" }) yield return name;
         for (int digit = 0; digit < 10; digit++) yield return $"battle_damage_{digit}";
         for (int frame = 0; frame < 6; frame++) yield return $"battle_cursor_{frame}";
         for (int face = 0; face < 12; face++) yield return $"battle_face_{face}";
@@ -3322,13 +3372,18 @@ public sealed class BattleSession
         }
         // The damage figures (objDmgNumDraw): the digits centred 15 apart on the struck unit's bone 15, bouncing; a
         // critical one's label 18 to the left and 14 above, sliding in over its last 8 ticks.
-        foreach (var (unit, value, critical, ticks) in _figures)
+        // objDmgNumDraw: a miss shows its label (dmgMsgPut 2) where the digits would bounce; otherwise the digits, and over
+        // them CRIT for a critical strike (label 0) or else label 3 for a guarded one (the high byte's 0x1 and 0x2).
+        foreach (var (unit, value, critical, hit, ticks) in _figures)
         {
             if (unitScreen?.Invoke(unit) is not { } point) continue;
+            float top = point.Y + FigureBounce[30 - ticks];
+            if (hit == StrikeHit.Missed) { Put("battle_damage_miss", point.X - 21, top, 43, 14); continue; }
             string digits = Math.Clamp(value, 0, 9999).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            float left = point.X - digits.Length * 15 / 2, top = point.Y + FigureBounce[30 - ticks];
+            float left = point.X - digits.Length * 15 / 2;
             for (int place = 0; place < digits.Length; place++) Put($"battle_damage_{digits[place] - '0'}", left + 15 * place, top, 15, 22);
             if (critical) Put("battle_damage_crit", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 43, 14);
+            else if (hit == StrikeHit.Guarded) Put("battle_damage_guard", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 31, 14);
         }
         if (_statusNamed != null) MessageWindow(_statusNamed, 1 << 20, true);
         if (Message is { Open: true } message) MessageWindow(message, _messageTyped, false);

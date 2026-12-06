@@ -182,3 +182,11 @@ public static class BattleRules
         return leaf.Replace('_', ' ').ToUpperInvariant();
     }
 }
+
+/// <summary>How a strike meets its target (calcHit): struck, missed (the target evades: unitCmdEva) or guarded (calcHit's 0x200: unitCmdDef).</summary>
+public enum StrikeHit
+{
+    Struck,
+    Missed,
+    Guarded,
+}

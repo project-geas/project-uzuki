@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 104;
+    public const int Schema = 105;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1519,6 +1519,8 @@ public sealed class RetailInstallation
         for (int digit = 0; digit < 10; digit++) yield return ($"battle_damage_{digit}", Cut(stat, digit * 15, 106, 15, 22));
         yield return ("battle_damage_crit", Cut(stat, 132, 209, 43, 14));
         yield return ("battle_damage_miss", Cut(stat, 132, 237, 43, 14));
+        // Label 3, DEF (31 by 14 at 175, 223), drawn over a guarded strike's digits.
+        yield return ("battle_damage_guard", Cut(stat, 175, 223, 31, 14));
 
         // The command list (menuKeyGuideDisp): keyGideDisp's button plates, 24 by 24 from its table at 0xa3f720 (the
         // square, triangle, cross and circle lit at row 192 and dim at 216); menuGuideFrameDisp's bar, one 56-by-11
