@@ -4660,7 +4660,7 @@ public sealed class BattleSession
                 float left = X + column * Width / ListColumns, top = Y + ListRowDown + row * ListPitch;
                 var tint = entry.Disabled ? grey : (System.Numerics.Vector4?)null;
                 screen.Text(entry.Name, left + ListNameIn, top, tint, edged: true);
-                // The cost or count in the slanted figures (eNumber), two places.
+                // The cost or count in the sheet's figures (eNumber), two places.
                 screen.Figures(RetailMenuScreen.Pad(entry.Value, 2), left + ListValueIn, top + ListValueDown, large: true, tint: tint);
                 if (index == _listCursor) screen.Quad($"menu_arrow_{_statusFrame / 4 % 8}", left + ListArrowIn, top + ListArrowDown, 16, 16, System.Numerics.Vector4.One);
             }

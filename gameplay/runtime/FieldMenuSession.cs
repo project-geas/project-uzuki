@@ -899,8 +899,6 @@ public sealed class FieldMenuSession
     /// <see cref="DarkFrames"/> and the windows start at <see cref="WindowsAt"/>, three steps before the longplay's
     /// first sight of them (2227.4 s, the members' 193 to the left).
     /// </summary>
-    /// <summary>How far the play time's and the purse's large figures lean right over their height, as the longplay's.</summary>
-    private const float FigureSlant = 1.5f;
 
     private const int DarkFrames = 18, WindowsAt = 44, SlideFrom = 672, HelpFrom = 224;
 
@@ -958,10 +956,10 @@ public sealed class FieldMenuSession
         Band(255);
         screen.Letters("Time", 348, 259);
         long seconds = (long)_state.PlaySeconds;
-        screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 386, 259, large: true, slant: FigureSlant);
+        screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 386, 259, large: true);
         Band(288);
         screen.Letters("Money", 334, 292);
-        float end = screen.Figures(RetailMenuScreen.Pad(_state.Gold, 9), 386, 292, large: true, slant: FigureSlant);
+        float end = screen.Figures(RetailMenuScreen.Pad(_state.Gold, 9), 386, 292, large: true);
         screen.Letters("G", end, 292);
 
         // The help line: what the entry under the cursor does, or what choosing it did.
@@ -1060,10 +1058,10 @@ public sealed class FieldMenuSession
     }
 
     /// <summary>
-    /// The member's points under the title band, in a violet band darkening downward; the figures lean on the Tech
-    /// Attacks and Ether screens and stand upright on the Characters screen (longplay 1606 s against 1996 s).
+    /// The member's points under the title band, in a violet band darkening downward; the figures are the sheet's own,
+    /// drawn as they stand (PrintNumber), as the longplay's E.Pts at 1996 s.
     /// </summary>
-    private static void PointsBand(RetailMenuScreen screen, string label, int points, float x = 0, float y = 47, float width = 254, float labelAt = 150, float rows = 26, float slant = FigureSlant)
+    private static void PointsBand(RetailMenuScreen screen, string label, int points, float x = 0, float y = 47, float width = 254, float labelAt = 150, float rows = 26)
     {
         for (int row = 0; row < rows; row += 2)
         {
@@ -1071,7 +1069,7 @@ public sealed class FieldMenuSession
             screen.Quad("", x, y + row, width, 2, new Vector4((52 - 26 * share) / 255f, (40 - 9 * share) / 255f, (60 - 23 * share) / 255f, 1f));
         }
         float end = screen.Letters(label, labelAt, y + 5);
-        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, y + 4, large: true, slant: slant);
+        screen.Figures(RetailMenuScreen.Pad(points, 4), end + 9, y + 4, large: true);
     }
 
     /// <summary>
@@ -1233,8 +1231,8 @@ public sealed class FieldMenuSession
         if (header != null)
         {
             long seconds = (long)header.Seconds;
-            screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 232, y + 66, large: true, slant: FigureSlant);
-            float end = screen.Figures(RetailMenuScreen.Pad(header.Gold, 9), 232, y + 82, large: true, slant: FigureSlant);
+            screen.Figures($"{RetailMenuScreen.Pad((int)Math.Min(99, seconds / 3600), 2)}:{RetailMenuScreen.Pad((int)(seconds / 60 % 60), 2)}:{RetailMenuScreen.Pad((int)(seconds % 60), 2)}", 232, y + 66, large: true);
+            float end = screen.Figures(RetailMenuScreen.Pad(header.Gold, 9), 232, y + 82, large: true);
             screen.Letters("G", end, y + 82);
             // The members' faces, 20 by 24 a step of 20 apart (FileThumbnailDisp: from the entry's 0xc4 across and 0x3a down;
             // the longplay's at 356, y + 69 at 1880 s).
@@ -1281,7 +1279,7 @@ public sealed class FieldMenuSession
         MemberWindow(screen, 265, 26, user, "Combatant", exp: true);
         int[] points = { v.TechPoints, v.EtherPoints, v.SkillPoints };
         for (int band = 0; band < 3 && band < text.Points.Length; band++)
-            PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28, slant: 0f);
+            PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28);
         if (members.Count > 1)
         {
             screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
@@ -1390,11 +1388,11 @@ public sealed class FieldMenuSession
                 float top = 149 + dy + 18 * row;
                 string name = Label(6 - row);
                 screen.Letters(name, 330 + dx - RetailMenuScreen.LettersWidth(name), top);
-                if (row == 0) screen.Figures(RetailMenuScreen.Pad(attack.Level, 2), 340 + dx, top, large: true, slant: FigureSlant);
+                if (row == 0) screen.Figures(RetailMenuScreen.Pad(attack.Level, 2), 340 + dx, top, large: true);
                 else if (row == 1) screen.Letters(attack.Speed == RetailTechTable.High ? "HI" : "LW", 340 + dx, top);
-                else { float after = screen.Letters("A", 340 + dx, top); screen.Figures(attack.Wait.ToString(System.Globalization.CultureInfo.InvariantCulture), after, top, large: true, slant: FigureSlant); }
+                else { float after = screen.Letters("A", 340 + dx, top); screen.Figures(attack.Wait.ToString(System.Globalization.CultureInfo.InvariantCulture), after, top, large: true); }
                 var (cost, open) = rows[row];
-                if (open) screen.Figures(RetailMenuScreen.Pad(cost, 4), 371 + dx, top, large: true, slant: FigureSlant);
+                if (open) screen.Figures(RetailMenuScreen.Pad(cost, 4), 371 + dx, top, large: true);
                 else screen.Text(Label(7), 371 + dx, top - 2, edged: true);
                 if (open && cost <= v.TechPoints) screen.Letters(Label(8), 422 + dx, top, UpOkColour);
                 if (cursor && row == _techRow) screen.Quad(arrow, 266 + dx, top, 16, 16, white);
@@ -1438,8 +1436,8 @@ public sealed class FieldMenuSession
             screen.Text(felled, 166 - screen.TextWidth(felled), 342, edged: true);
             if (shown is { } counted && v.TechAttacks.TryGetValue(counted, out var tally))
             {
-                screen.Figures(RetailMenuScreen.Pad(tally.Used, 5), 215, 320, large: true, slant: FigureSlant);
-                screen.Figures(RetailMenuScreen.Pad(tally.Defeated, 5), 215, 344, large: true, slant: FigureSlant);
+                screen.Figures(RetailMenuScreen.Pad(tally.Used, 5), 215, 320, large: true);
+                screen.Figures(RetailMenuScreen.Pad(tally.Defeated, 5), 215, 344, large: true);
             }
             else
             {
