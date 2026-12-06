@@ -2375,9 +2375,11 @@ public sealed class BattleSession
         // strikes critically. Then 50 more for technique 15 on a target whose record's 0x1c holds 0x400 of 0xc00, or for a
         // target whose 0x1c holds 0x4000, 0x2000 or 0x1000 when the technique's byte 8, 9 or 0x0a is 4; 70 more once
         // against a target holding group 4's 0x10, which it spends; and what the attacker's skills add (calcSkill 0x4000,
-        // 0x8000); at most 100. A target holding group 2's 0x8 is never struck critically, and no roll is taken. (Group
-        // 7's 0x200 with calcSlotAChk, 50, is not modelled.)
-        int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical ? 50 : 10;
+        // 0x8000); at most 100. A target holding group 2's 0x8 is never struck critically, and no roll is taken.
+        // An attacker holding group 7's 0x200 strikes critically five times in ten with a Tech Attack set in one of its
+        // HI slots (calcSlotAChk: calcUP's 0x82 and 0x84, the first two of calcSpecEquipOrg's six).
+        bool hiSlot = Holds(attacker, 7, 0x200) && _party.Contains(attacker) && _state.Vitals(attacker.CharacterId).Specials.Take(2).Contains(technique);
+        int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical || hiSlot ? 50 : 10;
         if ((units.Field(target.CharacterId, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
         int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
         if (technique == 15 && (targetKind & 0xc00) == 0x400) chance += 50;
@@ -2386,7 +2388,10 @@ public sealed class BattleSession
         if (Holds(target, 4, 0x10)) { ResetStatus(target, 4, 0x10); chance += 70; }
         if (_party.Contains(attacker)) chance += units.SkillBonus(attacker.CharacterId, 0x4000, 0x8000);
         chance = Math.Min(100, chance);
-        if (!Holds(target, 2, 0x8) && Dice.Next(100) + 1 <= chance)
+        // Only a plain HP strike (calcHit's kind 1: a technique of kind 0 without halfword 2's 0x40, not turned to a
+        // recovery, not guarded) may be critical; for any other no roll is taken.
+        bool plain = units.Kind(technique) == 0 && (units.TechniqueFlags(technique) & 0x40) == 0 && damage >= 0 && Hit != StrikeHit.Guarded;
+        if (plain && !Holds(target, 2, 0x8) && Dice.Next(100) + 1 <= chance)
         {
             damage = damage * 3 / 2;
             attacker.CriticalStreak = true;
