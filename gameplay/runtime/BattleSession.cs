@@ -1440,6 +1440,12 @@ public sealed class BattleSession
     {
         if (!_active && !Busy) return;
         if (_active) _battleFrames++;
+        // The menu's object steps once a pass of the battle's 30 Hz loop: its rows fan out and the chosen row's frame grows.
+        if (_menuOpen && _battleFrames % CameraStepFrames == 0)
+        {
+            if (_menuUnfold < MenuUnfoldSteps) _menuUnfold++;
+            if (_menuStep < Installation.RetailInstallation.BattleMenuFrames - 1) _menuStep++;
+        }
         // unitCmdDmg, once the damage motion has ended: a member blown back now stands in the place behind (dataPosTblGet
         // of its place and 3), and a unit still standing goes back to its stand (unitMotStandSet).
         foreach (var (unit, struck) in _recovering.ToList())
@@ -2219,7 +2225,6 @@ public sealed class BattleSession
                 _log = actor.InAgws ? $"{actor.Name} boards AGWS frame (ATK +20, DEF +10)!" : $"{actor.Name} exits AGWS frame.";
                 break;
             case BattleActionKind.Guard:
-                _sounds.Add(SoundCross);
                 actor.Guarding = true;
                 actor.Ap = Math.Min(6, actor.Ap + 4);
                 actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
@@ -3324,6 +3329,8 @@ public sealed class BattleSession
         for (int key = 1; key <= 8; key++) yield return $"battle_key_{key}";
         foreach (string name in new[] { "battle_bar", "battle_guide", "battle_turn_0", "battle_turn_1", "battle_turn_2", "battle_turn_3", "battle_turn_4", "battle_turn_5", "battle_turn_6", "battle_turn_7", "battle_map", "battle_map_over", "battle_map_under", "battle_map_unit", "battle_map_kind_0", "battle_map_kind_1", "battle_map_kind_2", "battle_order_kind_0", "battle_order_kind_1", "battle_order_kind_2", "battle_order_glow", "battle_order_frame", "battle_boost_plate", "battle_boost_tab", "battle_boost_frame", "battle_boost_held", "battle_boost_ring", "battle_boost_ring_counter" }) yield return name;
         for (int id = 0; id < 12; id++) yield return $"battle_order_face_{id}";
+        for (int step = 0; step < Installation.RetailInstallation.BattleMenuFrames; step++) yield return $"battle_menu_frame_{step}";
+        for (int label = 0; label < Installation.RetailInstallation.BattleMenuLabels; label++) yield return $"battle_menu_label_{label}";
         for (int code = '!'; code <= '~'; code++) yield return $"battle_glyph_{code}";
         foreach (string name in RetailMenuScreen.Pictures()) yield return name;
     }
@@ -3611,7 +3618,8 @@ public sealed class BattleSession
             _statusNamed = new FieldWindow { X = 8, Y = 104, Width = 176, Height = 30 };
             _statusNamed.Print(new[] { status.Name });
         }
-        if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
+        if (active != null && mapOpen && !entering && _menuOpen) Menu(active, Put);
+        else if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
         // The list offers the steps after the keys pressed so far, as they are pressed, until none can follow: the
         // longplay's turns to Lightning Blast as the square goes in (941.9 s), while Knuckle still plays, and goes as
         // the circle does (942.6 s), while Power Kick does.
@@ -3866,6 +3874,115 @@ public sealed class BattleSession
         new(0.909f, 0.045f, 0.631f, 1f),
         new(0.741f, 1f, 0.619f, 1f),
     };
+
+    /// <summary>
+    /// The battle menu (menuOpenBat), which the cross opens in place of the command list while a member chooses: its
+    /// rows (the table at 0xa3f038), each a label of the menu sheet and what choosing it does (menuResultBat): ETHER 1,
+    /// ITEM 2, MOVE 5, A.G.W.S. 4 and GUARD 3.
+    /// </summary>
+    private static readonly (int Label, int Result)[] MenuRows = { (0, 1), (1, 2), (2, 5), (3, 4), (5, 3) };
+
+    private bool _menuOpen;
+    private int _menuRow, _menuStep, _menuUnfold;
+
+    /// <summary>The 30 Hz steps over which the menu's rows fan out from the first (calcSplineInit's 4).</summary>
+    private const int MenuUnfoldSteps = 4;
+
+    /// <summary>Whether the battle menu is open.</summary>
+    public bool MenuOpen => _menuOpen;
+
+    /// <summary>
+    /// Opens the battle menu for the member choosing (manInput's state 2: menuOpenBat, with the system's sound 7), its
+    /// cursor on the first row.
+    /// </summary>
+    public void OpenMenu()
+    {
+        if (!_active || Busy || ActivePartyMember() == null) return;
+        EndCombo();
+        (_menuOpen, _menuRow, _menuStep, _menuUnfold) = (true, 0, 0, 0);
+        _sounds.Add(7);
+    }
+
+    /// <summary>Closes the battle menu (menuCloseBat, the system's sound 8).</summary>
+    private void CloseMenu()
+    {
+        _menuOpen = false;
+        _sounds.Add(8);
+    }
+
+    /// <summary>
+    /// Moves the menu's cursor a row down or up, round from the last to the first and back (menuBatObjFree: the pad's
+    /// down and up), with the system's sound 3; the row's frame grows again.
+    /// </summary>
+    public void MenuMove(int rows)
+    {
+        if (!_menuOpen) return;
+        _menuRow = ((_menuRow + rows) % MenuRows.Length + MenuRows.Length) % MenuRows.Length;
+        _menuStep = 0;
+        _sounds.Add(3);
+    }
+
+    /// <summary>The cross backs out of the menu to the command list (menuBatObjFree's sound 2, then menuCloseBat).</summary>
+    public void MenuBack()
+    {
+        if (!_menuOpen) return;
+        _sounds.Add(SoundCross);
+        CloseMenu();
+    }
+
+    /// <summary>
+    /// The circle chooses the cursor's row: one the member may not take is refused with the system's sound 5; otherwise
+    /// it is taken with sound 1, the menu closes and the row's command goes on (manInput's table at 0xa43e00): ETHER opens
+    /// the ethers, ITEM the items, GUARD guards (command 0x16).
+    /// </summary>
+    public void MenuTake()
+    {
+        if (!_menuOpen || ActivePartyMember() is not { } member) return;
+        int result = MenuRows[_menuRow].Result;
+        if (!MenuRowOpen(member, result)) { _sounds.Add(SoundRefused); return; }
+        _sounds.Add(SoundTaken);
+        CloseMenu();
+        switch (result)
+        {
+            case 1: ExecuteAction(BattleActionKind.Ether); break;
+            case 2: ExecuteAction(BattleActionKind.Item); break;
+            case 3: ExecuteAction(BattleActionKind.Guard); break;
+        }
+    }
+
+    /// <summary>
+    /// Whether a member may take a menu row (menuCmdExecChk): ETHER while group 1's 0x1000 does not hold it and it knows an
+    /// ether (menuEtherNumChk), ITEM while the party holds any of items 1 to 34 (dataItmBoxChk), GUARD always. A.G.W.S.
+    /// needs an A.G.W.S. (calcUP's 0x54), which no member has here; MOVE (a free place, curPosProcInit 6) is not offered
+    /// yet.
+    /// </summary>
+    private bool MenuRowOpen(BattleCombatant member, int result) => result switch
+    {
+        1 => !Holds(member, 1, 0x1000) && _state != null && member.CharacterId > 0 && _state.Vitals(member.CharacterId).Ethers.Count > 0,
+        2 => _state != null && Enumerable.Range(1, 34).Any(item => _state.ItemCount(item) > 0),
+        3 => true,
+        _ => false,
+    };
+
+    /// <summary>
+    /// Draws the battle menu as menuBatObjDraw does: row n at 8 + 4n, 292 + 28n of the frame, the rows fanning out from
+    /// the first as the menu opens. Each row is the thin frame, but the cursor's, whose frame grows a step a pass and,
+    /// grown, carries its label 27 across and 7 down, at half brightness when the member may not take it
+    /// (menuStatSpriteRGB, 0x40 of 0x80). The longplay's menu, at 1690 s, shows ETHER under the cursor.
+    /// </summary>
+    private void Menu(BattleCombatant member, Action<string, float, float, float, float, System.Numerics.Vector4?, string> put)
+    {
+        float share = _menuUnfold / (float)MenuUnfoldSteps;
+        for (int row = MenuRows.Length - 1; row >= 0; row--)
+        {
+            float x = 8 + Math.Min(4 * row, 4 * (MenuRows.Length - 1) * share), y = 292 + Math.Min(28 * row, 28 * (MenuRows.Length - 1) * share);
+            bool chosen = row == _menuRow;
+            put($"battle_menu_frame_{(chosen ? _menuStep : 0)}", x, y, 142, 32, null, "mix");
+            if (!chosen || _menuStep < Installation.RetailInstallation.BattleMenuFrames - 1) continue;
+            var (label, result) = MenuRows[row];
+            put($"battle_menu_label_{label}", x + 27, y + 7, 105, 20, MenuRowOpen(member, result) ? null : new System.Numerics.Vector4(0.5f, 0.5f, 0.5f, 1f), "mix");
+        }
+    }
 
     /// <summary>
     /// Draws the active member's command list as the battle overlay's menuKeyGuideDisp (0xa2a660) draws it while the

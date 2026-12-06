@@ -450,11 +450,21 @@ public sealed class GameSession : IDisposable
                         }
                         return action is GameAction.Square or GameAction.Triangle or GameAction.Circle or GameAction.Cross;
                     }
-                    // The command list's rows: the square for the first technique, the triangle for the second.
+                    // The battle menu, while open, takes the pad (menuBatObjFree): down and up move its cursor, the circle
+                    // chooses a row and the cross backs out to the command list.
+                    if (Battle.MenuOpen)
+                    {
+                        if (action == GameAction.Down) Battle.MenuMove(1);
+                        else if (action == GameAction.Up) Battle.MenuMove(-1);
+                        else if (action == GameAction.Circle) Battle.MenuTake();
+                        else if (action == GameAction.Cross) Battle.MenuBack();
+                        return action is GameAction.Down or GameAction.Up or GameAction.Circle or GameAction.Cross;
+                    }
+                    // The command list's rows: the square for the first technique, the triangle for the second, the cross
+                    // the menu (manInput's state 1); the circle starts nothing at a turn's start.
                     if (action == GameAction.Square) { Battle.ExecuteAction(BattleActionKind.Attack); return true; }
                     if (action == GameAction.Triangle) { Battle.ExecuteAction(BattleActionKind.Tech); return true; }
-                    if (action == GameAction.Circle) { Battle.ExecuteAction(BattleActionKind.Ether); return true; }
-                    if (action == GameAction.Cross) { Battle.ExecuteAction(BattleActionKind.Guard); return true; }
+                    if (action == GameAction.Cross) { Battle.OpenMenu(); return true; }
                     if (action is GameAction.R1 or GameAction.L1) { Battle.CycleTarget(); return true; }
                     return false;
                 }

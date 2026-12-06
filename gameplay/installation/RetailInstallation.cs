@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 108;
+    public const int Schema = 109;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -331,6 +331,11 @@ public sealed class RetailInstallation
                 // The battle's status panels, as the battle overlay draws them from its sheet.
                 byte[] battleOverlay = disc.ReadFile(BattleOverlay);
                 foreach (var (name, picture) in BattleHudPictures(new RetailSheet(data.Read(BattleHudSheet), _host.Graphics), _host.Graphics, battleOverlay))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                foreach (var (name, picture) in BattleMenuPictures(new RetailSheet(data.Read(BattleMenuSheet), _host.Graphics), _host.Graphics))
                 {
                     _host.SavePng(picture, Path.Combine(stage, name + ".png"));
                     files[name] = name + ".png";
@@ -1457,6 +1462,33 @@ public sealed class RetailInstallation
 
     /// <summary>How many columns and rows of 22-by-24 status icons the battle's status sheet holds (statTbl's u and v).</summary>
     public const int BattleStatusIconColumns = 6, BattleStatusIconRows = 4;
+
+    /// <summary>The battle overlay's menu sheet (its texture file 1).</summary>
+    public const string BattleMenuSheet = "yamamoto/stat/manu.xtx";
+
+    /// <summary>The steps a battle menu row's frame grows through, and the menu's labels the installer saves.</summary>
+    public const int BattleMenuFrames = 4, BattleMenuLabels = 6;
+
+    /// <summary>
+    /// The battle menu's pictures, as menuBatObjDraw draws them: the sheet's 8-bit texels in a 1024-wide buffer (slot
+    /// 0xd, block 0x3800) with the palette at slot 0xe (block 0x3840: the sheet's byte 0x4000). A row's frame is 142 by
+    /// 32 from the sheet's corner, a step of its growing every 32 down; its label 105 by 20 at 143 across, one every 20
+    /// down: ETHER, ITEM, MOVE, A.G.W.S. up and down, GUARD.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> BattleMenuPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
+    {
+        const int Width = 1024, Height = 128;
+        var all = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x4000) ?? throw new InvalidDataException("The battle's menu sheet does not match the retail disc.");
+        RasterImage Cut(int x, int y, int width, int height)
+        {
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy(all.Pixels, ((y + row) * Width + x) * 4, pixels, row * width * 4, width * 4);
+            return new RasterImage(width, height, RasterFormat.Rgba8, pixels);
+        }
+        for (int step = 0; step < BattleMenuFrames; step++) yield return ($"battle_menu_frame_{step}", Cut(0, step * 32, 142, 32));
+        for (int label = 0; label < BattleMenuLabels; label++) yield return ($"battle_menu_label_{label}", Cut(143, label * 20, 105, 20));
+    }
 
     /// <summary>The battle overlay's target cursor sheet.</summary>
     public const string BattleCursorSheet = "yamamoto/stat/cur.xtx";
