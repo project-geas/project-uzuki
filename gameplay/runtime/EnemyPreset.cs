@@ -17,4 +17,12 @@ namespace Wol.Games.Saga.Runtime;
 /// <param name="Walk">How far the enemy walks a thirty-a-second frame when it wanders, in metres (+0x08).</param>
 /// <param name="Flags">The enemy's flags (+0x3c, which Enemy_Init keeps at +0x37e0): 1 warns the player while it hunts
 /// them, the screen's WARNING (effect 0x2d7).</param>
-public readonly record struct EnemyPreset(float Lose, float Speed, float Fan, float Sight, float Radius, int Kind, int Pause, int ChaseFrames, float Stride, float Walk, int Flags = 0);
+/// <param name="Threat">The frames the enemy stands threatening where it gave up its chase before it walks again (+0x28,
+/// which Enemy_Init keeps as its argument 0x1c and Enemy_Threat counts).</param>
+/// <param name="TentacleFrames">The frames a reaching enemy (kinds 2, 3, 4 and 7, which reach for the player they see
+/// instead of chasing it) reaches for (+0x32).</param>
+/// <param name="TentacleFrom">The frame of its reach that it starts to stretch (+0x38).</param>
+/// <param name="TentacleTo">The frame it is stretched furthest (+0x3a).</param>
+/// <param name="TentacleReach">How far it reaches at the furthest, in metres (+0x34).</param>
+public readonly record struct EnemyPreset(float Lose, float Speed, float Fan, float Sight, float Radius, int Kind, int Pause, int ChaseFrames, float Stride, float Walk, int Flags = 0, int Threat = 0,
+    int TentacleFrames = 30, int TentacleFrom = 5, int TentacleTo = 25, float TentacleReach = 0f);

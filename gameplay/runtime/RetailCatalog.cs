@@ -378,7 +378,12 @@ public sealed class RetailCatalog : IDisposable
             float.Parse(word[4], CultureInfo.InvariantCulture), int.Parse(word[5], CultureInfo.InvariantCulture),
             int.Parse(word[6], CultureInfo.InvariantCulture), int.Parse(word[7], CultureInfo.InvariantCulture),
             float.Parse(word[8], CultureInfo.InvariantCulture), float.Parse(word[9], CultureInfo.InvariantCulture),
-            word.Length > 10 ? int.Parse(word[10], CultureInfo.InvariantCulture) : 0)).ToArray()
+            word.Length > 10 ? int.Parse(word[10], CultureInfo.InvariantCulture) : 0,
+            word.Length > 11 ? int.Parse(word[11], CultureInfo.InvariantCulture) : 0,
+            word.Length > 15 ? int.Parse(word[12], CultureInfo.InvariantCulture) : 30,
+            word.Length > 15 ? int.Parse(word[13], CultureInfo.InvariantCulture) : 5,
+            word.Length > 15 ? int.Parse(word[14], CultureInfo.InvariantCulture) : 25,
+            word.Length > 15 ? float.Parse(word[15], CultureInfo.InvariantCulture) : 0f)).ToArray()
         : Array.Empty<EnemyPreset>();
 
     /// <summary>

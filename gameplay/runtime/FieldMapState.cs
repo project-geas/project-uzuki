@@ -2672,11 +2672,30 @@ public sealed class FieldMapState
                 // Far from the player it runs at its speed; within 0.1 m, or slowed by an electric hit, two thirds as fast.
                 MoveEnemy(actor, toPlayer, distance >= 0.1f && (actor.Hits & EnemyElectric) == 0 ? preset.Speed : preset.Speed / 1.5f);
                 return;
+            case EnemyState.Tentacle:
+            {
+                // Enemy_Tentacle: from its start frame to its furthest it aims at the player and stretches from its own
+                // radius to its reach; a player within it, measured along the floor, meets it. Its length run, it stands.
+                int count = actor.StateFrames - 1;
+                actor.TentacleReach = 0f;
+                if (count >= preset.TentacleFrom && count <= preset.TentacleTo)
+                {
+                    float radius = EnemyRadius(actor);
+                    int span = Math.Max(1, preset.TentacleTo - preset.TentacleFrom);
+                    actor.TentacleReach = radius + (preset.TentacleReach - radius) * (count - preset.TentacleFrom) / span;
+                    FaceTowards(actor, toPlayer);
+                }
+                if (actor.StateFrames >= preset.TentacleFrames) SetEnemyState(actor, EnemyState.Pause);
+                return;
+            }
             case EnemyState.Threat:
+                // Enemy_Threat: it stands threatening where it gave up for its wait, then walks again (state 4), which
+                // Homing_Search turns back toward its home.
+                if (actor.StateFrames < preset.Threat - 1) break;
                 var toHome = home - actor.Position;
                 toHome.Y = 0f;
-                if (toHome.Length() <= preset.Speed) { actor.Position = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Pause); }
-                else MoveEnemy(actor, toHome, preset.Speed / 1.5f);
+                if (toHome.Length() <= preset.Walk) { actor.Position = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Pause); }
+                else { actor.RouteTarget = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Route); }
                 break;
             case EnemyState.Route:
                 var toTarget = actor.RouteTarget - actor.Position;
@@ -2708,7 +2727,8 @@ public sealed class FieldMapState
         float toward = MathF.Atan2(toPlayer.X, toPlayer.Z);
         float off = MathF.Abs(MathF.IEEERemainder(toward - facing, 2f * MathF.PI));
         if (off > DegToRad(preset.Fan) * 0.5f || !FloorReaches(actor.Position, playerPos)) return;
-        SetEnemyState(actor, EnemyState.Found);
+        // Check_Discovery by kind: kinds 2, 3, 4 and 7 reach for the player where they stand, the rest start at it.
+        SetEnemyState(actor, preset.Kind is 2 or 3 or 4 or 7 ? EnemyState.Tentacle : EnemyState.Found);
     }
 
     /// <summary>
@@ -2757,6 +2777,7 @@ public sealed class FieldMapState
     {
         actor.EnemyState = state;
         actor.StateFrames = 0;
+        actor.TentacleReach = 0f;
         if (state == EnemyState.Chase) actor.ChaseFrames = 0;
         // The state setter (Enemy_ActionReady) starts each state's motion from the enemy's own pack (Set_Motion): its
         // standing, walking and running ones from its arguments at 112, 114 and 116 (Get_DefaultMotion: the script's
@@ -2847,7 +2868,8 @@ public sealed class FieldMapState
         int index = actor.GetArgument(EnemyTypeSlot, 4);
         if (index >= 0 && index < _enemyPresets.Length) return _enemyPresets[index];
         float Float(int offset) => BitConverter.Int32BitsToSingle(actor.GetArgument(offset, 4));
-        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), actor.GetArgument(0x18, 2), 0, Float(0x00), Float(0x08));
+        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), actor.GetArgument(0x18, 2), 0, Float(0x00), Float(0x08), 0, actor.GetArgument(0x1c, 2),
+            30, 5, 25, Float(0x24));
     }
 
     /// <summary>The frames an enemy stares at the player it has just seen (the Found state's count, 14).</summary>
@@ -4719,7 +4741,9 @@ public sealed class FieldMapState
             }
             if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0 || _postBattleGrace > 0) continue;
             Vector3 pos = WorldPosition(actor);
-            if (MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
+            var along = new Vector2(pos.X - origin.X, pos.Z - origin.Z);
+            if ((MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
+                || along.Length() < actor.TentacleReach)
             {
                 int bonus = ((actor.Hits & EnemyBurnt) != 0 ? 2 : 0) | ((actor.Hits & EnemyElectric) != 0 ? 1 : 0) | ((actor.Hits & EnemySealed) != 0 ? 4 : 0);
                 PendingBattle = new BattleTrigger(group, mode, actor, bonus);

@@ -200,6 +200,9 @@ public sealed class FieldActor
     /// <summary>The way, in degrees, an enemy turns toward a share at a time (unit +0x9e4); none until it is given one.</summary>
     public float? AimTurn { get; set; }
 
+    /// <summary>How far a reaching enemy reaches this step (Enemy_Tentacle); 0 when it does not reach.</summary>
+    public float TentacleReach { get; set; }
+
     public int ElectricFrames { get; set; }
     public int SealFrames { get; set; }
 
