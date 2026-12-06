@@ -2425,7 +2425,27 @@ public sealed class BattleSession
             damage = Math.Max(0, damage);
             if (recovery) damage = -damage;
         }
-        return damage;
+        // calcDmg's end: technique 0x23e sets group 1's 0x2 unless the strike set 0x100. Group 1's 0x100 takes at once and
+        // strikes for all the target's HP; group 1's 0x2, unless the target's record protects it (calcStatProtectGet),
+        // for a quarter of it. Either makes the strike a plain one, neither critical nor guarded.
+        if (technique == 0x23e && _inflicted != (1, 0x100)) _inflicted = (1, 0x2);
+        if (_inflicted == (1, 0x100) || _inflicted == (1, 0x2) && ((_state.Units.Protection(target.CharacterId, 1)) & 0x2) == 0)
+        {
+            damage = _inflicted.Bits == 0x100 ? target.Hp : target.Hp / 4;
+            if (_inflicted.Bits == 0x100) SetStatus(target, 1, 0x100);
+            Critical = false;
+            Hit = StrikeHit.Struck;
+        }
+        // A strike that damages HP (calcHit's kind 1: not a recovery, nor a technique whose halfword 2 holds 0x40) does
+        // half on a target holding group 7's 0x2 and half as much again from an attacker holding group 7's 0x1. A
+        // technique whose halfword 2 holds 0x8 strikes for 9,999, and no strike does more.
+        if (damage >= 0 && (units.TechniqueFlags(technique) & 0x40) == 0)
+        {
+            if (Holds(target, 7, 0x2)) damage /= 2;
+            if (Holds(attacker, 7, 0x1)) damage += damage / 2;
+        }
+        if ((units.TechniqueFlags(technique) & 0x8) != 0) damage = 9_999;
+        return Math.Min(9_999, damage);
     }
 
     /// <summary>
