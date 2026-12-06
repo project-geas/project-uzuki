@@ -1219,7 +1219,7 @@ public sealed class FieldMapState
         var right = Vector3.Normalize(Vector3.Cross(ahead, Vector3.UnitY));
         var up = Vector3.Cross(right, ahead);
         var turned = MenuLightDirections.Select(d => Vector3.Normalize(right * d.X + up * d.Y - ahead * d.Z)).ToArray();
-        _portableField.SetVertexLight(new PortableVertexLight(MenuLightAmbient, turned, MenuLightColours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f), MenuLightSet);
+        _portableField.SetVertexLight(new PortableVertexLight(MenuLightAmbient, turned, MenuLightColours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true), MenuLightSet);
         // It fades in once loaded (MenuModelUnitOpen with type 2, ModelDrawTypeOpen01: a tenth more opaque each step at 30
         // Hz), and its weapons after it once their own loading task is done (tskMenuModelWeaponTaskMain). The waits are the
         // retail's loading times, as the longplay shows them (1602.67 s screen, 1604.45 s body, 1604.88 s case).
@@ -1661,7 +1661,7 @@ public sealed class FieldMapState
         var across = new Vector3(toward.Z, 0f, -toward.X);
         Vector3 World(Vector3 direction) => toward * direction.X + Vector3.UnitY * direction.Y + across * direction.Z;
         var ways = _battleLight.Directions.Select(way => World(way with { X = -way.X })).ToArray();
-        return new PortableVertexLight(_battleLight.Ambient, ways, _battleLight.Colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+        return new PortableVertexLight(_battleLight.Ambient, ways, _battleLight.Colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true);
     }
 
     /// <summary>The way the battle's light goes (1 darker, 2 back, 0 as it is) and its steps toward the dark, of 20.</summary>
@@ -5532,7 +5532,7 @@ public sealed class FieldMapState
     {
         if (!_lights.TryGetValue(set, out var lights))
             return new PortableVertexLight(new Vector3(0.65f, 0.65f, 0.7f), new[] { new Vector3(0.4f, -0.8f, 0.4f), Vector3.Zero, Vector3.Zero },
-                new[] { new Vector3(0.85f, 0.85f, 0.9f), Vector3.Zero, Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+                new[] { new Vector3(0.85f, 0.85f, 0.9f), Vector3.Zero, Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true);
         var directions = new Vector3[3];
         var colours = new Vector3[3];
         for (int light = 1; light < 4; light++)
@@ -5542,7 +5542,7 @@ public sealed class FieldMapState
             colours[light - 1] = Shade(Tint(lights.Colours[light]));
         }
         var ambient = lights.Lit[0] ? Shade(Tint(lights.Colours[0])) : Vector3.Zero;
-        return new PortableVertexLight(ambient, directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+        return new PortableVertexLight(ambient, directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true);
     }
 
     /// <summary>The light the map's light zones name at a point: zero, the studio's own, where they name none.</summary>
@@ -5602,7 +5602,7 @@ public sealed class FieldMapState
                 colours[index] = Vector3.Lerp(from.Colours[index], to.Colours[index], t);
             }
             shown = left == 0 && light == StudioLight ? null
-                : new PortableVertexLight(Vector3.Lerp(from.Ambient, to.Ambient, t), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f);
+                : new PortableVertexLight(Vector3.Lerp(from.Ambient, to.Ambient, t), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true);
         }
         _actorLights[nodeId] = (light, left, shown);
         _portableField.SetActorVertexLight(nodeId, shown);

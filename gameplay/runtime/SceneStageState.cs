@@ -2388,7 +2388,7 @@ public sealed class SceneStageState
         }
         if (!_lightColours.TryGetValue(0, out var ambient))
         {
-            _portableField.SetVertexLight(new PortableVertexLight(new Vector3(77f / 255f, 77f / 255f, 89f / 255f), [], [], NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
+            _portableField.SetVertexLight(new PortableVertexLight(new Vector3(77f / 255f, 77f / 255f, 89f / 255f), [], [], NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true));
             return;
         }
         var directions = new List<Vector3>();
@@ -2402,7 +2402,7 @@ public sealed class SceneStageState
         }
         // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them.
         var shade = Tint(ambient);
-        _portableField.SetVertexLight(new PortableVertexLight(new Vector3(shade.X, shade.Y, shade.Z), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f));
+        _portableField.SetVertexLight(new PortableVertexLight(new Vector3(shade.X, shade.Y, shade.Z), directions, colours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true));
     }
 
     /// <summary>A light's colour as the stage's colour tints it.</summary>
