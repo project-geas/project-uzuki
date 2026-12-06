@@ -59,10 +59,22 @@ public sealed class GameState
 
     /// <summary>How many characters the locked word holds.</summary>
     private const int LockedCount = 12;
+    /// <summary>
+    /// The characters in the order of their bits in the party's words (cid2bic's table at 0x43b450): a character's bit
+    /// number is its place here plus one. The friend, out and locked words hold bits 1 to 7 or 12 but never bit 4; the
+    /// A.G.W.S. word holds bits 17 to 32.
+    /// </summary>
+    private static readonly int[] CharacterBits =
+    {
+        0x3, 0x2, 0x1, 0x7, 0x6, 0x4, 0x5, 0x127, 0x128, 0x10c, 0x120, 0x121, 0xf013, 0xf014, 0xf015, 0xf016,
+        0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2101, 0x2102, 0x2103, 0x2104, 0x2105, 0x210a, 0x2201, 0xf014, 0xf015, 0xf016,
+    };
     /// <summary>How many characters the friend word holds.</summary>
     private const int FriendCount = 7;
     /// <summary>How many characters the weapon word holds.</summary>
     private const int TakeAgwsCount = 16;
+    /// <summary>The bit number of the A.G.W.S. word's first bit.</summary>
+    private const int TakeAgwsFirst = 0x11;
 
     /// <summary>The flags: one bit for each number a script names.</summary>
     private readonly byte[] _flags = new byte[FlagBytes];
@@ -953,50 +965,60 @@ public sealed class GameState
 
     /// <summary>Whether the party has the character as a friend.</summary>
     /// <param name="character">The character the scripts name.</param>
-    public bool IsFriend(int character) => Bit(Friend, character, FriendCount);
+    public bool IsFriend(int character) => Bit(Friend, PartyBit(character, 1, FriendCount));
 
     /// <summary>Makes the character the party's friend, or lets it go.</summary>
     /// <param name="character">The character the scripts name.</param>
     /// <param name="friend">Whether the character is the player's friend.</param>
-    public void SetFriend(int character, bool friend) => SetBit(FriendAt, character, friend, FriendCount);
+    public void SetFriend(int character, bool friend) => SetBit(FriendAt, PartyBit(character, 1, FriendCount), friend);
 
     /// <summary>Whether the character has left the party.</summary>
     /// <param name="character">The character the scripts name.</param>
-    public bool IsOutFriend(int character) => Bit(OutFriend, character, LockedCount);
+    public bool IsOutFriend(int character) => Bit(OutFriend, PartyBit(character, 1, LockedCount));
 
     /// <summary>Sends the character out of the party, or takes it back.</summary>
     /// <param name="character">The character the scripts name.</param>
     /// <param name="outFriend">Whether the character has left the party.</param>
-    public void SetOutFriend(int character, bool outFriend) => SetBit(OutFriendAt, character, outFriend, LockedCount);
+    public void SetOutFriend(int character, bool outFriend) => SetBit(OutFriendAt, PartyBit(character, 1, LockedCount), outFriend);
 
     /// <summary>Whether the party has locked the character.</summary>
     /// <param name="character">The character the scripts name.</param>
-    public bool IsLocked(int character) => Bit(Locked, character, LockedCount);
+    public bool IsLocked(int character) => Bit(Locked, PartyBit(character, 1, LockedCount));
 
     /// <summary>Locks the character in the party, or lets it go.</summary>
     /// <param name="character">The character the scripts name.</param>
     /// <param name="locked">Whether the party has locked the character.</param>
-    public void SetLocked(int character, bool locked) => SetBit(LockedAt, character, locked, LockedCount);
+    public void SetLocked(int character, bool locked) => SetBit(LockedAt, PartyBit(character, 1, LockedCount), locked);
 
     /// <summary>Whether the party has taken the character's weapon.</summary>
     /// <param name="character">The character the scripts name.</param>
-    public bool HasTakeAgws(int character) => Bit(TakeAgws, character, TakeAgwsCount);
+    public bool HasTakeAgws(int character) => Bit(TakeAgws, PartyBit(character, TakeAgwsFirst, TakeAgwsCount, skipFour: false));
 
     /// <summary>Takes the character's weapon, or gives it back.</summary>
     /// <param name="character">The character the scripts name.</param>
     /// <param name="taken">Whether the party has taken the weapon.</param>
-    public void SetTakeAgws(int character, bool taken) => SetBit(TakeAgwsAt, character, taken, TakeAgwsCount);
+    public void SetTakeAgws(int character, bool taken) => SetBit(TakeAgwsAt, PartyBit(character, TakeAgwsFirst, TakeAgwsCount, skipFour: false), taken);
 
-    /// <summary>Whether one of the party's words has the character in it.</summary>
-    private static bool Bit(int word, int character, int count) =>
-        character < 1 || character > count || (word >> (character - 1) & 1) == 0;
-
-    /// <summary>Sets or clears the character's bit in one of the party's words.</summary>
-    private void SetBit(int at, int character, bool on, int count)
+    /// <summary>
+    /// The bit a character holds in one of the party's words, or -1 when the word has none for it (PartyFriendOn and
+    /// its kin): its bit number (cid2bic) less the word's first, within the word's count, the friend, out and locked
+    /// words skipping bit number 4.
+    /// </summary>
+    private static int PartyBit(int character, int first, int count, bool skipFour = true)
     {
-        if (character < 1 || character > count) return;
-        int bit = 1 << (character - 1);
-        SetHalfword(at, on ? Halfword(at) | bit : Halfword(at) & ~bit);
+        int number = Array.IndexOf(CharacterBits, character) + 1;
+        int bit = number - first;
+        return number == 0 || bit < 0 || bit >= count || skipFour && number == 4 ? -1 : bit;
+    }
+
+    /// <summary>Whether one of the party's words holds a bit (PartyFriendCheck and its kin: none when there is no bit).</summary>
+    private static bool Bit(int word, int bit) => bit >= 0 && (word >> bit & 1) != 0;
+
+    /// <summary>Sets or clears a bit in one of the party's words; nothing when there is none.</summary>
+    private void SetBit(int at, int bit, bool on)
+    {
+        if (bit < 0) return;
+        SetHalfword(at, on ? Halfword(at) | 1 << bit : Halfword(at) & ~(1 << bit));
     }
 
     /// <summary>The place a party data number names: the part of the party it is in, and its place in that part.</summary>

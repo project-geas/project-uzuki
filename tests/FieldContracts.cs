@@ -112,8 +112,9 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException("The place 210 should have set the party's members by the retail's own numbers.");
             if (field.State.PartyData(0x010002) != 1 || field.State.PartyData(0x010006) != 2 || field.State.PartyData(0x01000a) != 0)
                 throw new InvalidOperationException("The place 210 should have set the party's own fields by the retail's own numbers.");
-            // The characters the script makes friends: the first two are friends, the rest are not.
-            if (field.State.Friend != 3)
+            // The characters the script makes friends: the first two are friends, the rest are not. The retail word
+            // holds a character at its place in cid2bic's table, so 1 and 2 are bits 2 and 1.
+            if (field.State.Friend != 6 || !field.State.IsFriend(1) || !field.State.IsFriend(2) || field.State.IsFriend(3))
                 throw new InvalidOperationException($"The place 210 should have made the characters 1 and 2 friends, not {field.State.Friend}.");
 
             // The player's control: the map unit of the place 210 talks to the player when the place opens, and it
