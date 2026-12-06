@@ -1980,7 +1980,7 @@ public sealed class BattleSession
                     : 0;
                 int restoring = ether > 0 ? _state!.Units!.EtherTechnique(ether) : 0;
                 string named = ether > 0 && _state!.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
-                int cost = slot == BattleEventSlotKind.Skill ? 0 : restoring > 0 ? _state!.Units!.EpCost(restoring) : 6;
+                int cost = slot == BattleEventSlotKind.Skill ? 0 : restoring > 0 ? EpCost(actor, restoring) : 6;
                 if (actor.Ep < cost) { _log = $"{actor.Name} needs {cost} EP to cast an Ether."; Refresh(); return; }
                 actor.Ep -= cost;
                 if (hurt != null)
@@ -2940,6 +2940,22 @@ public sealed class BattleSession
             if (CanBoost(enemy) && Dice.Next(100) < enemy.BoostChance) { BoostUnit(enemy); return; }
     }
 
+    /// <summary>
+    /// The EP <paramref name="unit"/> spends on technique <paramref name="technique"/> (calcTakeEpGet): the record's
+    /// second byte, doubled under group 1's 0x10, halved under group 3's 0x200, doubled under group 3's 0x40, nothing
+    /// under group 7's 0x100 for a Tech Attack in one of the unit's HI slots (calcSlotAChk), and at most 99.
+    /// </summary>
+    private int EpCost(BattleCombatant unit, int technique)
+    {
+        if (_state?.Units is not { } units) return 0;
+        int cost = units.EpCost(technique);
+        if (Holds(unit, 1, 0x10)) cost *= 2;
+        if (Holds(unit, 3, 0x200)) cost /= 2;
+        if (Holds(unit, 3, 0x40)) cost *= 2;
+        if (Holds(unit, 7, 0x100) && _party.Contains(unit) && _state.Vitals(unit.CharacterId).Specials.Take(2).Contains(technique)) cost = 0;
+        return Math.Min(99, cost);
+    }
+
     private void EnemyTurn(BattleCombatant enemy)
     {
         var target = _party.FirstOrDefault(p => p.Alive);
@@ -2959,6 +2975,8 @@ public sealed class BattleSession
         _command = 1;
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
         int technique = Technique(enemy, _decision?.Slot ?? 0);
+        // unitCmdAtk: the command spends its technique's EP (calcEp of calcTakeEpGet's, negated) as it starts.
+        if (technique > 0) enemy.Ep = Math.Clamp(enemy.Ep - EpCost(enemy, technique), 0, enemy.MaxEp);
         int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
         // The member's panel keeps the HP it loses until the strike lands (dmgValPut): the longplay's Shion stays at 102
         // while the Drone's beam is on its way and drops to 80 as the 22 goes up (2153 s).
