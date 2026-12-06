@@ -172,7 +172,7 @@ public sealed class FieldMapState
     /// <summary>The camera each triangle of the zone mesh is watched by; zero when the triangle names none.</summary>
     private int[] _zoneCameras = Array.Empty<int>();
     /// <summary>The camera floors of the map: the ground each camera watches, by the camera's number.</summary>
-    private readonly Dictionary<int, RetailUndu.CameraArea> _areas = new();
+    private readonly Dictionary<int, RetailUndu.Floor> _areas = new();
     /// <summary>The groups of the map's walk floor: the group each of its triangles belongs to.</summary>
     private int[] _groups = Array.Empty<int>();
     /// <summary>The group of the map the player is in; zero when the player is in none.</summary>
@@ -810,29 +810,57 @@ public sealed class FieldMapState
             float lift = DegToRad(pitch);
             var offset = new Vector3(MathF.Sin(azimuth) * MathF.Cos(lift), MathF.Sin(lift), MathF.Cos(azimuth) * MathF.Cos(lift)) * distance;
             var eye = centre + offset;
-            bool Over(Vector3 point) => point.X >= area.MinX && point.X <= area.MaxX && point.Z >= area.MinZ && point.Z <= area.MaxZ;
-            if (!Over(eye) && Over(centre))
+            float ground = MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z);
+            if (CameraFloorHeight(area, eye.X, eye.Z) == null && CameraFloorHeight(area, centre.X, centre.Z) != null && ground > 0f)
             {
-                // The share of the way out at which the line leaves the floor, less 0.1 of the ground it crosses.
+                // Off the floor the eye comes in along the line from the centre to the first open edge it crosses, less
+                // 0.1 of the ground, keeping its pitch.
                 float leave = 1f;
-                if (offset.X > 0f) leave = MathF.Min(leave, (area.MaxX - centre.X) / offset.X);
-                else if (offset.X < 0f) leave = MathF.Min(leave, (area.MinX - centre.X) / offset.X);
-                if (offset.Z > 0f) leave = MathF.Min(leave, (area.MaxZ - centre.Z) / offset.Z);
-                else if (offset.Z < 0f) leave = MathF.Min(leave, (area.MinZ - centre.Z) / offset.Z);
-                float ground = MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z);
-                if (ground > 0f) distance *= MathF.Max(0f, leave * ground - 0.1f) / ground;
+                foreach (var triangle in area.Triangles)
+                    for (int edge = 0; edge < 3; edge++)
+                    {
+                        if (triangle.Neighbours[edge] >= 0) continue;
+                        var from = area.Vertices[triangle.Corners[edge]];
+                        var to = area.Vertices[triangle.Corners[(edge + 1) % 3]];
+                        float ex = to.X - from.X, ez = to.Z - from.Z;
+                        float denominator = offset.X * ez - offset.Z * ex;
+                        if (MathF.Abs(denominator) < 1e-6f) continue;
+                        float t = ((from.X - centre.X) * ez - (from.Z - centre.Z) * ex) / denominator;
+                        float u = ((from.X - centre.X) * offset.Z - (from.Z - centre.Z) * offset.X) / denominator;
+                        if (t >= 0f && t < leave && u >= 0f && u <= 1f) leave = t;
+                    }
+                distance *= MathF.Max(0f, leave * ground - 0.1f) / ground;
+                eye = centre + offset * (distance / preset.Distance);
             }
-            // An eye over the floor, brought in or not, stands no higher than it. At place 250 the longplay's cam 6
-            // (2028.5-2029.75 s) is brought in to the floor's edge and then down to its height, which shows the upper
-            // walkway's save point above the rail.
-            if ((Over(eye) || Over(centre)) && centre.Y + distance * MathF.Sin(lift) > area.Height)
+            // An eye over the floor, brought in or not, stands no higher than the floor under it. Place 10's cam 1 looks
+            // from over the floor's lower step, 3 m high, and so lower and flatter than its 28 degrees (longplay 3110 s);
+            // at place 250 the longplay's cam 6 (2028.5-2029.75 s) is brought in to the floor's edge and then down.
+            if (CameraFloorHeight(area, eye.X, eye.Z) is { } height && eye.Y > height)
             {
-                float across = distance * MathF.Cos(lift), rise = area.Height - centre.Y;
+                float across = distance * MathF.Cos(lift), rise = height - centre.Y;
                 pitch = MathF.Atan2(rise, across) * 180f / MathF.PI;
                 distance = MathF.Sqrt(across * across + rise * rise);
             }
         }
         _portableField.SetCameraGeometry(distance, _shownField = preset.Field, azimuth, pitch);
+    }
+
+    /// <summary>The height of a camera floor at a point of the ground, or none where the floor does not reach.</summary>
+    private static float? CameraFloorHeight(RetailUndu.Floor floor, float x, float z)
+    {
+        foreach (var triangle in floor.Triangles)
+        {
+            var a = floor.Vertices[triangle.Corners[0]];
+            var b = floor.Vertices[triangle.Corners[1]];
+            var c = floor.Vertices[triangle.Corners[2]];
+            float area = (b.X - a.X) * (c.Z - a.Z) - (c.X - a.X) * (b.Z - a.Z);
+            if (MathF.Abs(area) < 1e-9f) continue;
+            float u = ((x - a.X) * (c.Z - a.Z) - (c.X - a.X) * (z - a.Z)) / area;
+            float v = ((b.X - a.X) * (z - a.Z) - (x - a.X) * (b.Z - a.Z)) / area;
+            if (u < -1e-5f || v < -1e-5f || u + v > 1f + 1e-5f) continue;
+            return a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
+        }
+        return null;
     }
 
     /// <summary>
@@ -1973,11 +2001,18 @@ public sealed class FieldMapState
         if (!document.RootElement.TryGetProperty("areas", out var areas)) return;
         foreach (var area in areas.EnumerateArray())
         {
-            var min = area.GetProperty("min");
-            var max = area.GetProperty("max");
-            _areas[area.GetProperty("camera").GetInt32()] = new(
-                area.GetProperty("camera").GetInt32(), area.GetProperty("height").GetSingle(),
-                min[0].GetSingle(), max[0].GetSingle(), min[1].GetSingle(), max[1].GetSingle());
+            var areaVertices = new List<Vector3>();
+            foreach (var vertex in area.GetProperty("vertices").EnumerateArray())
+                areaVertices.Add(new(vertex[0].GetSingle(), vertex[1].GetSingle(), vertex[2].GetSingle()));
+            var areaTriangles = new List<RetailUndu.Triangle>();
+            foreach (var triangle in area.GetProperty("triangles").EnumerateArray())
+            {
+                var corners = triangle.GetProperty("vertices");
+                var across = triangle.GetProperty("neighbours");
+                areaTriangles.Add(new(new[] { corners[0].GetInt32(), corners[1].GetInt32(), corners[2].GetInt32() },
+                    new[] { across[0].GetInt32(), across[1].GetInt32(), across[2].GetInt32() }, true, 0));
+            }
+            _areas[area.GetProperty("camera").GetInt32()] = new(areaVertices.ToArray(), areaTriangles.ToArray());
         }
     }
 

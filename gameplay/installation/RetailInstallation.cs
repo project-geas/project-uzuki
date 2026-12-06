@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 124;
+    public const int Schema = 125;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1117,13 +1117,18 @@ public sealed class RetailInstallation
                 }
                 var areas = new JsonArray();
                 foreach (var area in undu.Areas)
-                    areas.Add(new JsonObject
-                    {
-                        ["camera"] = area.Camera,
-                        ["height"] = area.Height,
-                        ["min"] = new JsonArray { area.MinX, area.MinZ },
-                        ["max"] = new JsonArray { area.MaxX, area.MaxZ },
-                    });
+                {
+                    var areaVertices = new JsonArray();
+                    foreach (var vertex in area.Mesh.Vertices) areaVertices.Add(new JsonArray { vertex.X, vertex.Y, vertex.Z });
+                    var areaTriangles = new JsonArray();
+                    foreach (var triangle in area.Mesh.Triangles)
+                        areaTriangles.Add(new JsonObject
+                        {
+                            ["vertices"] = new JsonArray { triangle.Corners[0], triangle.Corners[1], triangle.Corners[2] },
+                            ["neighbours"] = new JsonArray { triangle.Neighbours[0], triangle.Neighbours[1], triangle.Neighbours[2] },
+                        });
+                    areas.Add(new JsonObject { ["camera"] = area.Camera, ["vertices"] = areaVertices, ["triangles"] = areaTriangles });
+                }
                 cameras["areas"] = areas;
                 string cameraFile = $"map/{map}.cameras";
                 File.WriteAllText(Path.Combine(stage, cameraFile), cameras.ToJsonString());

@@ -65,10 +65,12 @@ public sealed class SceneStageState
 
     /// <summary>
     /// The GS depth of a point one metre in front of the camera, over <see cref="HighlightNone"/>. xglCameraViewScreen
-    /// gives the GS depth as (zmax + zmin)/2 − (zmax − zmin)/2 · z/w over the 0..0xffffff range, and with the frustum
-    /// taking the default near plane (0.01, xglCameraClipRangeDefault) to z/w = 0 that is 0xffffff/2 · 0.01 / distance.
-    /// The longplay bounds it: Shion's hair keeps its highlight 1.78 m away in SCE01002 (1012 s), and her body has
-    /// none 5.2 m away in place 10's field (3110 s), where her tights show their own dark brown.
+    /// gives the GS depth as (zmax + zmin)/2 − (zmax − zmin)/2 · z/w over 0..0xffffff, from the default clip range
+    /// (0.01 to 99000, xglCameraClipRangeDefault); the frustum itself is built on VU0 and not read, and the longplay
+    /// says it takes the near plane to z/w = 0, the GS depth then 0xffffff/2 · 0.01 / distance. Place 10's field
+    /// (3110 s), its camera brought down to the floor, draws Shion's body without highlights 4.7 m away, her tights
+    /// dark brown and her jacket's purple dull, where 0xffffff · 0.01 would leave her a third of them; SCE01002's wider
+    /// shot (1012 s) keeps her hair's highlight 1.78 m away.
     /// </summary>
     internal const float HighlightScale = 0xffffff / 2f * 0.01f / HighlightNone;
     /// <summary>The actor each peer holds its model in, by the peer the script keeps it in.</summary>
