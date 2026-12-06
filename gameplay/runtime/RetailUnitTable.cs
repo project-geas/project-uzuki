@@ -455,6 +455,17 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// A field of technique <paramref name="technique"/>'s record (dataTecGet, as TECPARA_GET reads it): an unsigned
+    /// byte or a signed halfword at <paramref name="offset"/>, or 0 for a technique the table does not hold.
+    /// </summary>
+    public int TechniqueField(int technique, int offset, int size)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd || offset + size > TechniqueSize) return 0;
+        return size == 1 ? _data[at + offset] : BitConverter.ToInt16(_data, at + offset);
+    }
+
+    /// <summary>
     /// Character <paramref name="character"/>'s default weapon slot <paramref name="slot"/> (dataDefEquipGet, 6 bytes a
     /// slot): its weapon (halfword 0) and the attribute set on it (halfword 4), which the battle copies to calcUP's 0x5e
     /// and 0x6a.

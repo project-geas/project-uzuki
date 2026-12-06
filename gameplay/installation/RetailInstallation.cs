@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 119;
+    public const int Schema = 120;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -463,7 +463,11 @@ public sealed class RetailInstallation
                         if (BitConverter.ToUInt16(think, at + 6) is var start and > 0) thinkEntries.Add(($"set{set}.start", start));
                         if (BitConverter.ToUInt16(think, at + 8) is var end and > 0) thinkEntries.Add(($"set{set}.end", end));
                         for (int unit = BitConverter.ToUInt16(think, at), number = 0; unit + 8 <= think.Length && BitConverter.ToUInt16(think, unit) != 0; unit += 8, number++)
+                        {
                             if (BitConverter.ToUInt16(think, unit + 4) is var ai and > 0) thinkEntries.Add(($"set{set}.member{number}", ai));
+                            // Its code as a strike's damage lands on it (thinkUnitDmgExec, from scenarioBatEnd).
+                            if (BitConverter.ToUInt16(think, unit + 6) is var damage and > 0) thinkEntries.Add(($"set{set}.member{number}.damage", damage));
+                        }
                     }
                     File.WriteAllText(Path.Combine(stage, "battle", "think", $"{index:000}.json"), ThinkTranslation.Translate($"think{index:000}", think, thinkEntries).ToJsonString());
                     files[$"battle/think/{index:000}.flows"] = $"battle/think/{index:000}.json";
