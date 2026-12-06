@@ -2686,8 +2686,10 @@ public sealed class BattleSession
             // The rare chance rises by the share of itself the striker's skills give (calcSkill 0x1000, 0x8000), to 100.
             int bonus = _party.Contains(killer) ? _state.Units.SkillBonus(killer.CharacterId, 0x1000, 0x8000) : 0;
             int rare = Math.Min(100, spoils.RareChance + (bonus > 0 ? spoils.RareChance * bonus / 100 : 0));
-            var (kind, item) = Dice.Next(100) < rare ? (spoils.RareKind, spoils.RareItem)
-                : Dice.Next(100) < spoils.CommonChance ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
+            // A fallen unit holding group 7's 0x8 leaves no rare item (the common roll is taken instead), and one holding
+            // its 0x10 no common one.
+            var (kind, item) = Dice.Next(100) < rare && !Holds(fallen, 7, 0x8) ? (spoils.RareKind, spoils.RareItem)
+                : Dice.Next(100) < spoils.CommonChance && !Holds(fallen, 7, 0x10) ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
             if (ItemHeld(kind, item)) _spoils.Add((kind, item));
         }
 
