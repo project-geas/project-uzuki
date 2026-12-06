@@ -209,7 +209,10 @@ public sealed class FieldWindow
                     _wait = part.Number;
                     _pages.Add(new Page(_speaker, _buffer.ConvertAll(Plain), part.Number));
                     return;
-                case "clear": _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; _rowsAllowed = RowsShown; break;
+                // A cleared window keeps its speaker's label until the script gives another: the longplay's place 10 shows
+                // "Allen" over the page after his first clear() (3112 s), and the scripts end a speaker's turn with an
+                // empty label() of their own (1,010 of them).
+                case "clear": _buffer.Clear(); _lineOpen = false; _colours = ""; _rowsAllowed = RowsShown; break;
                 case "close": _ended = true; _buffer.Clear(); _speaker = ""; _lineOpen = false; _colours = ""; _rowsAllowed = RowsShown; _queue.Clear(); return;
                 case "color":
                     if (_lineOpen && _buffer.Count > 0) _buffer[^1] += $"/[color({part.Text})]";

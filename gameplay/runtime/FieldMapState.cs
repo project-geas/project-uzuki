@@ -367,6 +367,12 @@ public sealed class FieldMapState
     internal static readonly Vector2 RetailScreen = new(640, 448);
     /// <summary>Where the retail puts a window its script gives no location.</summary>
     private static readonly Vector2 DefaultWindowLocation = new(36, 350);
+    /// <summary>
+    /// The same place in the retail's own measure, which <c>Window.setLocation</c> takes: TWIN_create2 (0x25dc68) starts
+    /// every window at 16, 305 of the 512-by-448 frame. The scripts' own 15, 305 is that window, and their 15, 15 the one
+    /// at the top of the screen.
+    /// </summary>
+    private static readonly Vector2 RetailWindowLocation = new(16, 305);
     /// <summary>Where that window ends across (the longplay's tutorial windows, 811 s: 37 to 617 of 640).</summary>
     private const float DefaultWindowRight = 616f;
     /// <summary>The field window's text: its place inside the window, its size and its lines' spacing, in the 320-by-224 layer.</summary>
@@ -3793,9 +3799,9 @@ public sealed class FieldMapState
             Vector2? pos = location / 2f;
             // A window with a size of its own (the battle's messages) keeps it.
             // The retail's own window ends at 616 across, not as far in from the right as it starts from the left.
-            Vector2? size = window.Width > 0 && window.Height > 0 ? new Vector2(window.Width, window.Height) / 2f : new Vector2(
-                location == DefaultWindowLocation ? (DefaultWindowRight - location.X) / 2f : MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
-                MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 40f));
+            // A field window is the retail's one box wherever the script moves it (TWIN_init2).
+            Vector2? size = window.Width > 0 && window.Height > 0 ? new Vector2(window.Width, window.Height) / 2f
+                : new Vector2((DefaultWindowRight - DefaultWindowLocation.X) / 2f, RetailScreen.Y / 2f - DefaultWindowLocation.Y / 2f - 8f);
             var markerSize = size.Value;
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
             // A blank first line is the retail's own (place 210's "Virtual Tutorial" stands on the second line); only the end is trimmed.
@@ -5117,18 +5123,17 @@ public sealed class FieldMapState
             // The signal the player gave to the window: the retail's own getter takes it away as it reads it.
             ["xeno/util/Window.getSignal()I"] = (_, call) => call.Int = WindowOf(call)?.TakeSignal() ?? 0,
             ["xeno/util/Window.signal(I)V"] = (_, call) => WindowOf(call)?.GiveSignal(call.Ints[0]),
+            // The retail moves the window in its 512-by-448 frame; the field's windows are placed in the 640-by-448 one.
             ["xeno/util/Window.setLocation(II)V"] = (_, call) =>
             {
                 if (WindowOf(call) is not { } window) return;
-                window.X = call.Ints[0];
-                window.Y = call.Ints[1];
+                window.X = DefaultWindowLocation.X + (call.Ints[0] - RetailWindowLocation.X) * RetailScreen.X / 512f;
+                window.Y = DefaultWindowLocation.Y + (call.Ints[1] - RetailWindowLocation.Y);
             },
-            ["xeno/util/Window.setSize(II)V"] = (_, call) =>
-            {
-                if (WindowOf(call) is not { } window) return;
-                window.Width = call.Ints[0];
-                window.Height = call.Ints[1];
-            },
+            // Window.setSize (0x2f8948) stores the lines and columns, but TWIN_init2 (0x25db30), which it calls, lays a
+            // field window out again at the field's own 42 columns of 3 lines in a 460-by-80 box: the scripts' setSize(4, 45)
+            // changes nothing the player sees.
+            ["xeno/util/Window.setSize(II)V"] = static (_, _) => { },
             // The field's menu: the choices it offers and the one the player made.
             ["xeno/util/Menu.create()Lxeno/util/Menu;"] = (_, call) =>
             {
