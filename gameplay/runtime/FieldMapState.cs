@@ -2706,9 +2706,12 @@ public sealed class FieldMapState
                 if (toTarget.Length() <= preset.Walk || actor.Position == before) SetEnemyState(actor, EnemyState.Pause);
                 break;
             case EnemyState.Pause when actor.StateFrames >= Math.Max(1, preset.Pause):
-                // Enemy_Pause's end by kind: some always walk on, some walk on or stand again at random, the rest stand.
-                bool walks = preset.Kind is 1 or 2 or 3 or 8 or 9 || (preset.Kind is 4 or 7 or 10 or 11 && Random.Shared.Next(2) == 0);
-                if (walks && preset.Stride > 0f && preset.Walk > 0f && RouteLeg(actor, preset.Stride) is { } target)
+                // Enemy_Pause's end by kind: 1, 2, 3, 8 and 9 walk on; 4, 7, 10 and 11 walk on or threaten at random
+                // (state 2); 5 and 6 stand again.
+                bool random = preset.Kind is 4 or 7 or 10 or 11, threatens = random && Random.Shared.Next(2) == 1;
+                bool walks = preset.Kind is 1 or 2 or 3 or 8 or 9 || (random && !threatens);
+                if (threatens) SetEnemyState(actor, EnemyState.Threat);
+                else if (walks && preset.Stride > 0f && preset.Walk > 0f && RouteLeg(actor, preset.Stride) is { } target)
                 {
                     actor.RouteTarget = target;
                     SetEnemyState(actor, EnemyState.Route);
