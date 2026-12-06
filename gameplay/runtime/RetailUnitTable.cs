@@ -281,6 +281,17 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// The A.G.W.S. character <paramref name="character"/> pilots from the start (dataPlUnitInit copies its default
+    /// equipment's halfword 0x18 to the member's 0x54): the A.G.W.S.'s unit number, 17 to 32, or 0 for none. Shion's is
+    /// 17, the VX she boards in the longplay (2347 s).
+    /// </summary>
+    public int Agws(int character)
+    {
+        int at = Section(17) + (character - 1) * 32 + 0x18;
+        return character < 1 || Section(17) <= 0 || at + 2 > _data.Length ? 0 : BitConverter.ToInt16(_data, at) is var agws and >= 17 and <= 32 ? agws : 0;
+    }
+
+    /// <summary>
     /// Whether weapon <paramref name="weapon"/> is drawn as the battle starts (dataUnitFileLoad2Sub): a weapon's model is
     /// made hidden and then shown, unless it is weapon 12 or the technique its record names (halfword 0x14, section 3's
     /// 24-byte records) is of kind 6 (the record's byte 0x11); those wait for a motion's cue to show them.

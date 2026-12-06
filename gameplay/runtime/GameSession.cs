@@ -292,6 +292,9 @@ public sealed class GameSession : IDisposable
             foreach (var (file, part, number) in Battle.TakeUnitSounds())
                 if (_catalog.BattleSound(file, part, number) is { Length: > 0 } wav) _audio.PlayWav($"battle_{file}_{part}_{number}", wav);
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
+            foreach (var (unit, number, at) in Battle.TakeChanges())
+                if (_catalog.BattleModels() is { } changeModels && number > 0 && number < changeModels.Length)
+                    _field.ChangeBattleUnit(unit, changeModels[number], at, number < 17 ? MemberWeapons(number) : new List<(string, int, bool)>());
         }
         // An ended battle is left once it has shown its last action.
         if (_battleFinish is { } finished && !Battle.Busy)

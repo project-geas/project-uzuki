@@ -32,11 +32,12 @@ public sealed class BattleCombatant
     public int BoostGauge { get; set; }
     /// <summary>The points toward the next boost (the unit's byte 0x3d): 50 make one.</summary>
     public int BoostPoints { get; set; }
-    public bool InAgws { get; set; }
     public int Attack { get; }
     public int Defense { get; }
-    public int EffectiveAttack => InAgws ? Attack + 20 : Attack;
-    public int EffectiveDefense => InAgws ? Defense + 10 : Defense;
+    public int EffectiveAttack => Attack;
+    public int EffectiveDefense => Defense;
+    /// <summary>Whether the unit is an A.G.W.S. (its record's 0x40, calcUP's 0x1c).</summary>
+    public bool IsAgws => ((Record?.Flags ?? 0) & 0x40) != 0;
     public bool Guarding { get; set; }
     /// <summary>
     /// The statuses the unit holds for a number of turns, a mask for each of the battle's eight groups (calcUP's 0xac):
@@ -81,6 +82,9 @@ public sealed class BattleCombatant
 
     /// <summary>The unit's record in the battle's table, which the retail damage reads, or null for a made-up unit.</summary>
     public RetailUnitTable.Unit? Record { get; set; }
+
+    /// <summary>The member an A.G.W.S. carries (the unit's 0x50, unitCmdUnitChange), whose portrait and EP it shows; null for any other unit.</summary>
+    public BattleCombatant? Pilot { get; init; }
 
     /// <summary>What the unit's equipment adds to its attack, defence and ether defence (nothing for an enemy).</summary>
     public (int Attack, int Defence, int EtherDefence) Equipment { get; set; }

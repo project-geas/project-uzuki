@@ -107,12 +107,10 @@ foreach (int place in forcedPlaces)
 }
 if (BattleRules.PostBattleEvent(210) != 0)
     throw new InvalidOperationException("Non-battle place 210 unexpectedly mapped to a post-battle event.");
+// A member is no A.G.W.S. until it calls one: the battle changes it for the A.G.W.S.'s own unit (unitCmdUnitChange).
 var combatant = BattleRules.MakePartyMember(state, 1);
-int baseAtk = combatant.EffectiveAttack;
-int baseDef = combatant.EffectiveDefense;
-combatant.InAgws = true;
-if (combatant.EffectiveAttack != baseAtk + 20 || combatant.EffectiveDefense != baseDef + 10)
-    throw new InvalidOperationException("BattleCombatant AGWS stat bonus contract failed.");
+if (combatant.IsAgws || combatant.Pilot != null)
+    throw new InvalidOperationException("A party member should not start as an A.G.W.S.");
 if (BattleRules.FormatEnemyName("enemy/gnosis_cyclops", 2) != "GNOSIS CYCLOPS")
     throw new InvalidOperationException("BattleRules.FormatEnemyName contract failed.");
 

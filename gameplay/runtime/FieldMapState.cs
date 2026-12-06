@@ -1320,12 +1320,45 @@ public sealed class FieldMapState
     /// <summary>The model each battle unit's actor is drawn with, for its motions' timing.</summary>
     private readonly Dictionary<string, string> _battleModels = new(StringComparer.Ordinal);
 
-    private void StandBattleUnit(string actor, string model)
+    private void StandBattleUnit(string actor, string model, int? unit = null)
     {
         _battleModels[actor] = model;
         if (_catalog?.BattleMotionPack(model) is not { } bytes || new RetailMotion.Pack(bytes) is not { Count: > 0 } pack) return;
-        _battleUnits[^1] = (actor, pack);
-        PlayBattleMotion(_battleUnits.Count - 1, 1, loop: true);
+        int at = unit ?? _battleUnits.Count - 1;
+        _battleUnits[at] = (actor, pack);
+        PlayBattleMotion(at, 1, loop: true);
+    }
+
+    /// <summary>The actors battle units were drawn with before they changed, by the unit and the model, to stand again when they change back.</summary>
+    private readonly Dictionary<(int Unit, string Model), (string Actor, RetailMotion.Pack Pack)> _changedOut = new();
+
+    /// <summary>
+    /// Draws battle unit <paramref name="unit"/> as another (unitCmdUnitChange: a member calling its A.G.W.S. or leaving
+    /// it): its actor is put out of sight and <paramref name="model"/>'s stands at <paramref name="at"/> in the battle's
+    /// space, facing the enemies, with <paramref name="weapons"/>; an actor it was drawn with before comes back.
+    /// </summary>
+    public void ChangeBattleUnit(int unit, string model, Vector3 at, IReadOnlyList<(string Model, int Accessory, bool Drawn)> weapons)
+    {
+        if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
+        _portableField.SetActorVisible(held.Actor, false);
+        _changedOut[(unit, _battleModels.GetValueOrDefault(held.Actor, ""))] = held;
+        var (centre, toward) = BattleFrame();
+        var spot = centre + toward * at.X + new Vector3(toward.Z, 0f, -toward.X) * at.Z;
+        var rot = RetailJoint.JointBasis.RotationY(MathF.Atan2(toward.X, toward.Z));
+        var basis = new System.Numerics.Matrix4x4(rot.X.X, rot.X.Y, rot.X.Z, 0f, rot.Y.X, rot.Y.Y, rot.Y.Z, 0f, rot.Z.X, rot.Z.Y, rot.Z.Z, 0f, 0f, 0f, 0f, 1f);
+        _battleFacings.Remove(held.Actor);
+        if (_changedOut.Remove((unit, model), out var back))
+        {
+            _battleUnits[unit] = back;
+            _portableField.SetActorBasisTransform(back.Actor, spot, basis);
+            _portableField.SetActorVisible(back.Actor, true);
+            PlayBattleMotion(unit, 1, loop: true);
+            return;
+        }
+        if (AddBattleActor(model, spot, basis) is not { } id) return;
+        if (_rigs.ContainsKey(id)) StandBattleUnit(id, model, unit);
+        else _battleUnits[unit] = null;
+        ArmBattleUnit(id, weapons);
     }
 
     /// <summary>
@@ -1746,6 +1779,10 @@ public sealed class FieldMapState
         _weaponCues.Clear();
         _battleModels.Clear();
         _battleFrame = null;
+        // A unit's first actor put out of sight by a change (the player's own, when it boarded) is seen again.
+        foreach (var (key, (actor, _)) in _changedOut)
+            if (!actor.StartsWith("battle", StringComparison.Ordinal)) _portableField.SetActorVisible(actor, true);
+        _changedOut.Clear();
         foreach (var key in _battleEffects)
             if (_effects.Remove(key, out var ended)) Undraw(ended);
         _battleEffects.Clear();

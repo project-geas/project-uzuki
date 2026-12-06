@@ -2252,8 +2252,7 @@ public sealed class BattleSession
                 break;
             }
             case BattleActionKind.Agws:
-                actor.InAgws = !actor.InAgws;
-                _log = actor.InAgws ? $"{actor.Name} boards AGWS frame (ATK +20, DEF +10)!" : $"{actor.Name} exits AGWS frame.";
+                ChangeAgws(actor, choice);
                 break;
             case BattleActionKind.Guard:
                 // unitCmdGuard: the unit takes its guard and is marked guarding (its object's 0x800); the command spends
@@ -2346,7 +2345,8 @@ public sealed class BattleSession
             // calcResult: each item the fallen left goes into the party's bag, one at a time (dataBoxInc).
             foreach (var (kind, item) in _spoils) _state?.AddItem(item, 1, kind);
             int standing = Math.Max(1, _party.Count(p => p.Alive));
-            foreach (var member in _party)
+            foreach (var unit in _party) if (unit.Pilot is { } pilot) pilot.Ep = unit.Ep;
+            foreach (var member in _party.Select(unit => unit.Pilot ?? unit))
             {
                 if (member.CharacterId <= 0 || !member.Alive) continue;
                 // calcResultSub: each share rises by its own share of the member's skills per hundred (calcSkill with
@@ -2359,7 +2359,7 @@ public sealed class BattleSession
                 int levels = _state?.Vitals(member.CharacterId).AwardProgress(share.Experience, share.Tech, share.Ether, share.Skill, _state.Units) ?? 0;
                 _rewards.Add((member.CharacterId, share, levels));
             }
-            foreach (var member in _party)
+            foreach (var member in _party.Select(unit => unit.Pilot ?? unit))
             {
                 if (member.CharacterId <= 0 || _state == null) continue;
                 var v = _state.Vitals(member.CharacterId);
@@ -3512,7 +3512,7 @@ public sealed class BattleSession
             float x = 172 * index - 8, y = _panelTop;
             // No member glows until the first turn's camera starts; the longplay's panels come in plain.
             if (ReferenceEquals(member, active) && _turnShown != null) Put("battle_glow", x + 12, y - 12, 160, 88, new System.Numerics.Vector4(1f, 1f, 1f, glow), "add");
-            if (member.CharacterId >= 1 && member.CharacterId <= 12) Put($"battle_face_{member.CharacterId - 1}", x + 16, y - 8, 40, 80);
+            if ((member.Pilot ?? member).CharacterId is >= 1 and <= 12 and var faced) Put($"battle_face_{faced - 1}", x + 16, y - 8, 40, 80);
             Put("battle_label_hp", x + 48, y, 18, 12);
             Put("battle_label_ep", x + 48, y + 16, 18, 12);
             Put("battle_label_ap", x + 48, y + 34, 18, 12);
@@ -3970,6 +3970,15 @@ public sealed class BattleSession
     /// </summary>
     private static readonly (int Label, int Result)[] MenuRows = { (0, 1), (1, 2), (2, 5), (3, 4), (5, 3) };
 
+    /// <summary>
+    /// An A.G.W.S. unit's rows (the table at 0xa3f088, for a unit whose record holds 0x40): label 6 for its double
+    /// action (6), ITEM, MOVE, A.G.W.S. with the arrow down (label 4, leaving it) and GUARD.
+    /// </summary>
+    private static readonly (int Label, int Result)[] AgwsMenuRows = { (6, 6), (1, 2), (2, 5), (4, 4), (5, 3) };
+
+    /// <summary>The rows the acting unit's menu shows.</summary>
+    private static (int Label, int Result)[] RowsOf(BattleCombatant? member) => ((member?.Record?.Flags ?? 0) & 0x40) != 0 ? AgwsMenuRows : MenuRows;
+
     private bool _menuOpen;
     private int _menuRow, _menuStep, _menuUnfold;
 
@@ -4032,7 +4041,7 @@ public sealed class BattleSession
     public void MenuTake()
     {
         if (!_menuOpen || ActivePartyMember() is not { } member) return;
-        int result = MenuRows[_menuRow].Result;
+        int result = RowsOf(member)[_menuRow].Result;
         if (!MenuRowOpen(member, result)) { _sounds.Add(SoundRefused); return; }
         _sounds.Add(SoundTaken);
         CloseMenu();
@@ -4044,6 +4053,7 @@ public sealed class BattleSession
             case 1: OpenList(1, member); break;
             case 2: OpenList(2, member); break;
             case 3: ExecuteAction(BattleActionKind.Guard); break;
+            case 4: OpenPlaces(member, agws: true); break;
             case 5: OpenPlaces(member); break;
         }
     }
@@ -4079,7 +4089,9 @@ public sealed class BattleSession
         var choices = new List<int>();
         bool free = _enemies.Contains(member) || ((member.Record?.Flags ?? 0) & 0x40) != 0;
         int from = Math.Abs(member.Place);
-        for (int place = 1; place <= 6; place++)
+        // An A.G.W.S. unit moves among the back places 7 to 9 (0xa3d800) instead.
+        bool agws = ((member.Record?.Flags ?? 0) & 0x40) != 0;
+        for (int place = agws ? 7 : 1; place <= (agws ? 9 : 6); place++)
         {
             if (!free && (from >= PlaceNeighbours.Length || !PlaceNeighbours[from].Contains(place))) continue;
             if (_party.Concat(_enemies).Any(unit => Math.Abs(unit.Place) == place)) continue;
@@ -4088,6 +4100,95 @@ public sealed class BattleSession
         return choices;
     }
 
+    /// <summary>
+    /// The places an A.G.W.S. may be called to or left at (curPosProcInit with 5): a pilot's A.G.W.S. comes down at one
+    /// of the back places 7 to 9 (0xa3d800), and a member leaving one stands at any of the party's places 1 to 6
+    /// (0xa3d7e0); neither needs a neighbour, only a place no unit stands at.
+    /// </summary>
+    private List<int> AgwsChoices(BattleCombatant member) =>
+        (member.Pilot != null ? Enumerable.Range(1, 6) : Enumerable.Range(7, 3))
+            .Where(place => _places != null && place < _places.Length && !_party.Concat(_enemies).Any(unit => Math.Abs(unit.Place) == place)).ToList();
+
+    /// <summary>The A.G.W.S. command's AP (keyCmdApGet's 0x17).</summary>
+    private const int AgwsAp = 4;
+
+    /// <summary>
+    /// The units the battle has changed (unitCmdUnitChange): each one's number among the party and the enemies, the
+    /// unit number now drawn there and where it stands in the battle's space.
+    /// </summary>
+    private readonly List<(int Unit, int Number, Vector3 At)> _changes = new();
+
+    /// <summary>The units changed since the last call, for the field to draw them anew.</summary>
+    public IReadOnlyList<(int Unit, int Number, Vector3 At)> TakeChanges()
+    {
+        var taken = _changes.ToArray();
+        _changes.Clear();
+        return taken;
+    }
+
+    /// <summary>
+    /// The A.G.W.S. command (0x17, unitCmdAgws): the member calls its A.G.W.S. to the chosen place, or leaves the one it
+    /// is in for it. The member's decoration (decoEffCall 0x66, effect 0xa40, with the system's sound 0x1f; leaving, 0x67,
+    /// effect 0xa41 and sound 0x20) plays, then the unit is changed for the other (commands 0x2b and 0x2d): it takes the
+    /// same slot of the party, the A.G.W.S.'s record, HP and motions with the pilot's EP and AP (the new unit's 0x50 and
+    /// 0x48 keep the pilot's).
+    /// </summary>
+    private void ChangeAgws(BattleCombatant actor, int place)
+    {
+        int slot = _party.IndexOf(actor);
+        if (slot < 0 || _places == null || place <= 0 || place >= _places.Length) return;
+        SpendAp(actor, AgwsAp);
+        BattleCombatant next;
+        if (actor.Pilot is { } pilot)
+        {
+            pilot.Ep = actor.Ep;
+            pilot.Ap = actor.Ap;
+            next = pilot;
+        }
+        else
+        {
+            int number = _state?.Units?.Agws(actor.CharacterId) ?? 0;
+            if (_state?.Units?.Numbered(number) is not { } record) return;
+            next = new BattleCombatant(actor.Name, record.Hp, actor.MaxEp, record.Strength, record.Vitality, number, null, actor.Ep)
+            {
+                Pilot = actor, Record = record, Agility = record.Agility, Ap = actor.Ap, BoostGauge = actor.BoostGauge, BoostPoints = actor.BoostPoints,
+            };
+        }
+        next.Place = -place;
+        var (x, z) = _places[place];
+        var at = new Vector3(-x, 0f, z);
+        bool boarding = actor.Pilot == null;
+        _sounds.Add(boarding ? 0x1f : 0x20);
+        StartEffect(boarding ? 0xa40 : 0xa41, slot, slot);
+        // The leaving unit fades out (unitTelOut) before it is changed.
+        _shows.Enqueue((0, actor, 0, null, AgwsChangeFrames, null));
+        _shows.Enqueue((0, actor, 0, null, AgwsArriveFrames, () =>
+        {
+            _party[slot] = next;
+            // The new unit takes the leaving one's place in the turns (unitTblChg) and its wait (its 0x48).
+            (next.Wait, next.Stocked, next.Delay, next.Member) = (actor.Wait, actor.Stocked, actor.Delay, actor.Member);
+            for (int at = 0; at < _stock.Count; at++) if (ReferenceEquals(_stock[at], actor)) _stock[at] = next;
+            if (ReferenceEquals(_turnShown, actor)) _turnShown = next;
+            _standing.Remove(actor);
+            _recovering.Remove(actor);
+            _unstruck.Remove(actor);
+            _statusShown.Remove(actor);
+            // The status panel's figures roll on from the leaving unit's toward the new one's.
+            if (_panelShown.Remove(actor, out var shown)) _panelShown[next] = shown;
+            _changes.Add((slot, next.CharacterId, at));
+            Play(next, StandMotion(next), loop: true);
+            // unitCmdAgws2: the arriving unit's own decoration, 0xa41 for an A.G.W.S. and 0xa40 for its pilot.
+            StartEffect(boarding ? 0xa41 : 0xa40, slot, slot);
+        }));
+        _log = boarding ? $"{actor.Name} calls the A.G.W.S." : $"{actor.Name} leaves the A.G.W.S.";
+    }
+
+    /// <summary>The frames the leaving unit fades out over before it is changed (unitTelOut); the longplay's Shion is gone half a second after the choice (2346.5 s).</summary>
+    private const int AgwsChangeFrames = 30;
+
+    /// <summary>The frames the arriving unit takes to stand in its decoration (unitCmdAgws2's unitTelIn).</summary>
+    private const int AgwsArriveFrames = 60;
+
     /// <summary>Each of the party's places' neighbours, the places a member there may move to (calcMoveChk's table at 0xa3d86c).</summary>
     private static readonly int[][] PlaceNeighbours =
     {
@@ -4095,9 +4196,12 @@ public sealed class BattleSession
     };
 
     /// <summary>Whether MOVE's place cursor is choosing where the member goes (manInput's state 0xe).</summary>
-    private bool _placing;
+    private bool _placing, _placingAgws;
     private readonly List<int> _placeChoices = new();
     private int _placeAt;
+
+    /// <summary>The camera event the place cursor turns the camera with as it stands on each place: 0xb for an A.G.W.S. (manInput's state 0xd), 0xc for a move (0xe).</summary>
+    private int PlaceCamera => _placingAgws ? 0xb : 0xc;
 
     /// <summary>Whether MOVE's place cursor is up.</summary>
     public bool PlaceOpen => _placing;
@@ -4107,13 +4211,13 @@ public sealed class BattleSession
         ? new Vector3(-_places[_placeChoices[_placeAt]].X, 0f, _places[_placeChoices[_placeAt]].Z) : null;
 
     /// <summary>Opens MOVE's place cursor on the first free place (curPosProcInit 6), the camera on it (event 0xc).</summary>
-    private void OpenPlaces(BattleCombatant member)
+    private void OpenPlaces(BattleCombatant member, bool agws = false)
     {
         _placeChoices.Clear();
-        _placeChoices.AddRange(MoveChoices(member));
+        _placeChoices.AddRange(agws ? AgwsChoices(member) : MoveChoices(member));
         if (_placeChoices.Count == 0) return;
-        (_placing, _placeAt) = (true, 0);
-        CameraEvent(0xc, member, _placeChoices[0]);
+        (_placing, _placingAgws, _placeAt) = (true, agws, 0);
+        CameraEvent(PlaceCamera, member, _placeChoices[0]);
     }
 
     /// <summary>Steps MOVE's cursor to the next free place (curPosProc), with the system's sound 0xa, the camera following (event 0xc).</summary>
@@ -4122,7 +4226,7 @@ public sealed class BattleSession
         if (!_placing || _placeChoices.Count < 2 || ActivePartyMember() is not { } member) return;
         _placeAt = ((_placeAt + step) % _placeChoices.Count + _placeChoices.Count) % _placeChoices.Count;
         _sounds.Add(SoundTarget);
-        CameraEvent(0xc, member, _placeChoices[_placeAt]);
+        CameraEvent(PlaceCamera, member, _placeChoices[_placeAt]);
     }
 
     /// <summary>The circle moves the member to the cursor's place (command 0x18), with the system's sound 1.</summary>
@@ -4131,7 +4235,10 @@ public sealed class BattleSession
         if (!_placing) return;
         _placing = false;
         _sounds.Add(SoundTaken);
-        ExecuteAction(BattleActionKind.Move, _placeChoices[_placeAt]);
+        // The A.G.W.S. command turns the camera to the chosen place (manInput's state 0xd: event 0x18, the place in
+        // r18); a move keeps the cursor's.
+        if (_placingAgws && ActivePartyMember() is { } member) CameraEvent(0x18, member, _placeChoices[_placeAt]);
+        ExecuteAction(_placingAgws ? BattleActionKind.Agws : BattleActionKind.Move, _placeChoices[_placeAt]);
     }
 
     /// <summary>The cross backs out of MOVE to the battle menu (manInput's state 2), with the system's sound 2.</summary>
@@ -4246,7 +4353,7 @@ public sealed class BattleSession
     /// </summary>
     private List<BattleCombatant> Aimable(BattleCombatant member, int aim)
     {
-        if ((aim & 0x8) != 0) return (aim & 0x4) != 0 && member.InAgws ? new() : new() { member };
+        if ((aim & 0x8) != 0) return (aim & 0x4) != 0 && member.IsAgws ? new() : new() { member };
         bool enemy = _enemies.Contains(member);
         var sides = (aim & 0xc0) switch
         {
@@ -4254,7 +4361,7 @@ public sealed class BattleSession
             0x80 => enemy ? _party : _enemies,
             _ => _party.Concat(_enemies),
         };
-        return sides.Where(unit => (aim & 0x20) != 0 ? !unit.Alive : unit.Alive).Where(unit => (aim & 0x4) == 0 || !unit.InAgws).ToList();
+        return sides.Where(unit => (aim & 0x20) != 0 ? !unit.Alive : unit.Alive).Where(unit => (aim & 0x4) == 0 || !unit.IsAgws).ToList();
     }
 
     /// <summary>
@@ -4403,6 +4510,10 @@ public sealed class BattleSession
         1 => !Holds(member, 1, 0x1000) && _state != null && member.CharacterId > 0 && _state.Vitals(member.CharacterId).Ethers.Count > 0,
         2 => _state != null && Enumerable.Range(1, 34).Any(item => _state.ItemCount(item) > 0) && ((member.Record?.Flags ?? 0) & 0x40) == 0,
         3 => true,
+        // menuCmdExecChk's A.G.W.S.: the battle allows one (cfEvent's 0x4 clear), the unit's record does not bar it
+        // (0x20), and the member pilots one (its 0x54) or is one.
+        4 => (_encounter.Mode & 4) == 0 && ((member.Record?.Flags ?? 0) & 0x20) == 0
+            && (member.Pilot != null || _state?.Units?.Agws(member.CharacterId) is > 0),
         5 => MoveChoices(member).Count > 0,
         _ => false,
     };
@@ -4422,7 +4533,7 @@ public sealed class BattleSession
             bool chosen = row == _menuRow;
             put($"battle_menu_frame_{(chosen ? _menuStep : 0)}", x, y, 142, 32, null, "mix");
             if (!chosen || _menuStep < Installation.RetailInstallation.BattleMenuFrames - 1) continue;
-            var (label, result) = MenuRows[row];
+            var (label, result) = RowsOf(member)[row];
             put($"battle_menu_label_{label}", x + 27, y + 7, 105, 20, MenuRowOpen(member, result) ? null : new System.Numerics.Vector4(0.5f, 0.5f, 0.5f, 1f), "mix");
         }
     }
@@ -4484,12 +4595,14 @@ public sealed class BattleSession
     {
         if (_state != null && outcome != BattleOutcome.Defeat)
         {
-            foreach (var member in _party)
+            // A member in an A.G.W.S. keeps its own HP; the EP it spent there are its own (the A.G.W.S.'s 0x50).
+            foreach (var unit in _party)
             {
+                var member = unit.Pilot ?? unit;
                 if (member.CharacterId <= 0) continue;
                 var v = _state.Vitals(member.CharacterId);
                 v.Hp = Math.Max(1, member.Hp);
-                v.Ep = member.Ep;
+                v.Ep = unit.Ep;
             }
         }
         _active = false;
@@ -4508,7 +4621,7 @@ public sealed class BattleSession
             $"Event Slot: [ {CurrentEventSlot} ]\n"
             + string.Join("\n", _enemies.Select(e => $"{(ReferenceEquals(e, currentTarget) ? "* " : "  ")}Enemy: {e.Name}  HP {e.Hp}/{e.MaxHp}{(e.Alive ? "" : " [KO]")}"))
             + "\n"
-            + string.Join("\n", _party.Select(p => $"{(ReferenceEquals(p, active) ? "> " : "  ")}{p.Name}{(p.InAgws ? " [AGWS]" : "")}{StatusNames(p)}  HP {p.Hp}/{p.MaxHp}  EP {p.Ep}/{p.MaxEp}  AP {p.Ap}/6  BST {p.BoostGauge}/3"));
+            + string.Join("\n", _party.Select(p => $"{(ReferenceEquals(p, active) ? "> " : "  ")}{p.Name}{(p.IsAgws ? " [AGWS]" : "")}{StatusNames(p)}  HP {p.Hp}/{p.MaxHp}  EP {p.Ep}/{p.MaxEp}  AP {p.Ap}/6  BST {p.BoostGauge}/3"));
         var buttons = new UIPanelButton[]
         {
             new("attack", "Attack", false, true),
