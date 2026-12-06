@@ -1116,10 +1116,10 @@ public sealed class BattleSession
 
     /// <summary>
     /// The motion a unit stands in (unitMotStandSet): 0x1d while it guards (its object's 0x800), 2 for a member under a
-    /// fifth of its HP (calcIdol2Chk, which spares the enemies), and otherwise 1.
+    /// fifth of its HP (calcIdol2Chk, which spares the enemies and an A.G.W.S., its record's 0x40), and otherwise 1.
     /// </summary>
     /// <remarks>The overlay keeps a pinched member in 1 while its object's 0x8 is set (unitTelOut's hidden unit) and its motion is not 0x1c or 0x23; a hidden unit is not drawn, so the flag is not kept here.</remarks>
-    private int StandMotion(BattleCombatant unit) => unit.Guarding ? 0x1d : _party.Contains(unit) && unit.Hp < unit.MaxHp / 5 ? 2 : 1;
+    private int StandMotion(BattleCombatant unit) => unit.Guarding ? 0x1d : _party.Contains(unit) && !unit.IsAgws && unit.Hp < unit.MaxHp / 5 ? 2 : 1;
 
     private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0, string? pack = null)
     {
@@ -3766,6 +3766,7 @@ public sealed class BattleSession
     private readonly Dictionary<string, RasterImage> _statusImages = new(StringComparer.Ordinal);
     private readonly HashSet<string> _statusGiven = new(StringComparer.Ordinal);
     private static readonly System.Numerics.Vector4 DigitTint = new(2f, 2f, 2f, 1f);
+    private static readonly System.Numerics.Vector4 LowHpTint = new(2f, 0f, 0f, 1f);
 
     /// <summary>The names of the status panels' pictures, as the installer saves them.</summary>
     private static IEnumerable<string> StatusPictures()
@@ -3846,7 +3847,7 @@ public sealed class BattleSession
         const float Across = 320f / 512f, Down = 224f / 448f;
         void Put(string picture, float x, float y, float width, float height, System.Numerics.Vector4? tint = null, string blend = "mix")
             => _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: tint, Blend: blend));
-        void Number(int value, int digits, bool small, float x, float y)
+        void Number(int value, int digits, bool small, float x, float y, System.Numerics.Vector4? tint = null)
         {
             int width = small ? 10 : 12, height = small ? 13 : 16;
             value = Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1);
@@ -3854,7 +3855,7 @@ public sealed class BattleSession
             {
                 int digit = value / (int)Math.Pow(10, place) % 10;
                 // menuNumPut draws its digits with the vertex colour 0xff of the GS's 0x80, which doubles the texels.
-                Put(small ? $"battle_small_{digit}" : $"battle_digit_{digit}", x + at * width, y, width, height, DigitTint);
+                Put(small ? $"battle_small_{digit}" : $"battle_digit_{digit}", x + at * width, y, width, height, tint ?? DigitTint);
             }
         }
         _statusQuads.Clear();
@@ -3899,7 +3900,9 @@ public sealed class BattleSession
             Put("battle_label_ap", x + 48, y + 34, 18, 12);
             Put("battle_label_bg", x + 48, y + 50, 18, 12);
             var (panelHp, panelEp, panelAp, bar) = _panelShown.TryGetValue(member, out var panel) ? panel : (member.Hp, member.Ep, member.Ap, member.BoostPoints);
-            Number((int)panelHp, 4, false, x + 66, y);
+            // menuPlStatPut draws the HP in red (menuNumPut's second colour, 0xff 0 0) while calcIdol2Chk holds: under a
+            // fifth of the most, for any unit but an A.G.W.S.
+            Number((int)panelHp, 4, false, x + 66, y, member.Hp < member.MaxHp / 5 && !member.IsAgws ? LowHpTint : null);
             Put("battle_slash", x + 118, y + 2, 8, 16);
             Number(member.MaxHp, 4, true, x + 126, y + 2);
             Number((int)panelEp, 2, false, x + 90, y + 17);
