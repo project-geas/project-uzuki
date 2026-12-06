@@ -1037,6 +1037,9 @@ public sealed class BattleSession
     /// </summary>
     private const int FirstEntryFrames = 46, EntryLoadFrames = 74;
 
+    /// <summary>The frames until the battle's opening voice plays.</summary>
+    private int _openingVoiceFrames;
+
     /// <summary>
     /// The frames before an entry's last at which the member goes over to standing: the stand motion blends in over
     /// 0.267 s (unitMotSetEx, 0x3e888889). The longplay's Shion lowers her case at 881.48 s, that much before her
@@ -1304,9 +1307,11 @@ public sealed class BattleSession
             {
                 // Each strike sounds from the technique's bank (scenarioBatExecMain on its effect's signal: sndConvHitSe's
                 // 2, or 0x22 for the second of a shared file, and the strike's count) and plays the target's damage
-                // motion (unitCmdDmg), which cries from its damage bank by the damage's kind and stands it again.
+                // motion (unitCmdDmg), which stands it again; the target cries from its damage bank by the damage's kind.
                 if (soundKind > 0) UnitSound(actor, soundKind, (soundKind is 6 or 8 ? 0x22 : 2) + strike);
-                if (met == StrikeHit.Struck) UnitSound(target, 2, (blown ? 2 : critical ? 1 : 0) + 1);
+                // The cry sounds once, at the first strike: the longplay's Shion cries once at each eight-strike Beam E/B
+                // (2154.66 s, with the beam's first hit sound at 2154.59 s).
+                if (met == StrikeHit.Struck && first) UnitSound(target, 2, (blown ? 2 : critical ? 1 : 0) + 1);
                 Play(target, struckMotion);
                 if (met == StrikeHit.Struck) Face(target, struckMotion == 4 ? 58 : 59);
                 _recovering[target] = (recover, blown, then, thenFrames);
@@ -1483,6 +1488,7 @@ public sealed class BattleSession
             else { _entering.Remove(member); Play(member, 1, loop: true, weapon: WeaponsAtRest); }
         }
         // The units enter before the battle's programs start; the first turn then opens with its camera.
+        if (_openingVoiceFrames > 0 && --_openingVoiceFrames == 0) BattleVoice(start: true, null);
         if (_entryFrames > 0 && --_entryFrames == 0)
         {
             _setProgram?.Script.InvokeHandler(_setHandler, null);
@@ -2023,7 +2029,10 @@ public sealed class BattleSession
         _sounds.Clear();
         _unitSounds.Clear();
         _sounds.Add(SoundStart);
-        BattleVoice(start: true, null);
+        // entryPhase30 picks the opening voice once every member's file has loaded (entryPhase26, one after another)
+        // and entryPhase31 plays it once its own file has loaded too: the longplay's Shion speaks 4.05 s after the
+        // battle's sound (2140.2 s, 2144.25 s).
+        _openingVoiceFrames = FirstEntryFrames + EntryLoadFrames * _party.Count;
         // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
         _entering.Clear();
         var entryModels = _catalog?.BattleModels();
@@ -2054,6 +2063,7 @@ public sealed class BattleSession
     {
         _active = false;
         _entryFrames = 0;
+        _openingVoiceFrames = 0;
         _shows.Clear();
         _falling.Clear();
         _recovering.Clear();
