@@ -2751,11 +2751,44 @@ public sealed class FieldMapState
         return actor.Position + new Vector3(MathF.Sin(chosen), 0f, MathF.Cos(chosen)) * stride;
     }
 
-    private static void SetEnemyState(FieldActor actor, EnemyState state)
+    private void SetEnemyState(FieldActor actor, EnemyState state)
     {
         actor.EnemyState = state;
         actor.StateFrames = 0;
         if (state == EnemyState.Chase) actor.ChaseFrames = 0;
+        // The state setter (Enemy_ActionReady) starts each state's motion from the enemy's own pack (Set_Motion): its
+        // standing, walking and running ones from its arguments at 112, 114 and 116 (Get_DefaultMotion: the script's
+        // Enepc parameters), its start at the player and its walk home fixed; all loop but the start.
+        var (motion, loops) = state switch
+        {
+            EnemyState.Pause => (actor.GetArgument(EnemyMotionSlot, 2), true),
+            EnemyState.Route => (actor.GetArgument(EnemyMotionSlot + 2, 2), true),
+            EnemyState.Chase => (actor.GetArgument(EnemyMotionSlot + 4, 2), true),
+            EnemyState.Found => (EnemyFoundMotion, false),
+            EnemyState.Threat => (EnemyThreatMotion, true),
+            EnemyState.Tentacle => (EnemyTentacleMotion, true),
+            _ => (-1, false),
+        };
+        if (motion >= 0) PlayEnemyMotion(actor, motion, loops);
+    }
+
+    /// <summary>Where an enemy's standing, walking and running motions lie in its arguments (Get_DefaultMotion, +0x130 of the unit).</summary>
+    private const int EnemyMotionSlot = 112;
+
+    /// <summary>The fixed motions of an enemy's pack the state setter plays: starting at the player (5), walking home (2), reaching (10), stunned (12) and sealed (13).</summary>
+    private const int EnemyFoundMotion = 0xa, EnemyThreatMotion = 0x1b, EnemyTentacleMotion = 0x1e, EnemyElectricMotion = 0x1d, EnemySealedMotion = 0x1c;
+
+    /// <summary>Plays one of an enemy's own motions, by its number in its pack (ACT_setMotion2).</summary>
+    private void PlayEnemyMotion(FieldActor actor, int motion, bool loops)
+    {
+        if (actor.MotionPack.Length == 0 || _catalog == null) return;
+        if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_rigs.TryGetValue(nodeId, out var rig)) return;
+        if (!_actorPacks.TryGetValue(actor.MotionPack, out var pack))
+            _actorPacks[actor.MotionPack] = pack = _catalog.MotionPack(actor.MotionPack) is { } bytes ? new RetailMotion.Pack(bytes) : null;
+        if (pack == null || motion >= pack.Count || pack.Motions[motion] is not { } curve
+            || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count < rig.Body) return;
+        rig.Play(curve, -1, -1, 1f, loops);
+        SyncRig(nodeId, rig);
     }
 
     private static void FaceTowards(FieldActor actor, Vector3 direction)
@@ -3718,6 +3751,7 @@ public sealed class FieldMapState
             enemy.Held = hit == EnemyElectric ? EnemyElectricDamageFrames : EnemyDamageFrames + (hit == EnemyBurnt ? EnemyBurnFrames : 0);
             if (hit == EnemyElectric) enemy.ElectricFrames += EnemyLingerFrames;
             if (hit == EnemySealed) enemy.SealFrames = EnemyLingerFrames;
+            if (hit is EnemyElectric or EnemySealed) PlayEnemyMotion(enemy, hit == EnemyElectric ? EnemyElectricMotion : EnemySealedMotion, true);
             StrikeEnemy(enemy, hit);
         }
     }
