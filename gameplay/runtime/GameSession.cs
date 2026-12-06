@@ -291,10 +291,12 @@ public sealed class GameSession : IDisposable
                 if (_catalog.SystemSound(number) is { Length: > 0 } wav) _audio.PlayWav($"system{number}", wav);
             foreach (var (file, part, number) in Battle.TakeUnitSounds())
                 if (_catalog.BattleSound(file, part, number) is { Length: > 0 } wav) _audio.PlayWav($"battle_{file}_{part}_{number}", wav);
-            foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
+            // A changed unit is put in first, so that its fading in (unitCmdAgws2's unitTelIn) is the new one's.
             foreach (var (unit, number, at) in Battle.TakeChanges())
                 if (_catalog.BattleModels() is { } changeModels && number > 0 && number < changeModels.Length)
                     _field.ChangeBattleUnit(unit, changeModels[number], at, MemberWeapons(number));
+            foreach (var (unit, shown, fades) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown, fades);
+            _field.StepBattleFades();
         }
         // An ended battle is left once it has shown its last action.
         if (_battleFinish is { } finished && !Battle.Busy)

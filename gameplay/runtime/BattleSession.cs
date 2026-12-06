@@ -412,12 +412,12 @@ public sealed class BattleSession
 
     /// <summary>
     /// The units that have come onto or left the field, by their number, not yet handed over: a member is unseen until
-    /// its entry, and a fallen enemy leaves.
+    /// its entry, and a fallen enemy leaves. Those that fade (unitTelIn, unitTelOut) say so.
     /// </summary>
-    private readonly List<(int Unit, bool Shown)> _shown = new();
+    private readonly List<(int Unit, bool Shown, bool Fades)> _shown = new();
 
     /// <summary>Hands over the units that have come onto or left the field since the last call.</summary>
-    public IReadOnlyList<(int Unit, bool Shown)> TakeShown()
+    public IReadOnlyList<(int Unit, bool Shown, bool Fades)> TakeShown()
     {
         var taken = _shown.ToArray();
         _shown.Clear();
@@ -837,8 +837,8 @@ public sealed class BattleSession
 
     /// <summary>
     /// The moves under way (unitCmdJump, unitCmdHover): the unit, where it leaves from and arrives, its frames before it
-    /// leaves, the frames its way takes and the frames gone, whether it hovers rather than leaps, and whether it is
-    /// going home.
+    /// leaves, the frames its way takes and the frames gone, whether it hovers rather than leaps, whether it stands when
+    /// it arrives, and whether it is going back to its place after striking (unitCmdMovePos).
     /// </summary>
     private readonly List<Leap> _leaps = new();
     private sealed class Leap
@@ -846,7 +846,7 @@ public sealed class BattleSession
         public required BattleCombatant Unit;
         public Vector3 From, To;
         public int Before, Flight, Elapsed;
-        public bool Hovers, Home;
+        public bool Hovers, Home, Back;
     }
 
     /// <summary>
@@ -875,15 +875,16 @@ public sealed class BattleSession
     /// large unit) and flies the rest at 0.4 m a camera step, rising and falling as a thrown body does; a hovering one
     /// turns, then glides the whole way at 0.4 m a camera step (unitCmdVASet, kinds 5 and 6).
     /// </summary>
-    private int StartLeap(BattleCombatant unit, Vector3 to, bool home)
+    private int StartLeap(BattleCombatant unit, Vector3 to, bool home, bool back = false)
     {
         var from = UnitBase(UnitNumber(unit), 0).At with { Y = 0f };
         to.Y = 0f;
         bool hovers = Hovers(unit);
         int flight = LeapFlight(unit, from, to);
-        _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = hovers ? HoverBefore : LeapBefore, Flight = flight, Hovers = hovers, Home = home });
+        _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = hovers ? HoverBefore : LeapBefore, Flight = flight, Hovers = hovers, Home = home, Back = back });
         // unitCmdHover leaves in motion 13 (18 going home); unitCmdJump takes off in 13 either way.
         Play(unit, hovers && home ? 18 : 13);
+        if (!hovers) JumpDust(unit, back ? 3 : 1);
         return LeapFrames(unit, from, to);
     }
 
@@ -924,9 +925,25 @@ public sealed class BattleSession
             if (frame < leap.Flight) continue;
             if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = leap.To;
             if (leap.Home) Play(leap.Unit, StandMotion(leap.Unit), loop: true); else if (!leap.Hovers) Play(leap.Unit, 17);
+            if (!leap.Hovers) JumpDust(leap.Unit, leap.Back ? 4 : 2);
             _leaps.RemoveAt(at);
         }
     }
+
+    /// <summary>
+    /// The dust a leaping unit raises as it takes off and as it lands (unitCmdJump's decoEffCall 0x65, the decoration
+    /// 0xa28), with its moves' sound <paramref name="sound"/> (sndSeTransPlay of its kind 1): 1 and 2 for a leap to a
+    /// target or a place (unitCmdMove, unitCmdMoveChaJump), 3 and 4 for the leap home (unitCmdMovePosJump). The
+    /// longplay's VX raises it at its feet as it leaps to its Drone (2349 s).
+    /// </summary>
+    private void JumpDust(BattleCombatant unit, int sound)
+    {
+        UnitSound(unit, 1, sound);
+        if (UnitIndex(unit) is >= 0 and var index) StartEffect(JumpDecoration, index, index);
+    }
+
+    /// <summary>The decoration a leap raises (decoEffCall's 0x65).</summary>
+    private const int JumpDecoration = 0xa28;
 
     /// <summary>
     /// Where <paramref name="actor"/> lands to strike <paramref name="target"/> at close quarters (unitCmdDstSet): the
@@ -964,13 +981,6 @@ public sealed class BattleSession
     }
 
     /// <summary>
-    /// The members' packs of special motions in the order their numbers run from 195 (the overlay's list of them, from
-    /// chao_sp1), each with how many it has: Shion's Lightning Blast, 210, plays from shio_sp1.
-    /// </summary>
-    private static readonly (string Model, int Count)[] SpecialPacks = { ("chao", 8), ("kosm", 7), ("shio", 8), ("shit", 8), ("zigg", 7), ("momo", 8), ("jr", 7) };
-
-    /// <summary>The name of special pack <paramref name="number"/> (<see cref="RetailUnitTable.MotionPack"/>), or null.</summary>
-    /// <summary>
     /// The pack an A.G.W.S. plays technique <paramref name="technique"/>'s motion from (dataUnitFileLoad's weapon motions,
     /// dataMotNameGetSub): the technique's motion file (its record's 0x14) from 0x103 on is one of the weapon's, named
     /// for the unit (v1_ for the VX), the motion (bd0 for its sword) and, below 0x12e, the side its weapon is held on (r,
@@ -994,16 +1004,13 @@ public sealed class BattleSession
     /// </summary>
     private const int AgwsWeaponMotion = 5;
 
-    private static string? SpecialPack(int number)
-    {
-        int index = number - 195;
-        foreach (var (model, count) in SpecialPacks)
-        {
-            if (index >= 0 && index < count) return $"{model}_sp{index + 1}";
-            index -= count;
-        }
-        return null;
-    }
+    /// <summary>
+    /// The name of a technique's motion pack <paramref name="number"/> (<see cref="RetailUnitTable.MotionPack"/>) by the
+    /// overlay's motFile table: 195 on the members' specials (chao_sp1), 249 on their weapons' (kosm_wp1, F·GSHOT's); null
+    /// for none.
+    /// </summary>
+    private string? TechniquePack(int number) =>
+        number > 0 && _catalog?.MotionNames() is { } names && number < names.Length && names[number].Length > 0 ? names[number] : null;
 
     /// <summary>The unit's number among the party and then the enemies, or -1.</summary>
     private int UnitIndex(BattleCombatant unit) =>
@@ -1327,9 +1334,14 @@ public sealed class BattleSession
         int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
-        string? pack = technique > 0 && _state?.Units is { } packs ? actor.IsAgws ? AgwsPack(actor, technique) : SpecialPack(packs.MotionPack(technique)) : null;
-        // An A.G.W.S.'s weapon pack is not a special's: the technique keeps its camera and its user its face.
-        bool special = pack != null && !actor.IsAgws;
+        string? pack = technique > 0 && _state?.Units is { } packs ? actor.IsAgws ? AgwsPack(actor, technique) : TechniquePack(packs.MotionPack(technique)) : null;
+        // A weapon's pack (an A.G.W.S.'s, a member's back-pack weapon's) is not a special's: the technique keeps its
+        // camera and its user its face.
+        bool special = pack != null && !actor.IsAgws && _state!.Units!.Special(technique);
+        // A member's technique with a pack of its own (groups 2, 5 and 6: a special, a back-pack weapon's F·GSHOT) runs
+        // its effect from the motion's start (scenarioBatExecPhase30's scenarioEffCall after dataUnitFileLoadMotSp2), and
+        // the effect's camera with it, since scenarioCam gives such a technique none.
+        bool timeline = pack != null && !actor.IsAgws;
         bool critical = Critical;
         var met = Hit;
         // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)
@@ -1345,7 +1357,7 @@ public sealed class BattleSession
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
         // A special's action goes on until its effect has run out (scenarioSrcEndChk's sefIsFinishEffect), not only its
         // motion: the longplay's Shion leaves Drone M at 950.4 s, as c_so07's 153 frames end, not as the motion's 140 do.
-        if (special && effect > 0 && _catalog?.Effect(effect) is { } running) length = Math.Max(length, running.Frames * 2);
+        if (timeline && effect > 0 && _catalog?.Effect(effect) is { } running) length = Math.Max(length, running.Frames * 2);
         // The technique's camera starts and the list offers the next step as it is chosen (scenarioBatExecPhase10); its
         // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
         // changes (924.3 s), 50 of them its motion's.
@@ -1390,14 +1402,14 @@ public sealed class BattleSession
         _shows.Enqueue((special ? 0 : camera, actor, technique, target, at, () =>
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
-            Play(actor, motion, weapon: special ? motion + 2 : pack != null ? AgwsWeaponMotion : 0, pack: pack);
+            Play(actor, motion, weapon: special ? motion + 2 : pack != null && actor.IsAgws ? AgwsWeaponMotion : 0, pack: pack);
             if (special) Face(actor, 53);
             // scenarioBatExecPhase30: the technique's bank plays its sound 1, or 0x21 for a member's fourth or sixth
             // technique, the second of the file it shares (sndConvSe).
             if (soundKind > 0) UnitSound(actor, soundKind, !_enemies.Contains(actor) && soundKind is 6 or 8 ? 0x21 : 1);
             // A special's effect runs its own timeline from the motion's start, its camera with it (c_so07: the close-up
             // from 945.27 s, the burst and the wide shot 72 steps on, 947.6 s).
-            if (special && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
+            if (timeline && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
                 StartEffect(effect, user, reached);
         }));
         // The damage stands over the target as the technique's last hit lands (scenarioBatExecMain's dmgValPut at the
@@ -1438,7 +1450,7 @@ public sealed class BattleSession
                 Play(target, struckMotion);
                 if (met == StrikeHit.Struck) Face(target, struckMotion == 4 ? 58 : 59);
                 _recovering[target] = (recover, blown, then, thenFrames);
-                if (first && !special && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                if (first && !timeline && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
                 landed?.Invoke();
@@ -1505,7 +1517,7 @@ public sealed class BattleSession
     /// <summary>A fallen enemy leaves the field (unitTelOut) once its fall has ended; a fallen member stays where it lies.</summary>
     private void Leave(BattleCombatant target)
     {
-        if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false));
+        if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var gone) _shown.Add((gone, false, true));
     }
 
     /// <summary>The units the combo that has just ended felled fall once <paramref name="returning"/>, its user, is back.</summary>
@@ -1527,7 +1539,7 @@ public sealed class BattleSession
         {
             var (x, z) = _places[Math.Abs(actor.Place)];
             var home = new Vector3(_party.Contains(actor) ? -x : x, 0f, z);
-            _shows.Enqueue((0, actor, technique, null, 0, () => StartLeap(actor, home, home: true)));
+            _shows.Enqueue((0, actor, technique, null, 0, () => StartLeap(actor, home, home: true, back: true)));
         }
         _shows.Enqueue((1, actor, technique, null, 30, () =>
         {
@@ -1610,7 +1622,7 @@ public sealed class BattleSession
             if (arrives > 0)
             {
                 _entering[member] = (arrives - 1, frames);
-                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true, false)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
             }
             else if (frames > 1) _entering[member] = (0, frames - 1);
             // The member stands, and its weapons' motions stop with the entry (unitMotStandSet, unitWpnMotSet 0xff).
@@ -2174,7 +2186,7 @@ public sealed class BattleSession
                 && UnitIndex(member) is >= 0 and var unit)
             {
                 _entering[member] = (FirstEntryFrames + EntryLoadFrames * order, entry.Frames * 2 - EntryBlendFrames);
-                _shown.Add((unit, false));
+                _shown.Add((unit, false, false));
             }
         }
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
@@ -4315,8 +4327,8 @@ public sealed class BattleSession
         bool boarding = actor.Pilot == null;
         _sounds.Add(boarding ? 0x1f : 0x20);
         StartEffect(boarding ? 0xa40 : 0xa41, slot, slot);
-        // The leaving unit fades out (unitTelOut) before it is changed.
-        _shows.Enqueue((0, actor, 0, null, AgwsChangeFrames, null));
+        // The leaving unit fades out (unitCmdUnitChange's unitTelOut) before it is changed.
+        _shows.Enqueue((0, actor, 0, null, AgwsChangeFrames, () => _shown.Add((slot, false, true))));
         _shows.Enqueue((0, actor, 0, null, AgwsArriveFrames, () =>
         {
             _party[slot] = next;
@@ -4330,6 +4342,8 @@ public sealed class BattleSession
             // The status panel's figures roll on from the leaving unit's toward the new one's.
             if (_panelShown.Remove(actor, out var shown)) _panelShown[next] = shown;
             _changes.Add((slot, next.CharacterId, at));
+            // The arriving unit fades in (unitCmdAgws2's unitTelIn).
+            _shown.Add((slot, true, true));
             Play(next, StandMotion(next), loop: true);
             // unitCmdAgws2: the arriving unit's own decoration, 0xa41 for an A.G.W.S. and 0xa40 for its pilot.
             StartEffect(boarding ? 0xa41 : 0xa40, slot, slot);

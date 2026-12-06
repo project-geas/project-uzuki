@@ -1406,11 +1406,57 @@ public sealed class FieldMapState
     /// <summary>The way each turned battle unit faced at its place, by its actor.</summary>
     private readonly Dictionary<string, System.Numerics.Matrix4x4> _battleFacings = new(StringComparer.Ordinal);
 
-    /// <summary>Brings a battle unit onto the field (its entry) or takes it off (unitTelOut).</summary>
-    public void ShowBattleUnit(int unit, bool shown)
+    /// <summary>
+    /// Brings a battle unit onto the field or takes it off: at once (a member's entry), or fading (<paramref name="fades"/>):
+    /// unitTelIn shows it wholly clear and makes it a tenth more opaque a step, unitTelOut a tenth less until it is gone
+    /// and then hides it (the step unitCreate gives every unit, 0.1, at the battle's 30 steps a second): the longplay's
+    /// Shion fades from the field in a third of a second as she boards the VX, and the VX in as long (2346.3, 2348.7 s).
+    /// </summary>
+    public void ShowBattleUnit(int unit, bool shown, bool fades = false)
     {
         if (_portableField == null || unit < 0 || unit >= _battleUnits.Count || _battleUnits[unit] is not { } held) return;
-        _portableField.SetActorVisible(held.Actor, shown);
+        if (!fades)
+        {
+            _unitFades.Remove(held.Actor);
+            ShareBattleActor(held.Actor, 1f);
+            _portableField.SetActorVisible(held.Actor, shown);
+            return;
+        }
+        float share = shown ? 0f : _unitFades.TryGetValue(held.Actor, out var fading) ? fading.Share : 1f;
+        _unitFades[held.Actor] = (shown, share, 0);
+        ShareBattleActor(held.Actor, share);
+        if (shown) _portableField.SetActorVisible(held.Actor, true);
+    }
+
+    /// <summary>The battle units fading in or out, by their actor: which way, how opaque, and the frames gone.</summary>
+    private readonly Dictionary<string, (bool In, float Share, int Frames)> _unitFades = new(StringComparer.Ordinal);
+
+    /// <summary>The share of opacity a fading unit gains or loses a step (unitCreate's 0xd0).</summary>
+    private const float UnitFadeStep = 0.1f;
+
+    /// <summary>Steps the fading battle units, a tenth every other frame (the battle's 30 steps a second).</summary>
+    public void StepBattleFades()
+    {
+        if (_portableField == null) return;
+        foreach (var (actor, (fadingIn, share, frames)) in _unitFades.ToArray())
+        {
+            float next = (frames + 1) % 2 == 0 ? Math.Clamp(share + (fadingIn ? UnitFadeStep : -UnitFadeStep), 0f, 1f) : share;
+            ShareBattleActor(actor, next);
+            if (fadingIn ? next < 1f : next > 0f) { _unitFades[actor] = (fadingIn, next, frames + 1); continue; }
+            _unitFades.Remove(actor);
+            if (fadingIn) continue;
+            _portableField.SetActorVisible(actor, false);
+            ShareBattleActor(actor, 1f);
+        }
+    }
+
+    /// <summary>Draws a battle unit, its face and the weapons it holds at <paramref name="share"/> of their opacity.</summary>
+    private void ShareBattleActor(string actor, float share)
+    {
+        var colour = new System.Numerics.Vector4(1f, 1f, 1f, share);
+        _portableField!.SetActorColour(actor, colour);
+        foreach (var (body, face) in _faceLinks) if (body == actor) _portableField.SetActorColour(face, colour);
+        foreach (var (weapon, holder, _) in _battleWeapons) if (holder == actor) _portableField.SetActorColour(weapon, colour);
     }
 
     /// <summary>

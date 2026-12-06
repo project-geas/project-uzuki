@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 116;
+    public const int Schema = 117;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -858,6 +858,8 @@ public sealed class RetailInstallation
                     for (int boost = 0xa3d; boost <= 0xa3f; boost++) effects.Add(boost);
                     // A member calling its A.G.W.S. and leaving it (decoEffCall 0x66 and 0x67): 0xa40 and 0xa41.
                     effects.Add(0xa40);
+                    // The dust a unit raises as it leaps and lands (unitCmdJump's decoEffCall 0x65): 0xa28.
+                    effects.Add(0xa28);
                     effects.Add(0xa41);
                     // The effects a member's special starts with (decoEffCall): the table at 0xa3d6e0 names a character
                     // and its two (kinds 0 and 1), three words a row until a zero; Shion's charge before Lightning Blast, kind 1, is 2504.
