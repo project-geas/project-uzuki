@@ -2584,15 +2584,13 @@ public sealed class FieldMapState
             if (!actor.Enemy || actor.Gone || !actor.Visible || actor.TalkHandler.Length > 0) continue;
             if (actor.GetArgument(BattleGroupSlot, 2) < 0) continue;
             actor.HomePosition ??= actor.Position;
-            // A hit enemy stands in its damage, and a burnt one in its stun after it, counting thirty a second; when it
-            // is over its hit's effect is taken away (Enemy_Stiff) and it hunts again.
+            // An electric hit slows, and a seal holds, for its own count of steps, damage or no (ACT_updateEnemy).
+            if (_physicsFrames % 2 == 0) WearOffHits(actor);
+            // A hit enemy stands in its damage, and a burnt one in its stun after it (Enemy_Stiff), counting thirty a
+            // second; then it can be hit again, and goes on as its damage sends it.
             if (actor.Held > 0)
             {
-                if (_physicsFrames % 2 == 0 && --actor.Held == 0)
-                {
-                    actor.Hits &= ~(EnemyBurnt | EnemyElectric | EnemySealed);
-                    ClearUnitEffects(actor);
-                }
+                if (_physicsFrames % 2 == 0 && --actor.Held == 0) EndDamage(actor);
                 continue;
             }
             if (_physicsFrames % 2 == 0) StepEnemy(actor, playerPos);
@@ -2669,8 +2667,8 @@ public sealed class FieldMapState
                     SetEnemyState(actor, EnemyState.Threat);
                     return;
                 }
-                // Far from the player it runs at its speed; within 0.1 m it walks, two thirds as fast.
-                MoveEnemy(actor, toPlayer, distance >= 0.1f ? preset.Speed : preset.Speed / 1.5f);
+                // Far from the player it runs at its speed; within 0.1 m, or slowed by an electric hit, two thirds as fast.
+                MoveEnemy(actor, toPlayer, distance >= 0.1f && (actor.Hits & EnemyElectric) == 0 ? preset.Speed : preset.Speed / 1.5f);
                 return;
             case EnemyState.Threat:
                 var toHome = home - actor.Position;
@@ -3575,6 +3573,38 @@ public sealed class FieldMapState
     /// <summary>The frames a hit enemy stands in its damage (Enemy_Damage_Explosion), and the stun a burn adds (+0x4e).</summary>
     private const int EnemyDamageFrames = 30, EnemyBurnFrames = 300;
 
+    /// <summary>
+    /// The steps an electric hit stands an enemy in its damage (the state setter's case 12: 90, where a burn and a seal
+    /// stand 30), and how long an electric hit slows it and a seal holds it after (+0x50 grows by 300, +0x52 is set to 300).
+    /// </summary>
+    private const int EnemyElectricDamageFrames = 90, EnemyLingerFrames = 300;
+
+    /// <summary>
+    /// An enemy's damage is over (Enemy_Damage_*, Enemy_Stiff): its hit flag goes, so a trap can hit it again; a burn's
+    /// flag and effect go with its stun. A burnt or stunned enemy walks back where it stood (state 2), a sealed one
+    /// stands (state 1), and one hit by a burst alone hunts the player at once (state 6).
+    /// </summary>
+    private void EndDamage(FieldActor actor)
+    {
+        int hits = actor.Hits;
+        actor.Hits &= ~(EnemyHit | EnemyBurnt);
+        if ((hits & EnemyBurnt) != 0 && (actor.Hits & (EnemyElectric | EnemySealed)) == 0) ClearUnitEffects(actor);
+        SetEnemyState(actor, (hits & (EnemyBurnt | EnemyElectric)) != 0 ? EnemyState.Threat
+            : (hits & EnemySealed) != 0 ? EnemyState.Pause : EnemyState.Chase);
+    }
+
+    /// <summary>
+    /// Counts down how long an electric hit slows an enemy and a seal holds it (ACT_updateEnemy, every step): when one
+    /// runs out its flag goes, and with the last of them the hit's effect on it.
+    /// </summary>
+    private void WearOffHits(FieldActor actor)
+    {
+        bool ended = false;
+        if (actor.ElectricFrames > 0 && --actor.ElectricFrames == 0) { actor.Hits &= ~EnemyElectric; ended = true; }
+        if (actor.SealFrames > 0 && --actor.SealFrames == 0) { actor.Hits &= ~EnemySealed; ended = true; }
+        if (ended && (actor.Hits & (EnemyBurnt | EnemyElectric | EnemySealed)) == 0) ClearUnitEffects(actor);
+    }
+
     /// <summary>The kind of the trap set-up's own records begin at: models 0x7001 to 0x7004 the first four, the rest the fifth.</summary>
     private const int TrapKinds = 127, OtherTrapKind = TrapKinds + 4;
 
@@ -3685,7 +3715,9 @@ public sealed class FieldMapState
                 : (trap.Hits & 0x4000000) != 0 ? EnemySealed
                 : 0;
             enemy.Hits |= EnemyHit | hit;
-            enemy.Held = EnemyDamageFrames + (hit == EnemyBurnt ? EnemyBurnFrames : 0);
+            enemy.Held = hit == EnemyElectric ? EnemyElectricDamageFrames : EnemyDamageFrames + (hit == EnemyBurnt ? EnemyBurnFrames : 0);
+            if (hit == EnemyElectric) enemy.ElectricFrames += EnemyLingerFrames;
+            if (hit == EnemySealed) enemy.SealFrames = EnemyLingerFrames;
             StrikeEnemy(enemy, hit);
         }
     }
