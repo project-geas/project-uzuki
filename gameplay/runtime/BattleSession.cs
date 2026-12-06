@@ -864,9 +864,16 @@ public sealed class BattleSession
 
     /// <summary>
     /// How a unit closes on its target (unitCmdMoveCha by its parameter 9): kinds 0 and 1 leap (unitCmdMoveChaJump),
-    /// kind 3 hovers (unitCmdMoveChaHover); the others (running, warping and the rest) are not taken yet, and stay.
+    /// kind 3 hovers (unitCmdMoveChaHover), and kind 7 dashes (unitCmdMoveChaHover2: unitCmdJump's kind 9, home its
+    /// 10), as the VX does to its Drone (2349 s); the others (running, warping and the rest) are not taken yet, and stay.
     /// </summary>
-    private bool Moves(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) is 0 or 1 or 3;
+    private bool Moves(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) is 0 or 1 or 3 or 7;
+
+    /// <summary>
+    /// Whether a unit's leap keeps to the floor: unitCmdVASet gives only its jumps of kinds 3 and 4 a rise and a fall
+    /// (0x3ca76c8b), so a dash (kinds 9 and 10) slides the whole way in its leap's motions.
+    /// </summary>
+    private bool Dashes(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) == 7;
     private bool Hovers(BattleCombatant unit) => UnitParameter(UnitNumber(unit), 9) == 3;
 
     /// <summary>
@@ -882,8 +889,9 @@ public sealed class BattleSession
         bool hovers = Hovers(unit);
         int flight = LeapFlight(unit, from, to);
         _leaps.Add(new Leap { Unit = unit, From = from, To = to, Before = hovers ? HoverBefore : LeapBefore, Flight = flight, Hovers = hovers, Home = home, Back = back });
-        // unitCmdHover leaves in motion 13 (18 going home); unitCmdJump takes off in 13 either way.
-        Play(unit, hovers && home ? 18 : 13);
+        // unitCmdHover leaves in motion 13 (18 going home); unitCmdJump takes off in 13, and in 18 for its leap back to
+        // the unit's place (its kinds 4 and 10), whose motions all run five on from the leap's out.
+        Play(unit, hovers && home || back ? 18 : 13);
         if (!hovers) JumpDust(unit, back ? 3 : 1);
         return LeapFrames(unit, from, to);
     }
@@ -914,14 +922,14 @@ public sealed class BattleSession
             var leap = _leaps[at];
             int index = UnitIndex(leap.Unit), frame = ++leap.Elapsed - leap.Before;
             if (frame < 0 || index < 0) continue;
-            if (frame == 0) Play(leap.Unit, leap.Hovers && leap.Home ? 20 : 15);
-            if (!leap.Hovers && frame == leap.Flight / 2) Play(leap.Unit, 16);
+            if (frame == 0) Play(leap.Unit, leap.Hovers && leap.Home || leap.Back ? 20 : 15);
+            if (!leap.Hovers && frame == leap.Flight / 2) Play(leap.Unit, leap.Back ? 21 : 16);
             float share = Math.Min(1f, frame / (float)leap.Flight);
             float steps = leap.Flight / (float)CameraStepFrames, step = share * steps;
             float way = leap.Hovers ? share * share * (3f - 2f * share) * 0.5f + share * 0.5f : share;
             var spot = Vector3.Lerp(leap.From, leap.To, way);
             _standing[leap.Unit] = spot;
-            _moves.Add((index, leap.Hovers ? spot : spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
+            _moves.Add((index, leap.Hovers || Dashes(leap.Unit) ? spot : spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
             if (frame < leap.Flight) continue;
             if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = leap.To;
             if (leap.Home) Play(leap.Unit, StandMotion(leap.Unit), loop: true); else if (!leap.Hovers) Play(leap.Unit, 17);
