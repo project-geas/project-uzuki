@@ -3416,17 +3416,21 @@ public sealed class BattleSession
         // The damage figures (objDmgNumDraw): the digits centred 15 apart on the struck unit's bone 15, bouncing; a
         // critical one's label 18 to the left and 14 above, sliding in over its last 8 ticks.
         // objDmgNumDraw: a miss shows its label (dmgMsgPut 2) where the digits would bounce; otherwise the digits, and over
-        // them CRIT for a critical strike (label 0) or else label 3 for a guarded one (the high byte's 0x1 and 0x2).
+        // them CRIT for a critical strike (label 0) or else DEF (label 3) for a guarded one (the high byte's 0x1 and 0x2).
+        // dmgMsgPut draws a label 18 left of and 14 above its point; dmgNumPut the digits from half their width left. The
+        // figure's count (+0x70) runs from 30 down; the label over the digits stands still at its point (no bounce) and
+        // slides in from the left, count − 8 short of it until the count is 8.
         foreach (var (unit, value, critical, hit, ticks) in _figures)
         {
             if (unitScreen?.Invoke(unit) is not { } point) continue;
             float top = point.Y + FigureBounce[30 - ticks];
-            if (hit == StrikeHit.Missed) { Put("battle_damage_miss", point.X - 21, top, 43, 14); continue; }
+            if (hit == StrikeHit.Missed) { Put("battle_damage_miss", point.X - 18, top - 14, 43, 14); continue; }
             string digits = Math.Clamp(value, 0, 9999).ToString(System.Globalization.CultureInfo.InvariantCulture);
             float left = point.X - digits.Length * 15 / 2;
             for (int place = 0; place < digits.Length; place++) Put($"battle_damage_{digits[place] - '0'}", left + 15 * place, top, 15, 22);
-            if (critical) Put("battle_damage_crit", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 43, 14);
-            else if (hit == StrikeHit.Guarded) Put("battle_damage_guard", point.X - 18 + Math.Max(0, 8 - ticks), point.Y - 14, 31, 14);
+            float slide = Math.Max(0, ticks - 8);
+            if (critical) Put("battle_damage_crit", point.X - 18 - slide, point.Y - 14, 43, 14);
+            else if (hit == StrikeHit.Guarded) Put("battle_damage_guard", point.X - 18 - slide, point.Y - 14, 31, 14);
         }
         if (_statusNamed != null) MessageWindow(_statusNamed, 1 << 20, true);
         if (Message is { Open: true } message) MessageWindow(message, _messageTyped, false);
