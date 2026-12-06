@@ -207,8 +207,8 @@ public sealed class GameSession : IDisposable
     {
         // The battle's status panels are drawn on the field the battle is fought on.
         if ((Battle.Active || Battle.Busy) && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
-            Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise));
-            _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null, Battle.Active ? Battle.MarkedPlace : null);
+            Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise), _field.BattlePlaceScreen);
+            _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null);
         if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
         // A save point the player pressed the circle at opens the Save screen.
         if (_field.SavePointUsed)

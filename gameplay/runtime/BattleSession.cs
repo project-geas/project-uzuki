@@ -3418,7 +3418,7 @@ public sealed class BattleSession
     /// x + 66, y + 34, lit while points remain; the boost gauge at x + 68, y + 48 with its pink fill (255, 32, 128)
     /// from x + 73, y + 54 to y + 58, and the boosts in one small digit at x + 130, y + 48.
     /// </summary>
-    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null, Func<int, float, System.Numerics.Vector2?>? targetScreen = null)
+    public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, Func<int, System.Numerics.Vector2?>? unitScreen = null, Func<int, float, System.Numerics.Vector2?>? targetScreen = null, Func<Vector3, System.Numerics.Vector2?>? placeScreen = null)
     {
         if (!_active && !Busy) { Withdraw(); return; }
         if (!ReferenceEquals(field, _statusField) || !_statusPictures)
@@ -3666,6 +3666,10 @@ public sealed class BattleSession
         if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && !_placing && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
+        // MOVE's place cursor (curPosProc) is the target cursor standing over the free place, a metre up as over a small
+        // unit; the longplay's stands over the place beside KOS-MOS while Shion chooses (2344.5 s).
+        if (MarkedPlace is { } placed && mapOpen && !entering && placeScreen?.Invoke(placed with { Y = 1f }) is { } placeAt)
+            Put($"battle_cursor_{_statusFrame / 4 % 6}", placeAt.X - 18, placeAt.Y - 50, 36, 50);
         // Two items at once take the whole side (a target group's 0x10): the cursor stands over each of its units.
         if (_aimAll && mapOpen && !entering && active != null)
             foreach (var unit in Aimable(active, _aimType))
@@ -3675,7 +3679,7 @@ public sealed class BattleSession
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
         // over Shion's head while her commands are up (884.5 s).
-        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && !_placing && active != null && UnitIndex(active) is >= 0 and var acting
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && active != null && UnitIndex(active) is >= 0 and var acting
             && targetScreen?.Invoke(acting, 1.3f) is { } over)
             Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
@@ -4098,8 +4102,8 @@ public sealed class BattleSession
     /// <summary>Whether MOVE's place cursor is up.</summary>
     public bool PlaceOpen => _placing;
 
-    /// <summary>The place MOVE's cursor stands on, in the battle's own space, for the floor marker; null when it is not up.</summary>
-    public Vector3? MarkedPlace => _placing && _places != null && _placeAt < _placeChoices.Count
+    /// <summary>The place MOVE's cursor stands on, in the battle's own space; null when it is not up.</summary>
+    private Vector3? MarkedPlace => _placing && _places != null && _placeAt < _placeChoices.Count
         ? new Vector3(-_places[_placeChoices[_placeAt]].X, 0f, _places[_placeChoices[_placeAt]].Z) : null;
 
     /// <summary>Opens MOVE's place cursor on the first free place (curPosProcInit 6), the camera on it (event 0xc).</summary>
