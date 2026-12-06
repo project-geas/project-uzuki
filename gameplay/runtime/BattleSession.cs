@@ -236,6 +236,26 @@ public sealed class BattleSession
             {
                 if (battle.UnitOf(Value(0x8010)) is { } unit && battle.CanBoost(unit)) battle.BoostUnit(unit);
             };
+            // ATKTBL, ATKSET and THINKSET (cmdAtktbl, cmdAtkset, cmdThinkset) choose for the unit r16 names: ATKTBL lists
+            // what it may use, ATKSET puts an entry's technique slot and target in r18 and r19, and THINKSET makes r17
+            // to r19 its command (unitCmdListSet; a command of zero holds back).
+            natives["think/ATKTBL(III)V"] = (_, call) =>
+                Set(call.Ints[0], battle.UnitOf(Value(0x8010)) is { } unit ? battle.AttackTable(this, unit, Value(call.Ints[1]), Value(call.Ints[2])) : 0);
+            natives["think/ATKSET(II)V"] = (_, call) =>
+            {
+                int table = Value(call.Ints[0]), pick = Value(call.Ints[1]);
+                if (pick >= Half(table)) pick = 0;
+                Set(0x8012, Half(table + 2 + 4 * pick));
+                Set(0x8013, Half(table + 4 + 4 * pick));
+            };
+            natives["think/THINKSET()V"] = (_, _) =>
+            {
+                var decision = (Value(0x8011), Value(0x8012), Value(0x8013));
+                // An enemy's own code chooses its turn; the set's (its damage code) puts a command in the enemy's list,
+                // taken after the command being shown, whenever the code comes to it.
+                if (!ReferenceEquals(this, battle._setProgram)) battle._decision = decision;
+                else if (battle.UnitOf(Value(0x8010)) is { } unit && battle._enemies.Contains(unit)) battle._counterCommands.Add((unit, decision));
+            };
             // VPAD_ENEBLE, VPAD_SET and VPAD_DISABLE (dataVPadModeSet, dataVPadSet): while on, the battle reads the virtual
             // pad instead of the player's (dataPadRead), which the program presses: each bit of its operand a button
             // (the table at 0xa3eda8), held for the frame it is set in (thinkProcessExec clears it before the programs run).
@@ -1944,6 +1964,7 @@ public sealed class BattleSession
         Light = BattleLight.Default;
         _setProgram = null;
         (VirtualPad, _virtualPress) = (false, 0);
+        _counterCommands.Clear();
         _minds.Clear();
         View = null;
         _perspective = 0f;
@@ -2116,18 +2137,7 @@ public sealed class BattleSession
             {
                 if (enemy.Member < 0) continue;
                 ThinkContext? mind = null;
-                var natives = MessageNatives(() => mind!);
-                var fighter = enemy;
-                natives["think/ATKTBL(III)V"] = (_, call) => mind!.Set(call.Ints[0], AttackTable(mind, fighter, mind.Value(call.Ints[1]), mind.Value(call.Ints[2])));
-                natives["think/ATKSET(II)V"] = (_, call) =>
-                {
-                    int table = mind!.Value(call.Ints[0]), pick = mind.Value(call.Ints[1]);
-                    if (pick >= mind.Half(table)) pick = 0;
-                    mind.Set(0x8012, mind.Half(table + 2 + 4 * pick));
-                    mind.Set(0x8013, mind.Half(table + 4 + 4 * pick));
-                };
-                natives["think/THINKSET()V"] = (_, _) => _decision = (mind!.Value(0x8011), mind.Value(0x8012), mind.Value(0x8013));
-                mind = new ThinkContext((byte[])image.Clone(), flows, natives, this);
+                mind = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => mind!), this);
                 _minds[enemy] = (mind, $"set{set}.member{enemy.Member}");
             }
         }
@@ -2135,6 +2145,12 @@ public sealed class BattleSession
 
     /// <summary>The enemies' think programs and the handler each runs on its turn.</summary>
     private readonly Dictionary<BattleCombatant, (ThinkContext Mind, string Handler)> _minds = new();
+
+    /// <summary>
+    /// The commands enemies' damage code made as strikes landed (THINKSET through unitCmdListSet): each is taken after
+    /// the command that struck the enemy, before that turn ends (battleExecNorm's list comes before its command 8).
+    /// </summary>
+    private readonly List<(BattleCombatant Enemy, (int Command, int Slot, int Target) Decision)> _counterCommands = new();
 
     /// <summary>The command the last THINKSET made: r17 (zero: no action), r18 the technique slot, r19 the target's number.</summary>
     private (int Command, int Slot, int Target)? _decision;
@@ -2732,6 +2748,12 @@ public sealed class BattleSession
     /// <summary>Ends a member's turn: the event slot moves on and the next unit's turn comes.</summary>
     private void FinishTurn(BattleCombatant actor, bool extraTurn)
     {
+        while (_counterCommands.Count > 0)
+        {
+            var (enemy, decision) = _counterCommands[0];
+            _counterCommands.RemoveAt(0);
+            EnemyStrike(enemy, decision);
+        }
         NextEventSlot();
         if (!extraTurn)
         {
@@ -3594,16 +3616,30 @@ public sealed class BattleSession
         if (_minds.TryGetValue(enemy, out var thinking))
         {
             _decision = null;
+            // thinkUnitAtkExec: r16 the unit, r17 a command to take.
+            thinking.Mind.Set(0x8010, UnitNumber(enemy));
             thinking.Mind.Set(0x8011, 1);
             _runningAhead = true;
             try { thinking.Mind.Script.InvokeHandler(thinking.Handler, null); }
             finally { _runningAhead = false; }
-            if (_decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
-            if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         }
+        EnemyStrike(enemy, _decision);
+    }
+
+    /// <summary>
+    /// An enemy takes a command its code made (THINKSET's r17 to r19): none, or a command of zero, holds back (the
+    /// tutorial's "Observing"); otherwise it strikes with its slot's technique the member the command names, or the
+    /// first who stands.
+    /// </summary>
+    private void EnemyStrike(BattleCombatant enemy, (int Command, int Slot, int Target)? decision)
+    {
+        var target = _party.FirstOrDefault(p => p.Alive);
+        if (target == null || !enemy.Alive) return;
+        if (decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
+        if (decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         _command = 1;
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
-        int technique = Technique(enemy, _decision?.Slot ?? 0);
+        int technique = Technique(enemy, decision?.Slot ?? 0);
         // unitCmdAtk: the command spends its technique's EP (calcEp of calcTakeEpGet's, negated) as it starts.
         if (technique > 0) enemy.Ep = Math.Clamp(enemy.Ep - EpCost(enemy, technique), 0, enemy.MaxEp);
         int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
