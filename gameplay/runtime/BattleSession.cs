@@ -930,6 +930,19 @@ public sealed class BattleSession
 
     private const int SoundTaken = 1, SoundCross = 2, SoundRefused = 5, SoundTarget = 0xa, SoundBoost = 9, SoundEtherCast = 0x1d, SoundSpecialCharge = 0x1e, SoundStart = 0x25;
 
+    /// <summary>
+    /// The model <paramref name="fighter"/>'s body is drawn with, given its unit's <paramref name="model"/>
+    /// (dataPackPcMdlNameGet, which names the member's pack, yamamoto/pc/NAME.bin: its body, the body's pictures and
+    /// joints, then its face). KOS-MOS fights in her first body (kosmos1.bin, which holds the field's char/pc/kosmos1, her
+    /// visor down) while the story is short of its tenth scenario (MenuScenarioNoGet), as the longplay's tutorial shows
+    /// her (881.5 and 970.85 s); both her packs wear the same face, her unit's own. The packs an accessory (0x2d, the
+    /// "m" bodies) or a status of group 7 (MOMO's) choose have no model of the field's and are not drawn here.
+    /// </summary>
+    public string FighterBody(BattleCombatant fighter, string model) =>
+        fighter.CharacterId == 2 && _party.Contains(fighter) && _state is { } state && state.ScenarioNumber() < 10 ? KosmosFirstBody : model;
+
+    private const string KosmosFirstBody = "char/pc/kosmos1";
+
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
     {
         var taken = _faces.ToArray();

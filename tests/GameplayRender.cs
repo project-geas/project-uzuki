@@ -190,9 +190,10 @@ public partial class GameplayRender : Node
             await Frames(60);
             await Capture(Path.Combine(outDir, "saga-live-7b-place251.png"), "Place251");
 
-            // The longplay's Shion comes in with the Mission Key she has just put in the lock (event item 12, 2250 s), so
-            // the place's red box stands closed with the item box inside it (ST0260's checkItem(10, 12)).
-            title.Field.State.AddItem(12, 1, GameState.EventItemKind);
+            // The longplay's Shion comes in with the Mission Key she has just put in the lock (event item 1, 2250 s), and
+            // without the Battle Passport (event item 12), so ST0260's checkItem(10, 12) keeps the red box (Stage part 12)
+            // standing on the plate, as the longplay shows it (2259.5 s).
+            title.Field.State.AddItem(1, 1, GameState.EventItemKind);
             title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 260, 1);
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 260.");
             await Frames(8);

@@ -831,9 +831,12 @@ public sealed class GameSession : IDisposable
         Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
         if (_catalog.BattleModels() is { } battleModels)
             // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
-            _field.StandBattle(Battle.Map, Battle.Light, Battle.Party.Concat(Battle.Enemies)
-                .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
-                    Battle.Party.Contains(fighter) ? MemberWeapons(fighter.CharacterId) : new List<(string, int, bool)>())));
+            _field.StandBattle(Battle.Map, Battle.Light, Battle.Party.Concat(Battle.Enemies).Select(fighter =>
+            {
+                string model = fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "";
+                return (model, Battle.FighterBody(fighter, model), fighter.Place,
+                    Battle.Party.Contains(fighter) ? MemberWeapons(fighter.CharacterId) : (IReadOnlyList<(string, int, bool)>)new List<(string, int, bool)>());
+            }));
     }
 
     /// <summary>The weapons a party member carries: each one's model, the accessory it hangs on and whether it is drawn.</summary>

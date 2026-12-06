@@ -1078,7 +1078,7 @@ public sealed class FieldMapState
     /// Each unit's model, place, and the weapons it carries: each one's model, the accessory it hangs on and whether it
     /// is drawn as the battle starts.
     /// </param>
-    public void StandBattle(int map, BattleSession.BattleLight light, IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
+    public void StandBattle(int map, BattleSession.BattleLight light, IEnumerable<(string Model, string Body, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
     {
         if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
         _battleLight = light;
@@ -1091,7 +1091,7 @@ public sealed class FieldMapState
         ShowDimming();
         string playerKey = _playerId.ToString();
         _battleUnits.Clear();
-        foreach (var (model, place, weapons) in units)
+        foreach (var (model, body, place, weapons) in units)
         {
             _battleUnits.Add(null);
             if (model.Length == 0 || Math.Abs(place) >= places.Length) continue;
@@ -1110,7 +1110,8 @@ public sealed class FieldMapState
                 ArmBattleUnit(playerKey, weapons);
                 continue;
             }
-            if (AddBattleActor(model, at, basis) is not { } id) continue;
+            // The unit is drawn with its body and wears its own model's face; it moves by its own model's motions.
+            if (AddBattleActor(body, at, basis, face: $"{model}_face") is not { } id) continue;
             if (_rigs.ContainsKey(id)) StandBattleUnit(id, model);
             ArmBattleUnit(id, weapons);
         }
@@ -1122,7 +1123,7 @@ public sealed class FieldMapState
     /// rig when it has one; null when the model is not installed or cannot be drawn. A <paramref name="carried"/> actor is
     /// placed by the unit holding it, so its motions move its bones and never the whole of it.
     /// </summary>
-    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false, string? lightSet = null)
+    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false, string? lightSet = null, string? face = null)
     {
         if (_portableField == null || _catalog == null || !_catalog.HasAsset($"actor/{model}")) return null;
         var held = _catalog.Actor(model);
@@ -1144,8 +1145,9 @@ public sealed class FieldMapState
             _portableField.BindActorRig(id, rig.BuildPortableRest());
         }
         // A character's face is a model of its own, worn with its body as the field's are.
-        if (!carried && _catalog.HasAsset($"actor/{model}_face") && AddBattleActor($"{model}_face", at, basis, carried: true, lightSet) is { } face)
-            _faceLinks.Add((id, face));
+        face ??= $"{model}_face";
+        if (!carried && _catalog.HasAsset($"actor/{face}") && AddBattleActor(face, at, basis, carried: true, lightSet) is { } worn)
+            _faceLinks.Add((id, worn));
         return id;
     }
 
