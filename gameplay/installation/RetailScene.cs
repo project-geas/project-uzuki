@@ -56,6 +56,14 @@ public sealed class RetailScene
     /// </summary>
     public IReadOnlyDictionary<int, string> Motions { get; }
 
+    /// <summary>
+    /// The movies the place plays before its script runs, in the order the file names them: the names its
+    /// <c>mpeg2</c>, <c>mpeg2_btl</c> and <c>mpeg2_nofade</c> commands give. Each plays
+    /// <c>data\movie\mpeg2\NAME.pss</c> (command_mpeg2_core, 0x24bff8); the three differ only in how the picture
+    /// fades. ev1032 plays 1003B2, the Hilbert effect's movie, before SCE01003B2.
+    /// </summary>
+    public IReadOnlyList<string> Movies { get; }
+
     private RetailScene(int id, List<Command> commands)
     {
         Id = id;
@@ -85,6 +93,11 @@ public sealed class RetailScene
             if (command.Name == "loadmot" && command.Buffer >= 0 && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } pack)
                 motions[command.Buffer] = pack;
         Motions = motions;
+        var movies = new List<string>();
+        foreach (var command in commands)
+            if (command.Name is "mpeg2" or "mpeg2_btl" or "mpeg2_nofade" && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } movie)
+                movies.Add(movie);
+        Movies = movies;
     }
 
     /// <summary>

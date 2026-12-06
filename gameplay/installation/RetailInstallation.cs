@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 123;
+    public const int Schema = 124;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -696,6 +696,7 @@ public sealed class RetailInstallation
                         ["map"] = place.Map,
                         ["stage"] = place.Stage,
                         ["enemies"] = place.Enemies,
+                        ["movies"] = new JsonArray(place.Movies.Select(name => (JsonNode)name).ToArray()),
                         ["actors"] = new JsonArray(held.Select(name => (JsonNode)name).ToArray()),
                         ["faces"] = faces,
                     };

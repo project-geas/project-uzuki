@@ -95,7 +95,10 @@ public sealed class RetailCatalog : IDisposable
                 var motions = new Dictionary<int, string>();
                 if (entry["motions"] is JsonNode packs)
                     foreach (var (buffer, pack) in packs.AsObject()) motions[int.Parse(buffer, CultureInfo.InvariantCulture)] = pack!.GetValue<string>();
-                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "");
+                var movies = new List<string>();
+                if (entry["movies"] is JsonNode played)
+                    foreach (var movie in played.AsArray()) movies.Add(movie!.GetValue<string>());
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "", movies);
             }
             Places = loaded;
 

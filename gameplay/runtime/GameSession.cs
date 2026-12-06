@@ -72,6 +72,13 @@ public sealed class GameSession : IDisposable
     private int _scriptIndex;
     private int _streamStarts;
     private int _currentEventId;
+
+    /// <summary>
+    /// The movies of the running event still to play before its script starts, as its list names them
+    /// (<see cref="FieldPlace.Movies"/>); the script waits, unstarted, while any is left or playing.
+    /// </summary>
+    private readonly Queue<string> _eventMovies = new();
+    private bool _scriptWaiting;
     private bool _scriptFrame;
 
     private string _subtitleText = "";
@@ -688,6 +695,8 @@ public sealed class GameSession : IDisposable
     private void Run(int index)
     {
         _scriptIndex = index;
+        _eventMovies.Clear();
+        _scriptWaiting = false;
         var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
         _field.State.Bind(natives);
         natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => SetSceneLocation(call);
@@ -766,15 +775,36 @@ public sealed class GameSession : IDisposable
             _script = new SceneScript(document.RootElement, natives);
         _streamStarts = 0;
         _scriptFrame = false;
-        _script.Start();
+        // The retail runs the event's list in order: its movies play before its script starts.
+        _eventMovies.Clear();
+        foreach (string movie in place.Movies) _eventMovies.Enqueue(movie);
+        _scriptWaiting = true;
+        PlayEventMovie();
+        return true;
+    }
+
+    /// <summary>
+    /// Plays the next of the event's movies that opens; with none left, starts the event's script.
+    /// </summary>
+    private void PlayEventMovie()
+    {
+        while (_eventMovies.TryDequeue(out string? name))
+            if (_catalog.OpenSceneMovie(name) is { } opened)
+            {
+                StartMovie(opened);
+                return;
+            }
+        _scriptWaiting = false;
+        _script!.Start();
         _stage.Advance(_script.Tick);
         Follow();
-        return true;
     }
 
     private void ShowField(int place, int entrance)
     {
         _script = null;
+        _eventMovies.Clear();
+        _scriptWaiting = false;
         _audio.Stop("voice");
         ShowSubtitle("", 0, 0, MessageLayout.DefaultLines);
         _paused = false;
@@ -810,6 +840,11 @@ public sealed class GameSession : IDisposable
         _host.SetPauseVisible(false);
         FieldMenu.CloseAll();
         Battle.Cancel();
+        if (_scriptWaiting)
+        {
+            PlayEventMovie();
+            return;
+        }
         _script!.Finished();
         Follow();
     }

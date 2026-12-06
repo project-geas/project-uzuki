@@ -232,6 +232,18 @@ public partial class PlaythroughContracts : Node
                 throw new InvalidOperationException($"Shion's ethers differ from the retail's: [{string.Join(", ", shion.Ethers)}], Medica technique {medica} costs {grower.Units.EpCost(medica)}.");
             GD.Print($"PLAYTHROUGH: Shion at level {shion.Level} has ether attack {shion.EtherAttack}; Medica restores {shion.EtherAttack * grower.Units.Power(medica)}.");
 
+            // ev1032's list plays the Hilbert effect's movie 1003B2 before SCE01003B2 runs, as the longplay shows it from
+            // 2423 s to 2531 s, after the Drone GX battle.
+            var ev1032 = content.Place(1032 | 0x10000000) ?? throw new InvalidOperationException("EV1032 not installed.");
+            if (!ev1032.Movies.SequenceEqual(new[] { "1003B2" }) || ev1032.Stage != "SCE01003B2")
+                throw new InvalidOperationException($"EV1032 should play 1003B2 before SCE01003B2: [{string.Join(", ", ev1032.Movies)}] then {ev1032.Stage}.");
+            using (var hilbert = content.Catalog.OpenSceneMovie("1003B2") ?? throw new InvalidOperationException("The movie 1003B2 does not open."))
+            {
+                if (hilbert.Sound.Seconds is < 105 or > 110)
+                    throw new InvalidOperationException($"The movie 1003B2 should last the 108 s the longplay plays it for: {hilbert.Sound.Seconds:0.0} s.");
+                GD.Print($"PLAYTHROUGH: EV1032 plays 1003B2 ({hilbert.Sound.Seconds:0.0} s) before SCE01003B2.");
+            }
+
             int postEvent = BattleRules.PostBattleEvent(nextField);
             if (postEvent != 1020) throw new InvalidOperationException($"Expected PostBattleEvent(9001) == 1020, got {postEvent}.");
             var ev1020 = content.Place(postEvent | 0x10000000) ?? throw new InvalidOperationException("EV1020 not installed.");
