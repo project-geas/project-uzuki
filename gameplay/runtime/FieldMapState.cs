@@ -3435,9 +3435,19 @@ public sealed class FieldMapState
         // The retail's map units count their frames thirty times a second, as its field does.
         bool tick = _physicsFrames / 2 != _unitTick;
         _unitTick = _physicsFrames / 2;
+        // A hidden object comes out where its container stood once the container is broken (MAP_updateUnitHide).
         foreach (var (_, actor) in _loaded)
         {
-            if (!actor.Breakable || actor.Gone) continue;
+            if (actor.HiddenIn is not { Broken: true } container) continue;
+            actor.HiddenIn = null;
+            actor.Position = container.Position;
+            actor.Visible = true;
+            if (actor.GetArgument(PartsSlot, 2) == CrateParts && actor.ModelId is > 0 and < MapUnitLimit && _mapPartPlaces.ContainsKey(actor.ModelId))
+                SetStageVisible(actor.ModelId, true);
+        }
+        foreach (var (_, actor) in _loaded)
+        {
+            if (!actor.Breakable || actor.Gone || actor.HiddenIn != null) continue;
             int flag = actor.GetArgument(BrokenSlot, 1);
             int parts = actor.GetArgument(PartsSlot, 2);
             if (parts == TrapParts)
@@ -5775,7 +5785,26 @@ public sealed class FieldMapState
             if (actor.Model.Length == 0) continue;
             _actors.Add(new Actor(actor.Model, position, DegToRad(turn.Y)));
         }
+        // A crate or trap whose byte at 5 names another object hides it until it breaks (SetHideObject, from
+        // InitMapKoware and InitMapTrap): the hidden object is put out of sight, its effects and, for a crate, its part of
+        // the map with it. Place 260's red crate hides the item box this way.
+        foreach (var (_, container) in _loaded)
+        {
+            if (!container.Breakable || container.GetArgument(PartsSlot, 2) is not (CrateParts or TrapParts)) continue;
+            if ((sbyte)container.GetArgument(HiddenSlot, 1) is not (>= 0 and var serial)) continue;
+            foreach (var (_, hidden) in _loaded)
+            {
+                if (hidden.Serial != serial || ReferenceEquals(hidden, container)) continue;
+                hidden.HiddenIn = container;
+                hidden.Visible = false;
+                if (hidden.GetArgument(PartsSlot, 2) == CrateParts && hidden.ModelId is > 0 and < MapUnitLimit && _mapPartPlaces.ContainsKey(hidden.ModelId))
+                    SetStageVisible(hidden.ModelId, false);
+            }
+        }
     }
+
+    /// <summary>The byte of a crate or trap naming the object it hides until it breaks.</summary>
+    private const int HiddenSlot = 5;
 
     /// <summary>
     /// The actor a native addresses, as the script's own object holds it: the state the script gives the actor.

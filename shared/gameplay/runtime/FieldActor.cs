@@ -152,6 +152,12 @@ public sealed class FieldActor
     public bool Gone { get; set; }
 
     /// <summary>
+    /// The crate or trap the object is hidden in until it breaks (SetHideObject: the container's byte at 5 names the
+    /// object), or null.
+    /// </summary>
+    public FieldActor? HiddenIn { get; set; }
+
+    /// <summary>
     /// The frames the broken object is still drawn for, as the retail's own broken object is; a negative number for an
     /// object the engine leaves where it is, for the script to take away itself.
     /// </summary>
