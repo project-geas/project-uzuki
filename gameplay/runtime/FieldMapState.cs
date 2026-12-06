@@ -287,7 +287,8 @@ public sealed class FieldMapState
 
     /// <summary>
     /// The scene's model of an effect model drawn with a blend, loaded the first time a particle wears it: the actor asset
-    /// unlit, out of the fog, from both sides (svDrawModel), in the blend of the particle's line. -1 when it is not installed.
+    /// out of the fog, from both sides (svDrawModel), in the blend of the particle's line; a mixed one lit as the units
+    /// are (svDrawModel lights it with the studio's light), the others unlit. -1 when it is not installed.
     /// </summary>
     private int EffectModel(string asset, string blend)
     {
@@ -300,7 +301,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{asset}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: false, actor: false, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: true, fogged: false, actor: true, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
         return _effectModels[key] = _portableField.LoadedModels - 1;
     }
 
@@ -625,8 +626,8 @@ public sealed class FieldMapState
             number = AddFace(catalog, bodyId, fieldActor.Model, fieldActor.Position, DegToRad(fieldActor.Turn.Y), number, models, objects, textures, modelBindings);
         }
 
+        // The screen's effects stay as the place's script set them as it ran (RunPlace starts them afresh before it).
         _portableField = portableField;
-        Defocus = new DefocusState();
         foreach (var model in models)
             foreach (var surface in model.Surfaces)
             {
@@ -4855,13 +4856,13 @@ public sealed class FieldMapState
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
                 ShowScreenEffect(effect);
-                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId);
+                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId, ActorLight());
                 continue;
             }
             if (effect.Owner is { } owner)
             {
                 effect.Sim.Shown = owner.Visible && !owner.Gone;
-                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId); continue; }
+                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId, ActorLight()); continue; }
             }
             // An owned effect's anchor already carries it to its unit.
             var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
@@ -4870,7 +4871,7 @@ public sealed class FieldMapState
             effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
             ShowScreenEffect(effect);
-            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
+            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId, ActorLight());
         }
         if (_effectFrame % 2 != 0 && (_effectLit.Count > 0 || _battleEffects.Count > 0)) LightBattleUnits();
     }

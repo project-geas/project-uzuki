@@ -530,8 +530,9 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Where(line => line.Length > 0).Select(line =>
         {
             var fields = line.Split('\t');
-            var corners = fields.Skip(2).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
-            return new RetailMenuFormation.Surface(fields[0], fields[1],
+            var diffuse = fields[2].Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+            var corners = fields.Skip(3).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            return new RetailMenuFormation.Surface(fields[0], fields[1], new System.Numerics.Vector3(diffuse[0], diffuse[1], diffuse[2]),
                 corners.Select(c => new System.Numerics.Vector3(c[0], c[1], c[2])).ToArray(),
                 corners.Select(c => new System.Numerics.Vector3(c[3], c[4], c[5])).ToArray(),
                 corners.Select(c => new System.Numerics.Vector2(c[6], c[7])).ToArray());

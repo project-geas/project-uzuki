@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 118;
+    public const int Schema = 122;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -458,8 +458,16 @@ public sealed class RetailInstallation
                     {
                         int at = setTable + set * 10;
                         if (BitConverter.ToUInt16(think, at + 4) is var code and > 0) thinkEntries.Add(($"set{set}", code));
+                        // Its code for each turn's start (thinkTurnStartExec, after calcTurnStart) and end (thinkTurnEndExec,
+                        // before calcTurnEnd): the tutorials' messages and the virtual pad that shows their commands.
+                        if (BitConverter.ToUInt16(think, at + 6) is var start and > 0) thinkEntries.Add(($"set{set}.start", start));
+                        if (BitConverter.ToUInt16(think, at + 8) is var end and > 0) thinkEntries.Add(($"set{set}.end", end));
                         for (int unit = BitConverter.ToUInt16(think, at), number = 0; unit + 8 <= think.Length && BitConverter.ToUInt16(think, unit) != 0; unit += 8, number++)
+                        {
                             if (BitConverter.ToUInt16(think, unit + 4) is var ai and > 0) thinkEntries.Add(($"set{set}.member{number}", ai));
+                            // Its code as a strike's damage lands on it (thinkUnitDmgExec, from scenarioBatEnd).
+                            if (BitConverter.ToUInt16(think, unit + 6) is var damage and > 0) thinkEntries.Add(($"set{set}.member{number}.damage", damage));
+                        }
                     }
                     File.WriteAllText(Path.Combine(stage, "battle", "think", $"{index:000}.json"), ThinkTranslation.Translate($"think{index:000}", think, thinkEntries).ToJsonString());
                     files[$"battle/think/{index:000}.flows"] = $"battle/think/{index:000}.json";
@@ -781,7 +789,9 @@ public sealed class RetailInstallation
                             _host.SavePng(sheet.Picture(surface.Texture), Path.Combine(stage, picture + ".png"));
                             files[picture] = picture + ".png";
                         }
-                        formation.Append(name).Append('\t').Append(picture);
+                        // The material's diffuse share colours the parallel lights (the marker's pyramid takes 1.23, its base a cyan).
+                        formation.Append(name).Append('\t').Append(picture).Append('\t').Append(string.Join(' ', new[] { surface.Diffuse.X, surface.Diffuse.Y, surface.Diffuse.Z }
+                            .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
                         for (int vertex = 0; vertex < surface.Vertices.Count; vertex++)
                         {
                             var (at, normal, uv) = (surface.Vertices[vertex], surface.Normals[vertex], surface.Uv[vertex]);
@@ -1481,12 +1491,13 @@ public sealed class RetailInstallation
         var icon = new (int X, int Y)[] { (896, 0), (916, 0), (936, 0), (956, 0), (896, 24), (916, 24), (936, 24), (976, 24), (976, 0), (996, 0) };
         for (int entry = 0; entry < icon.Length; entry++) yield return ($"menu_save_face_{entry}", Cut(icons, icon[entry].X, icon[entry].Y, 20, 24));
         // The field menu's cursor, an orange point aimed right in eight frames 16 apart from 0, 192, and the mark beside
-        // the leading member's HP, 36 by 23 at 208, 231.
+        // the leading member's HP: sprite table 3 (0x36cd30) entry 43, 32 by 24 at 209, 232 in its own palette 0xfdf00
+        // (the sheet's byte 0x37c00).
         for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
-        yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
-        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 28 by 20.
-        yield return ("menu_tab_l1", Cut(light, 161, 60, 28, 20));
-        yield return ("menu_tab_r1", Cut(light, 160, 20, 28, 20));
+        yield return ("menu_leader", Cut(Decode(0x37c00), 209, 232, 32, 24));
+        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 29 by 20 (sprite table 1).
+        yield return ("menu_tab_l1", Cut(light, 160, 60, 29, 20));
+        yield return ("menu_tab_r1", Cut(light, 160, 20, 29, 20));
         // The controller's buttons, 22 by 24 from 0, 208: circle, square, triangle and cross.
         for (int button = 0; button < 4; button++) yield return ($"menu_button_{button}", Cut(light, 22 * button, 208, 22, 24));
         // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.

@@ -69,6 +69,13 @@ public sealed class BattleCombatant
     /// </summary>
     public int EthersSpent { get; set; }
 
+    /// <summary>
+    /// The unit's own copy of its 52-byte record (calcUP's, which unitParaInit fills from the table), made the first
+    /// time the battle reads it: its parameters, weaknesses (0x18), resistances (0x1a) and kind (0x1c), which a set's
+    /// code may change for this unit alone (UNITPARA_SET).
+    /// </summary>
+    public byte[]? UnitRecord { get; set; }
+
     public bool Holds(int group, int mask) => ((Statuses[group] | LastingStatuses[group]) & mask) != 0;
     public bool Alive => Hp > 0;
     /// <summary>

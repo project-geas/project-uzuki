@@ -455,6 +455,17 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// A field of technique <paramref name="technique"/>'s record (dataTecGet, as TECPARA_GET reads it): an unsigned
+    /// byte or a signed halfword at <paramref name="offset"/>, or 0 for a technique the table does not hold.
+    /// </summary>
+    public int TechniqueField(int technique, int offset, int size)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd || offset + size > TechniqueSize) return 0;
+        return size == 1 ? _data[at + offset] : BitConverter.ToInt16(_data, at + offset);
+    }
+
+    /// <summary>
     /// Character <paramref name="character"/>'s default weapon slot <paramref name="slot"/> (dataDefEquipGet, 6 bytes a
     /// slot): its weapon (halfword 0) and the attribute set on it (halfword 4), which the battle copies to calcUP's 0x5e
     /// and 0x6a.
@@ -464,6 +475,23 @@ public sealed class RetailUnitTable
         int at = Section(17) + (character - 1) * 32 + 6 * slot;
         if (character < 1 || slot is < 0 or > 2 || Section(17) <= 0 || at + 6 > _data.Length) return (0, 0);
         return (BitConverter.ToInt16(_data, at), BitConverter.ToInt16(_data, at + 4));
+    }
+
+    /// <summary>
+    /// The attack character <paramref name="character"/>'s weapon slot <paramref name="slot"/> adds to its strength
+    /// (calcWpnAtkGet): none for no slot (an enemy's command names −1) or an empty one; a weapon that carries an attribute
+    /// (calcAttWpnChk: its record's byte 0x10) strikes with the attribute's attack (dataAttGet's halfword 0, none when the
+    /// slot sets no attribute), any other with its own record's halfword 0. KOS-MOS's F·GSHOT (weapon 18, attack 0) takes
+    /// attribute 16's 12, so at level 2 it does 98 and more, as the longplay's 101 (1463.3 s).
+    /// </summary>
+    public int WeaponAttack(int character, int slot)
+    {
+        var (weapon, attribute) = WeaponSlot(character, slot);
+        int record = Section(7) + (weapon - 1) * 32;
+        if (weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length) return 0;
+        if (_data[record + 0x10] == 0) return BitConverter.ToInt16(_data, record);
+        int at = Section(10) + (attribute - 1) * 14;
+        return attribute < 1 || Section(10) <= 0 || at + 14 > Section(11) ? 0 : BitConverter.ToInt16(_data, at);
     }
 
     /// <summary>

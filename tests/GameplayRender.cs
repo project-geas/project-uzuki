@@ -52,6 +52,8 @@ public partial class GameplayRender : Node
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 210.");
             // The tutorial opens with its first window: wait for it and capture the room as the retail first shows it.
             for (int i = 0; i < 240 && title.Field.Window is not { Waiting: true }; i++) await Frames(1);
+            // The window types its page a letter at a time; the longplay's frame (810.5 s) shows it written, marker and all.
+            await Frames(60);
             await Capture(Path.Combine(outDir, "saga-live-2-place210-intro.png"), "Place210Intro");
             // Dismiss Place 210 intro tutorial dialogue with ps_circle until player regains control
             for (int i = 0; i < 120 && (!title.Field.HasControl || title.Field.Window is { Waiting: true }); i++)
