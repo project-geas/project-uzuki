@@ -64,11 +64,13 @@ public sealed class SceneStageState
     internal const float HighlightNone = 62582f, HighlightFull = 147523f;
 
     /// <summary>
-    /// The GS depth of a point one metre in front of the camera, over <see cref="HighlightNone"/>: the retail's depth
-    /// scale is its own, and this is fitted to the longplay (Shion's face keeps most of its highlight 1.26 m away in
-    /// SCE01002's close-up, about a third 1.77 m away in its wide shot).
+    /// The GS depth of a point one metre in front of the camera, over <see cref="HighlightNone"/>. xglCameraViewScreen
+    /// gives the GS depth as (zmax + zmin)/2 − (zmax − zmin)/2 · z/w over the 0..0xffffff range, and with the frustum
+    /// taking the default near plane (0.01, xglCameraClipRangeDefault) to z/w = 0 that is 0xffffff/2 · 0.01 / distance.
+    /// The longplay bounds it: Shion's hair keeps its highlight 1.78 m away in SCE01002 (1012 s), and her body has
+    /// none 5.2 m away in place 10's field (3110 s), where her tights show their own dark brown.
     /// </summary>
-    internal const float HighlightScale = 4.12f;
+    internal const float HighlightScale = 0xffffff / 2f * 0.01f / HighlightNone;
     /// <summary>The actor each peer holds its model in, by the peer the script keeps it in.</summary>
     private readonly Dictionary<object, string> _peers = new();
 
@@ -1685,13 +1687,16 @@ public sealed class SceneStageState
         {
             var at = _portableField.ActorPosition(character.Actor);
             float size = MathF.Max(character.Scale.X, MathF.Max(character.Scale.Y, character.Scale.Z));
-            Highlight(character.Actor, character.Model, at, size);
-            if (_faces.TryGetValue(character.Actor, out var face)) Highlight(face.Actor, face.Model, at, size);
+            Highlight(character.Actor, character.Model, character.Model, at, size);
+            if (_faces.TryGetValue(character.Actor, out var face)) Highlight(face.Actor, face.Model, character.Model, at, size);
         }
 
-        void Highlight(string actor, string model, Vector3 at, float size)
+        // A face fades by its body's radius (nmlModelCalcSpecularClip: a model whose name holds "_face" takes the radius
+        // of the model drawn before it, its body), about its own centre.
+        void Highlight(string actor, string model, string radiusModel, Vector3 at, float size)
         {
-            if (!_modelBounds.TryGetValue(model, out var bounds) || bounds.W <= 0f) return;
+            if (!_modelBounds.TryGetValue(model, out var bounds) || !_modelBounds.TryGetValue(radiusModel, out var sized) || sized.W <= 0f) return;
+            bounds.W = sized.W;
             // The sphere's centre is in the model's own space, which for a face is its character's.
             var centre = at + new Vector3(bounds.X, bounds.Y, bounds.Z) * size;
             // The view's forward axis is its basis Z, which points behind the camera.

@@ -4660,7 +4660,9 @@ public sealed class FieldMapState
         _faceLinks.Add((bodyId, faceId));
         modelBindings.Add((faceId, face));
         var held = catalog.Actor(face);
-        _actorBounds[faceId] = held.Bounds;
+        // A face fades its highlights by its body's radius (nmlModelCalcSpecularClip: a model whose name holds "_face"
+        // takes the radius of the model drawn before it), about its own centre.
+        _actorBounds[faceId] = _actorBounds.TryGetValue(bodyId, out var body) ? held.Bounds with { W = body.W } : held.Bounds;
         string prefix = $"actor/{face}/";
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
