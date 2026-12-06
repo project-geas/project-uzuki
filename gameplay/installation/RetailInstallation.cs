@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 117;
+    public const int Schema = 118;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1503,17 +1503,17 @@ public sealed class RetailInstallation
     public const string BattleMenuSheet = "yamamoto/stat/manu.xtx";
 
     /// <summary>The steps a battle menu row's frame grows through, and the menu's labels the installer saves.</summary>
-    public const int BattleMenuFrames = 4, BattleMenuLabels = 6;
+    public const int BattleMenuFrames = 4, BattleMenuLabels = 7;
 
     /// <summary>
     /// The battle menu's pictures, as menuBatObjDraw draws them: the sheet's 8-bit texels in a 1024-wide buffer (slot
     /// 0xd, block 0x3800) with the palette at slot 0xe (block 0x3840: the sheet's byte 0x4000). A row's frame is 142 by
     /// 32 from the sheet's corner, a step of its growing every 32 down; its label 105 by 20 at 143 across, one every 20
-    /// down: ETHER, ITEM, MOVE, A.G.W.S. up and down, GUARD.
+    /// down: ETHER, ITEM, MOVE, A.G.W.S. up and down, GUARD and W-ACT (from 120, past the first 128 rows).
     /// </summary>
     public static IEnumerable<(string Name, RasterImage Picture)> BattleMenuPictures(RetailSheet sheet, IPs2GraphicsLayout layout)
     {
-        const int Width = 1024, Height = 128;
+        const int Width = 1024, Height = 192;
         var all = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x4000) ?? throw new InvalidDataException("The battle's menu sheet does not match the retail disc.");
         RasterImage Cut(int x, int y, int width, int height)
         {
