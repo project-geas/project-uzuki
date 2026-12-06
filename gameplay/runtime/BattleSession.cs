@@ -3500,8 +3500,13 @@ public sealed class BattleSession
             var order = UpcomingTurns().ToList();
             if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () =>
             {
-                _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null;
-                if (member) TurnProgram("start", fighter);
+                // The unit whose turn it is as the turn begins: an A.G.W.S. called before it has taken its pilot's
+                // place in the stock since (unitTblChg in the change's show).
+                var now = member && _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]) ? _stock[_stockAt] : fighter;
+                // Its turn's AP is its own (calcTurnStart on the unit the stock now holds).
+                if (!ReferenceEquals(now, fighter)) now.Ap = Math.Min(MostAp, now.Ap + gained);
+                _bannerX = null; (_turnShown, _slotShown, _orderShown) = (now, slot, order); _apUnshown = null;
+                if (member) TurnProgram("start", now);
             }));
             EnemiesBoost();
             if (member) return;
