@@ -672,10 +672,16 @@ public sealed class BattleSession
     /// sndBankGet). A party member's kinds 1 to 4 and 23 (its moves, damage, first two attacks and voice) are the pairs
     /// of its base file (sndSeRegChk, sndConvRegNo: 1 to 4 the pairs 0 to 3, 23 pair 4) and its other kinds the files
     /// its base name and the kind's suffix name. An enemy's kinds 1 to 5 are its base file's pairs (a boss's 1 and 2
-    /// only); the banks its effects name are not played yet, nor a party member's battle start and end voices (24, 25).
+    /// only). Kinds from 0x1a, an ether's or an item's, are the file named as the effect numbered the kind less 0x1a
+    /// (dataSndSeNameGet's sefGetEffectName), whoever plays it.
     /// </summary>
     private void UnitSound(BattleCombatant unit, int kind, int number)
     {
+        if (kind >= 0x1a)
+        {
+            if (_catalog?.EffectNames.TryGetValue(kind - 0x1a, out var effect) == true) _unitSounds.Add((effect, 0, number));
+            return;
+        }
         if (_catalog?.BattleSoundBase(unit.CharacterId) is not { } name || kind <= 0) return;
         (string File, int Part)? bank = _enemies.Contains(unit)
             ? (unit.CharacterId < 0x97 ? kind <= 5 : kind <= 2) ? (name, kind - 1) : null
@@ -2171,6 +2177,10 @@ public sealed class BattleSession
                 _sounds.Add(SoundTaken);
                 _sounds.Add(SoundEtherCast);
                 UnitSound(actor, 23, EtherVoice(actor, restoring));
+                // Its own sounds come from the bank its effect names (sndConvSpid: the technique's effect and 0x1a): its
+                // sound 1 as it is cast (sndConvSe) and 2 as it lands (sndConvHitSe).
+                int etherBank = restoring > 0 && _state!.Units!.Effect(restoring) is > 0 and var etherEffect ? etherEffect + 0x1a : 0;
+                if (etherBank > 0) UnitSound(actor, etherBank, 1);
                 actor.Ep -= cost;
                 if (hurt != null)
                 {
@@ -2180,6 +2190,7 @@ public sealed class BattleSession
                     if (Holds(hurt, 0, 0x10)) restored = -restored;
                     else if (Holds(hurt, 0, 0x8)) restored /= 2;
                     Land(actor, hurt, -restored);
+                    if (etherBank > 0) UnitSound(actor, etherBank, 2);
                     _log = $"{actor.Name} casts {named} on {hurt.Name} ({hurt.Hp - before:+#;-#;0} HP)!";
                 }
                 else
