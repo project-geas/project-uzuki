@@ -302,6 +302,16 @@ public sealed class RetailUnitTable
         return weapon < 1 || Section(7) <= 0 || record + 2 > _data.Length ? 0 : BitConverter.ToInt16(_data, record);
     }
 
+    /// <summary>
+    /// The side an A.G.W.S. unit holds its slot <paramref name="slot"/> weapon on: its default equipment's byte after the
+    /// weapon, which dataPlUnitInit copies to its 0x5a; under 0x20 the left (the VX's SMG99AG, 0x18), else the right.
+    /// </summary>
+    public int AgwsSide(int unit, int slot)
+    {
+        int at = Section(17) + (unit - 1) * 32 + 6 * slot + 2;
+        return unit < 1 || slot is < 0 or > 2 || Section(17) <= 0 || at >= _data.Length ? 0 : _data[at];
+    }
+
     /// <summary>The weapon an A.G.W.S. unit holds in slot <paramref name="slot"/> (its default equipment's, 6 bytes a slot), or 0.</summary>
     public int AgwsWeapon(int unit, int slot)
     {

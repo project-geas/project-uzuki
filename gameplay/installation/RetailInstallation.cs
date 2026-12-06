@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 113;
+    public const int Schema = 114;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -395,6 +395,22 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllLines(Path.Combine(stage, "battle", "models.txt"), characters);
                 files["battle/models"] = "battle/models.txt";
+                // The motion files' names (motFile, 0xa3e3dc, dataMotNameGetSub), by number: a unit's own by its number (shio
+                // for Shion, vx01 for the VX, guno_023 for a Drone G1), then from 0x103 an A.G.W.S. weapon's motions (bd0
+                // for a sword, mg0 for a machine gun), which the table holds from 0x12e on 0x2a words earlier.
+                string OverlayText(int address)
+                {
+                    int pointer = BitConverter.ToInt32(battleOverlay, OverlayOffset(battleOverlay, address));
+                    int at = pointer == 0 ? -1 : OverlayOffset(battleOverlay, pointer);
+                    return at < 0 ? "" : System.Text.Encoding.Latin1.GetString(battleOverlay, at, Array.IndexOf(battleOverlay, (byte)0, at) - at);
+                }
+                // Number 0 is none: its word (before motFile proper) is not a name.
+                File.WriteAllLines(Path.Combine(stage, "battle", "motion_names.txt"),
+                    Enumerable.Range(0, 0x157).Select(number => number == 0 ? "" : OverlayText(0xa3e3dc + 4 * (number < 0x12e ? number : number - 0x2a))));
+                files["battle/motion_names"] = "battle/motion_names.txt";
+                // An A.G.W.S.'s weapon motions are named for it by the table at 0xa3e8a0, from unit 17 on: v1_ for the VX.
+                File.WriteAllLines(Path.Combine(stage, "battle", "agws_motion_prefixes.txt"), Enumerable.Range(0, 13).Select(index => OverlayText(0xa3e8a0 + 4 * index)));
+                files["battle/agws_motion_prefixes"] = "battle/agws_motion_prefixes.txt";
                 // The weapons' models: the table at 0xa3ebb8 (dataPackWpnMdlNameGet) pairs a weapon's number with its
                 // model's name, a word each, up to a zero number; a line here for each, the number and then the name.
                 var weaponModels = new List<string>();

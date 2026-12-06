@@ -970,6 +970,24 @@ public sealed class BattleSession
     private static readonly (string Model, int Count)[] SpecialPacks = { ("chao", 8), ("kosm", 7), ("shio", 8), ("shit", 8), ("zigg", 7), ("momo", 8), ("jr", 7) };
 
     /// <summary>The name of special pack <paramref name="number"/> (<see cref="RetailUnitTable.MotionPack"/>), or null.</summary>
+    /// <summary>
+    /// The pack an A.G.W.S. plays technique <paramref name="technique"/>'s motion from (dataUnitFileLoad's weapon motions,
+    /// dataMotNameGetSub): the technique's motion file (its record's 0x14) from 0x103 on is one of the weapon's, named
+    /// for the unit (v1_ for the VX), the motion (bd0 for its sword) and, below 0x12e, the side its weapon is held on (r,
+    /// or l under 0x20), else d: the VX's SWD21AG swings by v1_bd0r. Null for the unit's own pack.
+    /// </summary>
+    private string? AgwsPack(BattleCombatant actor, int technique)
+    {
+        if (_state?.Units is not { } units || _catalog == null) return null;
+        int number = units.MotionPack(technique);
+        string[] names = _catalog.MotionNames(), prefixes = _catalog.AgwsMotionPrefixes();
+        int index = actor.CharacterId - 17;
+        if (number < 0x103 || number >= names.Length || index < 0 || index >= prefixes.Length) return null;
+        int slot = Enumerable.Range(0, 3).FirstOrDefault(slot => units.AgwsTechnique(actor.CharacterId, slot, 0x14) == technique || units.AgwsTechnique(actor.CharacterId, slot, 0x16) == technique);
+        string side = number >= 0x12e ? "d" : units.AgwsSide(actor.CharacterId, slot) < 0x20 ? "l" : "r";
+        return prefixes[index] + names[number] + side;
+    }
+
     private static string? SpecialPack(int number)
     {
         int index = number - 195;
@@ -1250,7 +1268,7 @@ public sealed class BattleSession
         int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
-        string? pack = technique > 0 && _state?.Units is { } packs ? SpecialPack(packs.MotionPack(technique)) : null;
+        string? pack = technique > 0 && _state?.Units is { } packs ? actor.IsAgws ? AgwsPack(actor, technique) : SpecialPack(packs.MotionPack(technique)) : null;
         bool critical = Critical;
         var met = Hit;
         // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)

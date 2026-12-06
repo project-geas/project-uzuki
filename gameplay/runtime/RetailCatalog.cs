@@ -642,13 +642,30 @@ public sealed class RetailCatalog : IDisposable
     public string[]? WeaponNames() => InstalledPath("battle/weapon_names") is { } path ? File.ReadAllLines(path) : null;
 
     public RetailUnitTable? Units() => InstalledPath("battle/units") is { } path ? new RetailUnitTable(File.ReadAllBytes(path)) : null;
-    /// <summary>The battle's motion pack for the unit whose model is <paramref name="model"/> (yamamoto/mot), or null.</summary>
-    /// <remarks>An enemy's pack is named for its whole model (fema_001); a character's for the first four letters of it (shio).</remarks>
-    public byte[]? BattleMotionPack(string model)
+    /// <summary>The battle's motion pack for the unit whose model is <paramref name="model"/> (yamamoto/mot), or a pack named so, or null.</summary>
+    public byte[]? BattleMotionPack(string model) => InstalledPath($"battle/motion/{MotionName(model)}") is { } path ? File.ReadAllBytes(path) : null;
+
+    /// <summary>The battle's motion files' names (motFile), by number (a unit's own by the unit's number), read once.</summary>
+    private string[]? _motionNames;
+
+    /// <summary>The battle's motion files' names, by number, or an empty list when the installation holds none.</summary>
+    public string[] MotionNames() => _motionNames ??= InstalledPath("battle/motion_names") is { } path ? File.ReadAllLines(path) : Array.Empty<string>();
+
+    /// <summary>What an A.G.W.S.'s weapon motions' names open with, by its unit's number less 17, or an empty list.</summary>
+    public string[] AgwsMotionPrefixes() => InstalledPath("battle/agws_motion_prefixes") is { } path ? File.ReadAllLines(path) : Array.Empty<string>();
+
+    /// <summary>
+    /// The name of the motion file the battle loads for the unit whose model is <paramref name="model"/>: the overlay's
+    /// motFile names it by the unit's number (dataMotNameGetSub), as the VX (robo/vx/vx_01) moves by vx01 and Shion by
+    /// shio; a name the installation holds a pack for (a special's, shio_sp1) is its own.
+    /// </summary>
+    private string MotionName(string model)
     {
         string name = model[(model.LastIndexOf('/') + 1)..];
-        string? path = InstalledPath($"battle/motion/{name}") ?? (name.Length > 4 ? InstalledPath($"battle/motion/{name[..4]}") : null);
-        return path != null ? File.ReadAllBytes(path) : null;
+        if (InstalledPath($"battle/motion/{name}") != null) return name;
+        string[] names = MotionNames();
+        int unit = BattleModels() is { } models ? Array.IndexOf(models, model) : -1;
+        return unit >= 0 && unit < names.Length && names[unit].Length > 0 ? names[unit] : name;
     }
 
     private readonly Dictionary<string, (RetailMotion.Pack? Pack, byte[]? Timing)> _battleMotions = new(StringComparer.Ordinal);
@@ -665,10 +682,10 @@ public sealed class RetailCatalog : IDisposable
     /// </remarks>
     public (int Frames, int[] Hits, int[] Draws, int[] Stows)? BattleMotionTiming(string model, int motion)
     {
-        string name = model[(model.LastIndexOf('/') + 1)..];
+        string name = MotionName(model);
         if (!_battleMotions.TryGetValue(name, out var held))
         {
-            string? timing = InstalledPath($"battle/motion/{name}.timing") ?? (name.Length > 4 ? InstalledPath($"battle/motion/{name[..4]}.timing") : null);
+            string? timing = InstalledPath($"battle/motion/{name}.timing");
             held = (BattleMotionPack(model) is { } bytes ? new RetailMotion.Pack(bytes) : null, timing != null ? File.ReadAllBytes(timing) : null);
             _battleMotions[name] = held;
         }
