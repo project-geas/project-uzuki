@@ -625,8 +625,8 @@ public sealed class FieldMapState
             number = AddFace(catalog, bodyId, fieldActor.Model, fieldActor.Position, DegToRad(fieldActor.Turn.Y), number, models, objects, textures, modelBindings);
         }
 
+        // The screen's effects stay as the place's script set them as it ran (RunPlace starts them afresh before it).
         _portableField = portableField;
-        Defocus = new DefocusState();
         foreach (var model in models)
             foreach (var surface in model.Surfaces)
             {
