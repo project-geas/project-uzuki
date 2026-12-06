@@ -1081,6 +1081,9 @@ public sealed class BattleSession
     /// </summary>
     private readonly Dictionary<BattleCombatant, (int Arrives, int Frames)> _entering = new();
 
+    /// <summary>The enemies not yet on the field, by the frames until each fades in (unitCmdBtst).</summary>
+    private readonly Dictionary<BattleCombatant, int> _enemiesEntering = new();
+
     /// <summary>
     /// The motion a member enters in and the one its weapons play with it (unitCmdBtst: 35 and 47, one-based in the
     /// member's pack; Shion's case swings open on 47).
@@ -1631,11 +1634,18 @@ public sealed class BattleSession
             if (arrives > 0)
             {
                 _entering[member] = (arrives - 1, frames);
-                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true, false)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
+                // unitCmdBtst's next step fades the member in (unitTelIn) as its entry motion plays.
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
             }
             else if (frames > 1) _entering[member] = (0, frames - 1);
             // The member stands, and its weapons' motions stop with the entry (unitMotStandSet, unitWpnMotSet 0xff).
             else { _entering.Remove(member); Play(member, 1, loop: true, weapon: WeaponsAtRest); }
+        }
+        foreach (var (enemy, arrives) in _enemiesEntering.ToList())
+        {
+            if (arrives > 1) { _enemiesEntering[enemy] = arrives - 1; continue; }
+            _enemiesEntering.Remove(enemy);
+            if (UnitIndex(enemy) is >= 0 and var unit) _shown.Add((unit, true, true));
         }
         // The units enter before the battle's programs start; the first turn then opens with its camera.
         if (_openingVoiceFrames > 0 && --_openingVoiceFrames == 0) BattleVoice(start: true, null);
@@ -2198,6 +2208,17 @@ public sealed class BattleSession
                 _shown.Add((unit, false, false));
             }
         }
+        // The enemies' files load after the members' (entryPhase35, entryPhase36), and each is given the same command,
+        // which first waits a random 0 to 9 of the battle's steps (dataUnitFileLoad2's rnd(10) for a unit with flag
+        // 0x40), then fades it in standing: the longplay's three drones come up together, half clear at 1190.5 s. The
+        // wait only staggers the picture, so it does not draw on the battle's dice.
+        _enemiesEntering.Clear();
+        foreach (var enemy in _enemies)
+            if (UnitIndex(enemy) is >= 0 and var unit)
+            {
+                _shown.Add((unit, false, false));
+                _enemiesEntering[enemy] = FirstEntryFrames + EntryLoadFrames * _party.Count + 2 * Random.Shared.Next(10);
+            }
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
         _stock.Clear();
         _stockAt = 0;
