@@ -1339,7 +1339,8 @@ public sealed class BattleSession
     private void ShowAction(BattleCombatant actor, int technique, BattleCombatant target, int damage, bool lead = true, bool returns = true, Action? landed = null)
     {
         _comboTechnique = technique;
-        int camera = _state?.Units is { } units ? units.CameraEvent(technique) : 2;
+        // scenarioCam gives an A.G.W.S. (its unit's 0x40) no camera of its own: the shot is its effect's.
+        int camera = actor.IsAgws ? 0 : _state?.Units is { } units ? units.CameraEvent(technique) : 2;
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
         string? pack = technique > 0 && _state?.Units is { } packs ? actor.IsAgws ? AgwsPack(actor, technique) : TechniquePack(packs.MotionPack(technique)) : null;
