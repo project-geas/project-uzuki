@@ -301,7 +301,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{asset}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: blend == "mix", fogged: false, actor: blend == "mix", blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: true, fogged: false, actor: true, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
         return _effectModels[key] = _portableField.LoadedModels - 1;
     }
 
@@ -4856,13 +4856,13 @@ public sealed class FieldMapState
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
                 ShowScreenEffect(effect);
-                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId);
+                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId, ActorLight());
                 continue;
             }
             if (effect.Owner is { } owner)
             {
                 effect.Sim.Shown = owner.Visible && !owner.Gone;
-                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId); continue; }
+                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId, ActorLight()); continue; }
             }
             // An owned effect's anchor already carries it to its unit.
             var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
