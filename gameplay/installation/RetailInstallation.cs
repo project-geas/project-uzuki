@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 121;
+    public const int Schema = 122;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -789,7 +789,9 @@ public sealed class RetailInstallation
                             _host.SavePng(sheet.Picture(surface.Texture), Path.Combine(stage, picture + ".png"));
                             files[picture] = picture + ".png";
                         }
-                        formation.Append(name).Append('\t').Append(picture);
+                        // The material's diffuse share colours the parallel lights (the marker's pyramid takes 1.23, its base a cyan).
+                        formation.Append(name).Append('\t').Append(picture).Append('\t').Append(string.Join(' ', new[] { surface.Diffuse.X, surface.Diffuse.Y, surface.Diffuse.Z }
+                            .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
                         for (int vertex = 0; vertex < surface.Vertices.Count; vertex++)
                         {
                             var (at, normal, uv) = (surface.Vertices[vertex], surface.Normals[vertex], surface.Uv[vertex]);

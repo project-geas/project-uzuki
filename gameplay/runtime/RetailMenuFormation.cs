@@ -17,8 +17,11 @@ namespace Wol.Games.Saga.Runtime;
 /// </summary>
 public sealed class RetailMenuFormation
 {
-    /// <summary>A surface of the cage's floor or of its marker: its part, its picture ("" for none) and its triangles' corners.</summary>
-    public sealed record Surface(string Part, string Picture, Vector3[] Points, Vector3[] Normals, Vector2[] Uvs);
+    /// <summary>
+    /// A surface of the cage's floor or of its marker: its part, its picture ("" for none), its material's diffuse share
+    /// (which colours the parallel lights) and its triangles' corners.
+    /// </summary>
+    public sealed record Surface(string Part, string Picture, Vector3 Diffuse, Vector3[] Points, Vector3[] Normals, Vector2[] Uvs);
 
     private const float Scale = 0.077f, Eye = 4f, Field = 0.078f, Cell = 0.1875f;
 
@@ -80,18 +83,20 @@ public sealed class RetailMenuFormation
                 float away = Eye - at.Z;
                 return new Vector2((256f + across * at.X / away) * 320f / 512f, (224f - focal * at.Y / away) / 2f);
             }
-            // The screen's polygons show texel times colour, so the light is the colour.
-            Vector4 Lit(Vector3 normal, Vector3 ambient)
+            // The screen's polygons show texel times colour, so the light is the colour: the ambient, and the parallel
+            // lights by the material's diffuse share (the marker's 1.23 drives its red past the GS's limit, so the
+            // orange picture shows yellow, as the longplay's marker does at 2228 s).
+            Vector4 Lit(Vector3 normal, Vector3 ambient, Vector3 diffuse)
             {
                 var facing = Vector3.Normalize(Vector3.TransformNormal(normal, turn));
                 float parallel = Lights.Sum(direction => 0.8f * MathF.Max(0f, Vector3.Dot(facing, direction)));
-                var light = Vector3.Min(ambient + new Vector3(parallel), new Vector3(255f / 128f));
+                var light = Vector3.Min(ambient + diffuse * parallel, new Vector3(255f / 128f));
                 return new Vector4(light, 1f);
             }
 
             foreach (var surface in _surfaces.Where(surface => surface.Part == "floor"))
                 for (int corner = 0; corner + 2 < surface.Points.Length; corner += 3)
-                    _polygons.Add(Triangle(surface, corner, Seen, normal => Lit(normal, CageAmbient), depth));
+                    _polygons.Add(Triangle(surface, corner, Seen, normal => Lit(normal, CageAmbient, surface.Diffuse), depth));
 
             // The cage: rows across the floor's front and back and every row across the top, runs front to back along
             // the floor's sides and every run along the top, and the twelve uprights. The floor's rows are light.
@@ -123,7 +128,7 @@ public sealed class RetailMenuFormation
                 {
                     float far = -(World(moved.Points[corner]).Z + World(moved.Points[corner + 1]).Z + World(moved.Points[corner + 2]).Z);
                     // The untextured surface is the marker's shadow on the floor, facing down: the brown ambient alone.
-                    var polygon = Triangle(moved, corner, Seen, normal => Lit(normal, MarkerAmbient), depth);
+                    var polygon = Triangle(moved, corner, Seen, normal => Lit(normal, MarkerAmbient, moved.Diffuse), depth);
                     marker.Add((moved.Picture.Length == 0 ? float.MaxValue : far, polygon));
                 }
             }
