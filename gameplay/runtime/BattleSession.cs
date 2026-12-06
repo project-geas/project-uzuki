@@ -447,7 +447,8 @@ public sealed class BattleSession
     {
         if (UnitOf(number) is not { } unit) return 0;
         (int offset, int size) = ParameterField(parameter);
-        var grown = _party.Contains(unit) && _state != null && unit.CharacterId > 0 ? _state.Vitals(unit.CharacterId) : null;
+        // A member reads its grown statistics; an A.G.W.S. (one with a pilot) its own record, made as it boarded.
+        var grown = _party.Contains(unit) && unit.Pilot == null && _state != null && unit.CharacterId > 0 ? _state.Vitals(unit.CharacterId) : null;
         return parameter switch
         {
             0 when grown != null => grown.MaxHp,
@@ -4567,10 +4568,35 @@ public sealed class BattleSession
         else
         {
             int number = _state?.Units?.Agws(actor.CharacterId) ?? 0;
-            if (_state?.Units?.Numbered(number) is not { } record) return;
+            if (_state?.Units is not { } units || units.Numbered(number) is not { } table) return;
+            // The A.G.W.S. is made from its own record and its pilot (dataUnitInitSet's copy, number 0x11 and on):
+            // the pilot's ether attack and defence, dexterity, evasion and EP (calcTotalParaMenuSub), then its frame's
+            // HP, vitality, ether defence and agility and its engine's strength on top (AgwsParts).
+            var parts = units.AgwsParts(number);
+            var pilotRecord = actor.Record ?? table;
+            var record = table with
+            {
+                Hp = table.Hp + parts.Hp, Ep = actor.MaxEp, Strength = table.Strength + parts.Strength, Vitality = table.Vitality + parts.Vitality,
+                EtherAttack = pilotRecord.EtherAttack, EtherDefense = pilotRecord.EtherDefense + parts.EtherDefence, Agility = table.Agility + parts.Agility,
+            };
+            var raw = new byte[RetailUnitTable.RecordSize];
+            for (int field = 0; field < raw.Length; field++) raw[field] = (byte)units.Field(number, field, 1);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x00), (short)record.Hp);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x02), (short)record.Ep);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x04), (short)record.Strength);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x06), (short)record.Vitality);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x08), (short)record.EtherAttack);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x0a), (short)record.EtherDefense);
+            raw[0x0c] = (byte)UnitParameter(slot, 6);
+            raw[0x0d] = (byte)UnitParameter(slot, 7);
+            raw[0x0e] = (byte)record.Agility;
             next = new BattleCombatant(actor.Name, record.Hp, actor.MaxEp, record.Strength, record.Vitality, number, null, actor.Ep)
             {
-                Pilot = actor, Record = record, Agility = record.Agility, Ap = actor.Ap, BoostGauge = actor.BoostGauge, BoostPoints = actor.BoostPoints,
+                Pilot = actor, Record = record, UnitRecord = raw, Agility = record.Agility, Ap = actor.Ap,
+                BoostGauge = actor.BoostGauge, BoostPoints = actor.BoostPoints,
+                // Its own equipment (its default equipment, entry unit − 1): calcPhyDefGet and calcMagDefGet add its
+                // weapons' and parts' defences as they do a member's.
+                Equipment = units.Equipment(number),
             };
         }
         next.Place = -place;
