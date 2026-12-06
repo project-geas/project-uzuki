@@ -729,9 +729,10 @@ public sealed class BattleSession
     /// can act and is a party character, else one such member at random (selectPL, a roll under one fewer than their
     /// count). Of its voices, the first whose condition from 7 up holds plays alone; otherwise one of those whose
     /// condition holds (dataSndStEdNum, the same roll). Conditions (dataSndStEdNumSub): 1 always, 2 KOS-MOS and 3 Shion
-    /// in the battle, 4 the speaker under group 7's 0x1 or 0x2, 5 MOMO knowing ether 0x2b or 0x2e, 8 a member fallen,
-    /// 9 a boss among the enemies (151 to 186), 10 to 12 enemy 0xa2, 0xaa or 0xac; 6 and 7 (a scenario count and
-    /// calcIdol2Chk) are not followed and never hold. The picks roll their own dice, not the battle's.
+    /// in the battle, 4 the speaker under group 7's 0x1 or 0x2, 5 MOMO knowing ether 0x2b or 0x2e, 6 KOS-MOS in the
+    /// battle once the story is past its tenth scenario (MenuScenarioNoGet) against an enemy whose record's 0x1c holds
+    /// 0x2000, 7 the speaker under a fifth of its HP (calcIdol2Chk), 8 a member fallen, 9 a boss among the enemies (151
+    /// to 186), 10 to 12 enemy 0xa2, 0xaa or 0xac. The picks roll their own dice, not the battle's.
     /// </summary>
     private void BattleVoice(bool start, BattleCombatant? speaker)
     {
@@ -749,6 +750,9 @@ public sealed class BattleSession
             3 => _party.Any(member => member.CharacterId == 3),
             4 => Holds(speaker, 7, 0x2) || Holds(speaker, 7, 0x1),
             5 => _state != null && (_state.Vitals(6).Ethers.Contains(0x2b) || _state.Vitals(6).Ethers.Contains(0x2e)),
+            6 => _party.Any(member => member.CharacterId == 2) && _state is { Units: { } units } && _state.ScenarioNumber() >= 10
+                && _enemies.Any(enemy => (units.Field(enemy.CharacterId, 0x1c, 2) & 0x2000) != 0),
+            7 => speaker.Hp < speaker.MaxHp / 5,
             8 => _party.Any(member => !member.Alive),
             9 => _enemies.Any(enemy => enemy.CharacterId is >= 151 and < 187),
             10 => _enemies.Any(enemy => enemy.CharacterId == 0xa2),

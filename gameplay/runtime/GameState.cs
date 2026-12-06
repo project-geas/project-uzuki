@@ -754,6 +754,18 @@ public sealed class GameState
     public void SetLocation(int number) => _location = number;
 
     /// <summary>
+    /// How far the story has come (MenuScenarioNoGet): the highest flag set among 500, 400 and 399, 399 down to 300,
+    /// 197 down to 100 and 56 down to 1, each run's first looked at first, its number; 0 when none is.
+    /// </summary>
+    public int ScenarioNumber()
+    {
+        foreach (var (top, low) in new[] { (500, 500), (400, 399), (399, 300), (197, 100), (56, 1) })
+            for (int number = top; number >= low; number--)
+                if (Flag(number, 1) != 0) return number;
+        return 0;
+    }
+
+    /// <summary>
     /// The value of the flag a script names: the bits at that number, as many as it asks for.
     /// </summary>
     /// <param name="number">The number the script names the flag with: the bit the flag has.</param>
