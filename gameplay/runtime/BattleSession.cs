@@ -1304,7 +1304,7 @@ public sealed class BattleSession
         actor.Ap -= cost;
         Fire(actor, pressed);
         var slot = CurrentEventSlot;
-        int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
+        int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, pressed)) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
         bool standing = target.Hp > 0;
         Land(actor, target, damage);
@@ -2304,7 +2304,7 @@ public sealed class BattleSession
                 _sounds.Add(SoundTaken);
                 // The command list's first row is the member's first technique slot.
                 int technique = Technique(actor, 0);
-                int damage = RetailDamage(actor, target, technique)
+                int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, new[] { 1 }))
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
                 Land(actor, target, damage);
@@ -2326,7 +2326,7 @@ public sealed class BattleSession
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
                 int technique = Technique(actor, 1);
-                int damage = RetailDamage(actor, target, technique)
+                int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, new[] { 2 }))
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
                 Land(actor, target, damage);
@@ -2345,7 +2345,7 @@ public sealed class BattleSession
                 _sounds.Add(SoundTaken);
                 actor.Ap -= weaponAp;
                 if (_state?.Units is { } delays) actor.Delay += delays.Delay(weaponTechnique);
-                int damage = RetailDamage(actor, target, weaponTechnique) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                int damage = RetailDamage(actor, target, weaponTechnique, WeaponSlot(actor, new[] { 4 })) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, weaponTechnique, target, damage, returns: false);
                 Land(actor, target, damage);
                 Counter(actor, target, weaponTechnique);
@@ -2363,7 +2363,7 @@ public sealed class BattleSession
                 actor.Ap -= DoubleActAp;
                 if (doubles.WeaponRounds(doubles.AgwsWeapon(actor.CharacterId, doubleSlot)) > 0 && actor.Ammo[doubleSlot] != 255) actor.Ammo[doubleSlot]--;
                 actor.Delay += doubles.Delay(doubleTechnique);
-                int damage = RetailDamage(actor, target, doubleTechnique) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                int damage = RetailDamage(actor, target, doubleTechnique, doubleSlot) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, doubleTechnique, target, damage, returns: false);
                 Land(actor, target, damage);
                 Counter(actor, target, doubleTechnique);
@@ -2708,7 +2708,7 @@ public sealed class BattleSession
         return StrikeHit.Struck;
     }
 
-    private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
+    private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique, int slot = -1)
     {
         Critical = false;
         Hit = StrikeHit.Struck;
@@ -2744,7 +2744,10 @@ public sealed class BattleSession
             // under Focus Phys Atk (0x400), else a quarter less under Focus Phys Def (0x200); the defence with the armour
             // a fifth more under Phys Def Up (0x800), else a quarter less under Focus Phys Atk, else a quarter more under
             // Focus Phys Def. MOMO Guard (group 3's 0x400) adds a quarter to either of a unit not on the back line.
-            int attack = strength + attacker.Equipment.Attack, defence = vitality + target.Equipment.Defence;
+            // The weapon's attack is the one the command's slot names (calcWpnAtkGet, the command's +8): a member's first
+            // for its keys, its back-pack weapon's for the lone circle; an enemy's command names none.
+            int weaponAttack = _party.Contains(attacker) && slot >= 0 ? units.WeaponAttack(attacker.CharacterId, slot) : 0;
+            int attack = strength + weaponAttack, defence = vitality + target.Equipment.Defence;
             if (Holds(attacker, 2, 0x1000)) attack += attack / 5;
             else if (Holds(attacker, 2, 0x400)) attack += attack / 4;
             else if (Holds(attacker, 2, 0x200)) attack -= attack / 4;
@@ -2803,12 +2806,12 @@ public sealed class BattleSession
         // calcStatAtk: the technique's status, unless its record spares the target's kind, takes when the target may hold
         // it and a roll of a hundred (from one) comes within its chance, twice as likely against a target holding group
         // 1's 0x8.
-        // An attack command (unitCmdAtk) names a weapon slot: an enemy's is none (cmdThinksetSub's −1), a member's its
-        // first (keyCmd2wno), none when that slot is empty. With a slot, a unit flagged 0x40 or of characters 0xbb to
+        // An attack command (unitCmdAtk) names a weapon slot: an enemy's is none (cmdThinksetSub's −1), a member's the one
+        // its keys fire (keyCmd2wno), none when that slot is empty. With a slot, a unit flagged 0x40 or of characters 0xbb to
         // 0xc2 strikes with the slot's attribute when its weapon carries a status; anyone else only when the technique
         // asks (halfword 2's 0x4000), with the weapon's own technique's status for 0x2000 and otherwise the attribute's.
         var status = units.Status(technique);
-        var (weapon, attribute) = _party.Contains(attacker) ? units.WeaponSlot(attacker.CharacterId, 0) : (0, 0);
+        var (weapon, attribute) = _party.Contains(attacker) && slot >= 0 ? units.WeaponSlot(attacker.CharacterId, slot) : (0, 0);
         if (weapon != 0)
         {
             int source = units.TechniqueFlags(technique) & 0x6000;

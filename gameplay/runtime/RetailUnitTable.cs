@@ -467,6 +467,23 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// The attack character <paramref name="character"/>'s weapon slot <paramref name="slot"/> adds to its strength
+    /// (calcWpnAtkGet): none for no slot (an enemy's command names −1) or an empty one; a weapon that carries an attribute
+    /// (calcAttWpnChk: its record's byte 0x10) strikes with the attribute's attack (dataAttGet's halfword 0, none when the
+    /// slot sets no attribute), any other with its own record's halfword 0. KOS-MOS's F·GSHOT (weapon 18, attack 0) takes
+    /// attribute 16's 12, so at level 2 it does 98 and more, as the longplay's 101 (1463.3 s).
+    /// </summary>
+    public int WeaponAttack(int character, int slot)
+    {
+        var (weapon, attribute) = WeaponSlot(character, slot);
+        int record = Section(7) + (weapon - 1) * 32;
+        if (weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length) return 0;
+        if (_data[record + 0x10] == 0) return BitConverter.ToInt16(_data, record);
+        int at = Section(10) + (attribute - 1) * 14;
+        return attribute < 1 || Section(10) <= 0 || at + 14 > Section(11) ? 0 : BitConverter.ToInt16(_data, at);
+    }
+
+    /// <summary>
     /// Weapon <paramref name="weapon"/>'s own technique (its record's halfword 0x14) and whether it carries a status
     /// (byte 0x10, calcAttWpnChk).
     /// </summary>
