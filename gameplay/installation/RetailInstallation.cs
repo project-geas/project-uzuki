@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 112;
+    public const int Schema = 113;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -872,6 +872,9 @@ public sealed class RetailInstallation
                     Directory.CreateDirectory(Path.Combine(stage, "battle"));
                     File.WriteAllBytes(Path.Combine(stage, "battle", "batdat.bin"), table);
                     files["battle/units"] = "battle/batdat.bin";
+                    // The weapons' names (dataWepNameGet), which an A.G.W.S.'s command rows show (1704 s: SWD21AG, SMG99AG).
+                    File.WriteAllLines(Path.Combine(stage, "battle", "weapon_names.txt"), WeaponNames(battleOverlay, table));
+                    files["battle/weapon_names"] = "battle/weapon_names.txt";
                 }
 
                 // The battle's motions (yamamoto/mot/NAME.bin): a file of parts, its count, its length and each part's
@@ -1796,7 +1799,23 @@ public sealed class RetailInstallation
     }
 
     /// <summary>
-    /// The items' names and help, numbered from one as the battle's item list numbers them: itmNameTbl (0xa3fba0, 12 bytes
+    /// The weapons' names (dataWepNameGet: the overlay's table at 0xa40a98, 12 bytes a weapon, its first word the name),
+    /// one a line for each of the unit table's weapons (its section 7, 32 bytes a weapon), numbered from one.
+    /// </summary>
+    public static IEnumerable<string> WeaponNames(byte[] overlay, byte[] units)
+    {
+        int count = (BitConverter.ToInt32(units, 4 * 8) - BitConverter.ToInt32(units, 4 * 7)) / 32;
+        for (int weapon = 1; weapon <= count; weapon++)
+        {
+            int pointer = BitConverter.ToInt32(overlay, OverlayOffset(overlay, 0xa40a98 + 12 * (weapon - 1)));
+            if (pointer == 0) { yield return ""; continue; }
+            int at = OverlayOffset(overlay, pointer);
+            yield return System.Text.Encoding.Latin1.GetString(overlay, at, Array.IndexOf(overlay, (byte)0, at) - at);
+        }
+    }
+
+    /// <summary>
+    /// The battle items' texts (menuOpenItm): the overlay's table at 0xa3fba0 (12 bytes an item; the same table names
     /// an item, dataItmNameGet) points to each name, then to its description, whose two lines (the targets, then the
     /// effect: "One ally/W (Press △ at AP6)", "EP recovery/Low") the Items List's Information window shows. Each line
     /// here is the name and the description's lines, tab-separated, for items 1 to 35 (menuOpenItm's range).

@@ -638,6 +638,9 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
         : null;
 
+    /// <summary>The weapons' names, numbered from one, or null when the installation holds none.</summary>
+    public string[]? WeaponNames() => InstalledPath("battle/weapon_names") is { } path ? File.ReadAllLines(path) : null;
+
     public RetailUnitTable? Units() => InstalledPath("battle/units") is { } path ? new RetailUnitTable(File.ReadAllBytes(path)) : null;
     /// <summary>The battle's motion pack for the unit whose model is <paramref name="model"/> (yamamoto/mot), or null.</summary>
     /// <remarks>An enemy's pack is named for its whole model (fema_001); a character's for the first four letters of it (shio).</remarks>

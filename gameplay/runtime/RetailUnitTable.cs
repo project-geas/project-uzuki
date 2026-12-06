@@ -292,6 +292,24 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// The technique an A.G.W.S. unit's weapon in slot <paramref name="slot"/> plays (keyCmd2tid): the weapon its default
+    /// equipment holds there (6 bytes a slot, which dataPlUnitInit copies to the unit's 0x5e), and that weapon's
+    /// technique at <paramref name="offset"/> of its record (0x14, or 0x16 for a key repeated); 0 when it has none.
+    /// </summary>
+    public int AgwsTechnique(int unit, int slot, int offset)
+    {
+        int weapon = AgwsWeapon(unit, slot), record = Section(7) + (weapon - 1) * 32 + offset;
+        return weapon < 1 || Section(7) <= 0 || record + 2 > _data.Length ? 0 : BitConverter.ToInt16(_data, record);
+    }
+
+    /// <summary>The weapon an A.G.W.S. unit holds in slot <paramref name="slot"/> (its default equipment's, 6 bytes a slot), or 0.</summary>
+    public int AgwsWeapon(int unit, int slot)
+    {
+        int at = Section(17) + (unit - 1) * 32 + 6 * slot;
+        return unit < 1 || slot is < 0 or > 2 || Section(17) <= 0 || at + 2 > _data.Length ? 0 : Math.Max(0, (int)BitConverter.ToInt16(_data, at));
+    }
+
+    /// <summary>
     /// Whether weapon <paramref name="weapon"/> is drawn as the battle starts (dataUnitFileLoad2Sub): a weapon's model is
     /// made hidden and then shown, unless it is weapon 12 or the technique its record names (halfword 0x14, section 3's
     /// 24-byte records) is of kind 6 (the record's byte 0x11); those wait for a motion's cue to show them.

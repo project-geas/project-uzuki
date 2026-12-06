@@ -1157,6 +1157,10 @@ public sealed class BattleSession
     private int ComboTechnique(BattleCombatant member, IReadOnlyList<int> keys)
     {
         if (_state?.Units is not { } units || keys.Count is < 1 or > 3) return 0;
+        // An A.G.W.S. names its weapons instead (keyCmdTblAgws, keyCmd2wno): one key or two, each pair its command, each
+        // command one of its three weapon slots; a key repeated plays the weapon's second technique.
+        if (member.IsAgws)
+            return AgwsCommand(keys) is var (weaponSlot, offset) and (>= 0, _) ? units.AgwsTechnique(member.CharacterId, weaponSlot, offset) : 0;
         bool circle = keys[^1] == 4;
         if (keys.Take(keys.Count - 1).Any(key => key == 4) || circle && keys.Count == 1 || !circle && keys.Count == 3) return 0;
         int first = keys[0] == 1 ? 0 : 1;
@@ -1165,6 +1169,25 @@ public sealed class BattleSession
         int slot = keys.Count == 2 ? first : 2 + (first == 0 ? (keys[1] == 1 ? 0 : 1) : (keys[1] == 2 ? 2 : 3));
         // The member's own slots, as the Tech Attacks screen sets them.
         return _state.Vitals(member.CharacterId).Specials[slot];
+    }
+
+    /// <summary>The weapons' names, read once.</summary>
+    private string[]? _weaponNames;
+
+    /// <summary>
+    /// The weapon slot an A.G.W.S.'s keys name and the offset of the technique they play in its weapon's record
+    /// (keyCmdTblAgws, keyCmd2wno's table at 0xa43f10 by the command less one, keyCmd2tid): the square, command 1, is the
+    /// first slot's weapon and the triangle, 2, the second's, as the longplay's VX shows SWD21AG over SMG99AG (1704 s);
+    /// two squares (3), two triangles (5) or two circles (10) play the weapon's second technique (0x16). A slot of -1 for
+    /// keys that name none.
+    /// </summary>
+    private static (int Slot, int Offset) AgwsCommand(IReadOnlyList<int> keys)
+    {
+        if (keys.Count is < 1 or > 2) return (-1, 0);
+        int command = keys.Count == 1 ? keys[0] switch { 1 => 1, 2 => 2, _ => 7 }
+            : (keys[0], keys[1]) switch { (1, 1) => 3, (1, 2) => 4, (1, 4) => 11, (2, 2) => 5, (2, 1) => 6, (4, 1) => 8, (4, 2) => 9, (4, 4) => 10, _ => 12 };
+        int slot = command switch { 1 or 3 or 6 or 8 => 0, 2 or 4 or 5 or 9 => 1, _ => 2 };
+        return (slot, command is 3 or 5 or 10 ? 0x16 : 0x14);
     }
 
     /// <summary>Whether a key may yet carry <paramref name="member"/>'s combo on after the keys it has pressed.</summary>
@@ -3054,7 +3077,9 @@ public sealed class BattleSession
     private int Technique(BattleCombatant unit, int slot)
     {
         int[] techniques = _state?.Units?.Techniques(unit.CharacterId) ?? Array.Empty<int>();
-        int technique = slot >= 0 && slot < techniques.Length ? techniques[slot] : 0;
+        // An A.G.W.S.'s first keys name its weapons (keyCmd2tid): the square its second slot's, the triangle its first's.
+        int technique = unit.IsAgws && slot is 0 or 1 ? ComboTechnique(unit, new[] { slot + 1 })
+            : slot >= 0 && slot < techniques.Length ? techniques[slot] : 0;
         if (technique > 0 && _state?.Units is { } units) unit.Delay += units.Delay(technique);
         return technique;
     }
@@ -4171,7 +4196,6 @@ public sealed class BattleSession
             if (ReferenceEquals(_turnShown, actor)) _turnShown = next;
             _standing.Remove(actor);
             _recovering.Remove(actor);
-            _unstruck.Remove(actor);
             _statusShown.Remove(actor);
             // The status panel's figures roll on from the leaving unit's toward the new one's.
             if (_panelShown.Remove(actor, out var shown)) _panelShown[next] = shown;
@@ -4557,7 +4581,10 @@ public sealed class BattleSession
         var rows = new List<(int Key, string Name, int Colour)>();
         foreach (int key in new[] { 1, 2, 4 })
             if (ComboTechnique(member, keys.Append(key).ToList()) is > 0 and var technique)
-                rows.Add((key, Named(technique), _state!.Units!.Special(technique) ? 1 : 0));
+                // An A.G.W.S.'s row names the weapon the key fires (menuKeyGuideHelp's dataWepNameGet): SWD21AG (1704 s).
+                rows.Add((key, member.IsAgws && AgwsCommand(keys.Append(key).ToList()).Slot is >= 0 and var weaponSlot
+                    && (_weaponNames ??= _catalog?.WeaponNames()) is { } weaponNames && _state!.Units!.AgwsWeapon(member.CharacterId, weaponSlot) is > 0 and var weapon
+                    && weapon <= weaponNames.Length ? weaponNames[weapon - 1] : Named(technique), _state!.Units!.Special(technique) ? 1 : 0));
         rows.Add((3, keys.Count == 0 ? "Menu" : "End", 2));
         // The keys already pressed stand dimmed before the list, which moves on past them (941.8 s).
         float x = 8, y = 292;
