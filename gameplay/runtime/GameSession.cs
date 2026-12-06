@@ -461,8 +461,9 @@ public sealed class GameSession : IDisposable
                         else if (action == GameAction.Right) Battle.ListMove(1, 0);
                         else if (action == GameAction.Left) Battle.ListMove(-1, 0);
                         else if (action == GameAction.Circle) Battle.ListTake();
+                        else if (action == GameAction.Triangle) Battle.ListDouble();
                         else if (action == GameAction.Cross) Battle.ListBack();
-                        return action is GameAction.Down or GameAction.Up or GameAction.Left or GameAction.Right or GameAction.Circle or GameAction.Cross;
+                        return action is GameAction.Down or GameAction.Up or GameAction.Left or GameAction.Right or GameAction.Circle or GameAction.Triangle or GameAction.Cross;
                     }
                     // The target cursor for a chosen ether or item (curTgtProc): the pad steps it between the units it may
                     // aim at, the circle uses the choice and the cross goes back to the list.

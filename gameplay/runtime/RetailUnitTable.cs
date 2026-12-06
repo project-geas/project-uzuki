@@ -209,6 +209,16 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// Whether ether <paramref name="ether"/> may be cast only once a battle: its record's halfword 2 holds 0x2000
+    /// (unitCmdEther then disables its slot).
+    /// </summary>
+    public bool EtherOnce(int ether)
+    {
+        int at = Section(8) + (ether - 1) * 12;
+        return ether >= 1 && Section(8) > 0 && at + 12 <= Section(9) && (BitConverter.ToUInt16(_data, at + 2) & 0x2000) != 0;
+    }
+
+    /// <summary>
     /// The E.Pts evolving ether <paramref name="ether"/> takes: its record's halfword 8 (MenuEtherListMake02's figure; a
     /// transfer takes half). Medica takes 40, as the longplay's Use E.Pts list shows; zero for an ether that cannot evolve.
     /// </summary>
@@ -426,16 +436,17 @@ public sealed class RetailUnitTable
     /// say what it does (calcUseItem): 0x1 restores 50 × the amount (byte 0x0a) of HP, 0x2 10 × the amount of EP, 0x4
     /// cures (byte 0x0b: 0 the first four groups, 1 group 0, 2 group 1), 0x8 revives with max HP × the amount / 20, 0x10
     /// sets the status bits of halfword 0x0e. Byte 9's bit 2 spares a unit whose record's flags hold 0x1000. Byte 8 is
-    /// whom it may be used on, as a technique's byte 0 says (calcTgtUnitTbl).
+    /// whom it may be used on, as a technique's byte 0 says (calcTgtUnitTbl); byte 9's bit 1 lets two be used at once
+    /// (calcDItemChk: the "/W" of the item's help).
     /// </summary>
-    public readonly record struct ItemUse(int Amount, int Cures, int Flags, int Status, bool SparesMechanical, int Aim);
+    public readonly record struct ItemUse(int Amount, int Cures, int Flags, int Status, bool SparesMechanical, int Aim, bool Doubles);
 
     /// <summary>Item <paramref name="number"/>'s use in battle, or null when the table holds no such item.</summary>
     public ItemUse? Item(int number)
     {
         int at = Section(9) + (number - 1) * 20;
         if (number < 1 || Section(9) <= 0 || at + 20 > Section(10)) return null;
-        return new ItemUse(_data[at + 0x0a], _data[at + 0x0b], BitConverter.ToUInt16(_data, at + 0x0c), BitConverter.ToInt16(_data, at + 0x0e), (_data[at + 9] & 2) != 0, _data[at + 8]);
+        return new ItemUse(_data[at + 0x0a], _data[at + 0x0b], BitConverter.ToUInt16(_data, at + 0x0c), BitConverter.ToInt16(_data, at + 0x0e), (_data[at + 9] & 2) != 0, _data[at + 8], (_data[at + 9] & 1) != 0);
     }
 
     /// <summary>

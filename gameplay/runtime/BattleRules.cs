@@ -56,6 +56,12 @@ public sealed class BattleCombatant
     public byte[] StatusTurns { get; } = new byte[8 * 16 + 1];
 
     /// <summary>Whether the unit itself holds any of <paramref name="mask"/>'s statuses of group <paramref name="group"/>, timed or lasting.</summary>
+    /// <summary>
+    /// The ether slots the unit may cast no more this battle, bit n for slot n (calcUP's 0x14c): casting an ether whose
+    /// record holds 0x2000 sets every slot holding it (unitCmdEther, calcEtherDisableSet).
+    /// </summary>
+    public int EthersSpent { get; set; }
+
     public bool Holds(int group, int mask) => ((Statuses[group] | LastingStatuses[group]) & mask) != 0;
     public bool Alive => Hp > 0;
     /// <summary>

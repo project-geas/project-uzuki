@@ -2119,7 +2119,8 @@ public sealed class BattleSession
 
     /// <param name="choice">The ether or item the player chose from its list, or 0 for the battle to choose.</param>
     /// <param name="on">The unit the target cursor chose for it.</param>
-    public void ExecuteAction(BattleActionKind action, int choice = 0, BattleCombatant? on = null)
+    /// <param name="doubled">Whether the item is used two at once on the whole side (command 0x19).</param>
+    public void ExecuteAction(BattleActionKind action, int choice = 0, BattleCombatant? on = null, bool doubled = false)
     {
         // A command while a combo waits for its next key ends that member's turn first.
         EndCombo();
@@ -2205,6 +2206,14 @@ public sealed class BattleSession
                 int etherBank = restoring > 0 && _state!.Units!.Effect(restoring) is > 0 and var etherEffect ? etherEffect + 0x1a : 0;
                 if (etherBank > 0) UnitSound(actor, etherBank, 1);
                 actor.Ep -= cost;
+                SpendAp(actor, EtherAp);
+                // unitCmdEther: a once-a-battle ether disables every slot holding it.
+                if (ether > 0 && _state!.Units!.EtherOnce(ether))
+                {
+                    var slots = _state.Vitals(actor.CharacterId).Ethers;
+                    for (int slotIndex = 0; slotIndex < slots.Count && slotIndex < 12; slotIndex++)
+                        if (slots[slotIndex] == ether) actor.EthersSpent |= 1 << slotIndex;
+                }
                 if (hurt != null)
                 {
                     int before = hurt.Hp;
@@ -2240,16 +2249,27 @@ public sealed class BattleSession
                 _log = actor.InAgws ? $"{actor.Name} boards AGWS frame (ATK +20, DEF +10)!" : $"{actor.Name} exits AGWS frame.";
                 break;
             case BattleActionKind.Guard:
+                // unitCmdGuard: the unit takes its guard and is marked guarding (its object's 0x800); the command spends
+                // its AP and gives nothing back.
                 actor.Guarding = true;
-                actor.Ap = Math.Min(6, actor.Ap + 4);
-                actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);
-                _log = $"{actor.Name} guards, stocks AP, and charges Boost.";
+                SpendAp(actor, GuardAp);
+                _log = $"{actor.Name} guards.";
                 break;
             case BattleActionKind.Item:
                 // The item the list chose, on the unit the cursor chose (command 0x15); otherwise the one most needed.
-                if (choice > 0 && on != null && _state?.Units?.Item(choice) is { } chosenUse && _state.HasItem(choice, 1))
+                // Two at once (command 0x19, convKey2unit's two dataBoxDec) go to every unit of the side.
+                if (doubled && choice > 0 && _state?.Units?.Item(choice) is { } doubleUse && _state.HasItem(choice, 2))
+                {
+                    _state.RemoveItem(choice, 2);
+                    SpendAp(actor, DoubleItemAp);
+                    var side = Aimable(actor, (doubleUse.Aim & 0x7f) | 0x50);
+                    foreach (var unit in side) UseItem(unit, doubleUse);
+                    _log = $"{actor.Name} uses two {_catalog?.ItemName(0, choice) ?? $"item {choice}"} on {string.Join(", ", side.Select(unit => unit.Name))}.";
+                }
+                else if (choice > 0 && on != null && _state?.Units?.Item(choice) is { } chosenUse && _state.HasItem(choice, 1))
                 {
                     _state.RemoveItem(choice, 1);
+                    SpendAp(actor, ItemAp);
                     int hp = on.Hp, ep = on.Ep;
                     UseItem(on, chosenUse);
                     _log = $"{actor.Name} uses {_catalog?.ItemName(0, choice) ?? $"item {choice}"} on {on.Name} (HP {on.Hp - hp:+#;-#;0}, EP {on.Ep - ep:+#;-#;0}).";
@@ -3617,6 +3637,12 @@ public sealed class BattleSession
         if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
+        // Two items at once take the whole side (a target group's 0x10): the cursor stands over each of its units.
+        if (_aimAll && mapOpen && !entering && active != null)
+            foreach (var unit in Aimable(active, _aimType))
+                if (unit != target && UnitIndex(unit) is >= 0 and var each
+                    && targetScreen?.Invoke(each, UnitSize(UnitNumber(unit)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } spot)
+                    Put($"battle_cursor_{_statusFrame / 4 % 6}", spot.X - 18, spot.Y - 50, 36, 50);
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
         // over Shion's head while her commands are up (884.5 s).
@@ -3999,6 +4025,38 @@ public sealed class BattleSession
     /// <summary>What the target cursor is choosing a unit for (manInput's states 7 and 10): 1 an ether, 2 an item, else 0.</summary>
     private int _aimFor;
     private int _aimId, _aimType;
+
+    /// <summary>Whether the target cursor takes the whole side for two items at once (manInput's state 11).</summary>
+    private bool _aimAll;
+
+    /// <summary>
+    /// The AP a menu command spends (keyCmdApGet, the table at 0xa43ee0 for commands 0x14 to 0x19): an ether 4, an item 3,
+    /// a guard 2, an A.G.W.S. 4, a move 2, two items at once 6.
+    /// </summary>
+    private const int EtherAp = 4, ItemAp = 3, GuardAp = 2, DoubleItemAp = 6;
+
+    /// <summary>Spends a command's AP (calcAp with its cost negated): a unit with less than the cost spends none.</summary>
+    private static void SpendAp(BattleCombatant unit, int cost)
+    {
+        if (unit.Ap >= cost) unit.Ap -= cost;
+    }
+
+    /// <summary>
+    /// The triangle in the Items List uses two of the cursor's item at once on the member's whole side (manInput's state 9
+    /// with pad 0x10), when calcDItemChk allows it: the member has 6 AP, the item is not one of a group (aim 0x10), its
+    /// record lets it be doubled, and the party holds two. The list closes and the cursor takes the side (camera event 0xa).
+    /// </summary>
+    public void ListDouble()
+    {
+        if (_list != 2 || ActivePartyMember() is not { } member || _listCursor >= _listEntries.Count) return;
+        var entry = _listEntries[_listCursor];
+        if (entry.Disabled || member.Ap < DoubleItemAp || _state?.Units?.Item(entry.Id) is not { } use
+            || (use.Aim & 0x10) != 0 || !use.Doubles || !_state.HasItem(entry.Id, 2)) return;
+        _list = 0;
+        (_aimFor, _aimId, _aimAll, _aimType) = (2, entry.Id, true, (use.Aim & 0x7f) | 0x50);
+        _aimed = Aimable(member, _aimType).FirstOrDefault();
+        CameraEvent(0xa, member, 0, _aimed);
+    }
     private BattleCombatant? _aimed;
 
     /// <summary>Whether the Ether or Items List is open.</summary>
@@ -4046,16 +4104,24 @@ public sealed class BattleSession
 
     /// <summary>
     /// Whether a member may cast an ether now (calcEthEnableChk): its technique finds someone to aim at, the member has the
-    /// EP, and ether 3 is not cast where the battle may not be fled (cfEventGet's 0x8).
+    /// EP, ether 3 is not cast where the battle may not be fled (cfEventGet's 0x8), the paired ethers of group 7 are
+    /// cast only one way round (0x2b while group 7's 0x2 does not hold the member, 0x2c and 0x2d while it does; 0x2e while
+    /// 0x1 does not, 0x2f and 0x30 while it does), and no slot holding it has been spent this battle (calcEtherDisableGet).
     /// </summary>
-    /// <remarks>The overlay also bars ethers 0x2b to 0x30 by the member's group 7 status and an ether a slot has disabled (calcEtherDisableGet); those are not kept here.</remarks>
     private bool EtherUsable(BattleCombatant member, int ether)
     {
         if (_state?.Units is not { } units) return false;
         int technique = units.EtherTechnique(ether);
         if (Aimable(member, units.TechniqueByte(technique, 0)).Count == 0) return false;
         if (member.Ep < EpCost(member, technique)) return false;
-        return !(ether == 3 && (_encounter.Mode & 8) != 0);
+        if (ether == 3 && (_encounter.Mode & 8) != 0) return false;
+        bool second = Holds(member, 7, 0x2), first = Holds(member, 7, 0x1);
+        if (second ? ether == 0x2b : ether is 0x2c or 0x2d) return false;
+        if (first ? ether == 0x2e : ether is 0x2f or 0x30) return false;
+        var slots = _state.Vitals(member.CharacterId).Ethers;
+        for (int slot = 0; slot < slots.Count && slot < 12; slot++)
+            if (slots[slot] == ether && (member.EthersSpent & 1 << slot) != 0) return false;
+        return true;
     }
 
     /// <summary>
@@ -4134,7 +4200,7 @@ public sealed class BattleSession
     /// </summary>
     public void AimMove(int step)
     {
-        if (_aimFor == 0 || ActivePartyMember() is not { } member) return;
+        if (_aimFor == 0 || _aimAll || ActivePartyMember() is not { } member) return;
         var choices = Aimable(member, _aimType);
         if (choices.Count == 0) return;
         int at = _aimed != null ? choices.IndexOf(_aimed) : -1;
@@ -4152,11 +4218,11 @@ public sealed class BattleSession
     public void AimTake()
     {
         if (_aimFor == 0 || _aimed is not { } on) return;
-        var (kind, id) = (_aimFor, _aimId);
-        _aimFor = 0;
+        var (kind, id, all) = (_aimFor, _aimId, _aimAll);
+        (_aimFor, _aimAll) = (0, false);
         _sounds.Add(SoundTaken);
         if (_enemies.IndexOf(on) is >= 0 and var index) _targetIndex = index;
-        ExecuteAction(kind == 1 ? BattleActionKind.Ether : BattleActionKind.Item, id, on);
+        ExecuteAction(kind == 1 ? BattleActionKind.Ether : BattleActionKind.Item, id, on, all);
     }
 
     /// <summary>The cross backs out of the target cursor to its list again (camera event 0xd or 0xe), with the system's sound 2.</summary>
@@ -4164,7 +4230,7 @@ public sealed class BattleSession
     {
         if (_aimFor == 0 || ActivePartyMember() is not { } member) return;
         int list = _aimFor;
-        _aimFor = 0;
+        (_aimFor, _aimAll) = (0, false);
         OpenList(list, member);
         CameraEvent(list == 1 ? 0xd : 0xe, member);
         _sounds.Add(SoundCross);
