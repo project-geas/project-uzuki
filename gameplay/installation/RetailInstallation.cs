@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 114;
+    public const int Schema = 115;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -422,6 +422,16 @@ public sealed class RetailInstallation
                     int text = OverlayOffset(battleOverlay, (int)name), end = text;
                     while (end < battleOverlay.Length && battleOverlay[end] != 0) end++;
                     weaponModels.Add($"{number} {System.Text.Encoding.ASCII.GetString(battleOverlay, text, end - text)}");
+                }
+                // A weapon the table does not pair (an A.G.W.S.'s) is drawn by the model its id names (dataUnitFileLoadWep,
+                // dataWidGet's table at 0xa3e170, weapons below 0x75; 0x3000 is none): the VX's SWD21AG is 0x3602.
+                var paired = weaponModels.Select(line => line.Split(' ')[0]).ToHashSet();
+                for (int weapon = 1; weapon < 0x75; weapon++)
+                {
+                    int id = BitConverter.ToInt16(battleOverlay, OverlayOffset(battleOverlay, 0xa3e170 + 2 * weapon));
+                    if (id is 0 or 0x3000 || paired.Contains(weapon.ToString(System.Globalization.CultureInfo.InvariantCulture))) continue;
+                    string model = ModelOf(data, battleNames, id);
+                    if (model.Length > 0) weaponModels.Add($"{weapon} {Path.GetFileNameWithoutExtension(model)}");
                 }
                 File.WriteAllLines(Path.Combine(stage, "battle", "weapons.txt"), weaponModels);
                 files["battle/weapons"] = "battle/weapons.txt";

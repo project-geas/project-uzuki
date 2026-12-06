@@ -294,7 +294,7 @@ public sealed class GameSession : IDisposable
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
             foreach (var (unit, number, at) in Battle.TakeChanges())
                 if (_catalog.BattleModels() is { } changeModels && number > 0 && number < changeModels.Length)
-                    _field.ChangeBattleUnit(unit, changeModels[number], at, number < 17 ? MemberWeapons(number) : new List<(string, int, bool)>());
+                    _field.ChangeBattleUnit(unit, changeModels[number], at, MemberWeapons(number));
         }
         // An ended battle is left once it has shown its last action.
         if (_battleFinish is { } finished && !Battle.Busy)
