@@ -287,7 +287,8 @@ public sealed class FieldMapState
 
     /// <summary>
     /// The scene's model of an effect model drawn with a blend, loaded the first time a particle wears it: the actor asset
-    /// unlit, out of the fog, from both sides (svDrawModel), in the blend of the particle's line. -1 when it is not installed.
+    /// out of the fog, from both sides (svDrawModel), in the blend of the particle's line; a mixed one lit as the units
+    /// are (svDrawModel lights it with the studio's light), the others unlit. -1 when it is not installed.
     /// </summary>
     private int EffectModel(string asset, string blend)
     {
@@ -300,7 +301,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{asset}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: false, actor: false, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: blend == "mix", fogged: false, actor: blend == "mix", blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
         return _effectModels[key] = _portableField.LoadedModels - 1;
     }
 
@@ -4870,7 +4871,7 @@ public sealed class FieldMapState
             effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
             ShowScreenEffect(effect);
-            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
+            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId, ActorLight());
         }
         if (_effectFrame % 2 != 0 && (_effectLit.Count > 0 || _battleEffects.Count > 0)) LightBattleUnits();
     }
