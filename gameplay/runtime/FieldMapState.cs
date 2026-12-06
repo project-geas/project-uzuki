@@ -35,8 +35,27 @@ public sealed class FieldMapState
         public readonly Vector4[] Colours = new Vector4[4];
         /// <summary>Each light's direction; the ambient light has none.</summary>
         public readonly Vector3[] Directions = new Vector3[4];
-        /// <summary>Which lights the stage script set.</summary>
+        /// <summary>Which lights shine.</summary>
         public readonly bool[] Lit = new bool[4];
+
+        /// <summary>
+        /// The studio's own light as each field map starts it (InitCf → xglLightSetDefault, from the executable's table at
+        /// 0x4a8b80): an ambient light of 0.25 and three lights of 0.8, 0.5 and 0.5, each turned by its angles in the table
+        /// at 0x4a8bc0 (xglLightAngle: the third row of the rotation built about x, y and z), here as the ways
+        /// Light.setDirection2 gives. The stage script then sets over it only the lights it names.
+        /// </summary>
+        public static LightSet StudioDefault()
+        {
+            var set = new LightSet();
+            set.Colours[0] = new Vector4(0.25f, 0.25f, 0.25f, 1f);
+            set.Colours[1] = new Vector4(0.8f, 0.8f, 0.8f, 1f);
+            set.Colours[2] = set.Colours[3] = new Vector4(0.5f, 0.5f, 0.5f, 1f);
+            set.Directions[1] = new Vector3(0.494f, 0.249f, 0.833f);
+            set.Directions[2] = new Vector3(0.676f, 0.707f, -0.207f);
+            set.Directions[3] = new Vector3(-0.544f, -0.369f, -0.753f);
+            Array.Fill(set.Lit, true);
+            return set;
+        }
     }
 
     /// <summary>
@@ -4994,6 +5013,7 @@ public sealed class FieldMapState
         _cameraFovMove = null;
         _scriptedCamera = false;
         _lights.Clear();
+        _lights[StudioLight] = LightSet.StudioDefault();
         ResetGlobalPointLights();
         _fogs.Clear();
         _cameras.Clear();
@@ -5502,22 +5522,14 @@ public sealed class FieldMapState
     private void ApplyLighting()
     {
         if (_portableField == null) return;
-        if (!_lights.TryGetValue(StudioLight, out var lights))
+        if (!_lights.TryGetValue(StudioLight, out var lights)) _lights[StudioLight] = lights = LightSet.StudioDefault();
+        if (lights.Lit[0]) _portableField.SetAmbientLight(ToRgba32(Tint(lights.Colours[0])));
+        for (int light = 1; light < 4; light++)
         {
-            _portableField.SetAmbientLight(ToRgba32(new Vector4(0.65f, 0.65f, 0.7f, 1f)));
-            _portableField.PrepareDirectionalLight("light1");
-            _portableField.SetDirectionalLight("light1", ToRgba32(new Vector4(0.85f, 0.85f, 0.9f, 1f)), new Vector3(0.4f, -0.8f, 0.4f));
-        }
-        else
-        {
-            if (lights.Lit[0]) _portableField.SetAmbientLight(ToRgba32(Tint(lights.Colours[0])));
-            for (int light = 1; light < 4; light++)
-            {
-                if (!lights.Lit[light]) continue;
-                string id = $"light{light}";
-                _portableField.PrepareDirectionalLight(id);
-                _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
-            }
+            if (!lights.Lit[light]) continue;
+            string id = $"light{light}";
+            _portableField.PrepareDirectionalLight(id);
+            _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
         }
         // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them; the
         // engine's lights above still light the map's lit blocks.
@@ -5527,13 +5539,11 @@ public sealed class FieldMapState
 
     /// <summary>
     /// A light set as the actors' vertex light: its ambient light and its three lights, as the stage's colour tints them;
-    /// the studio's own, when the stage script set none, is a grey ambient light and one light from above.
+    /// a set the stage script never named is the studio's defaults (<see cref="LightSet.StudioDefault"/>).
     /// </summary>
     private PortableVertexLight VertexLight(int set)
     {
-        if (!_lights.TryGetValue(set, out var lights))
-            return new PortableVertexLight(new Vector3(0.65f, 0.65f, 0.7f), new[] { new Vector3(0.4f, -0.8f, 0.4f), Vector3.Zero, Vector3.Zero },
-                new[] { new Vector3(0.85f, 0.85f, 0.9f), Vector3.Zero, Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true);
+        if (!_lights.TryGetValue(set, out var lights)) lights = LightSet.StudioDefault();
         var directions = new Vector3[3];
         var colours = new Vector3[3];
         for (int light = 1; light < 4; light++)
