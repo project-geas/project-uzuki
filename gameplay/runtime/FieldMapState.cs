@@ -1117,9 +1117,9 @@ public sealed class FieldMapState
         _battleActors.Add(id);
         _portableField.SetActorBasisTransform(id, at, basis);
         if (lightSet != MenuLightSet) _actorBounds[id] = held.Bounds;
-        if (Skeleton(model) is { } skeleton)
+        if (Skeleton(model) is { } skeleton && new RetailRigState(skeleton, carried) is var rig && (!carried || rig.Bones > 0))
         {
-            var rig = new RetailRigState(skeleton, carried);
+            // A carried model whose skeleton has no bones (the VX's SWD21AG, robo bd00) is drawn whole, without a rig.
             _rigs[id] = rig;
             _portableField.BindActorRig(id, rig.BuildPortableRest());
         }
@@ -1141,6 +1141,8 @@ public sealed class FieldMapState
             {
                 _battleWeapons.Add((id, unit, joint));
                 _weaponsDrawn[unit] = drawn;
+                // The weapon stands in its own rest until a motion moves it, as a member's weapons do as it enters.
+                if (_rigs.TryGetValue(id, out var resting)) { resting.Stop(); SyncRig(id, resting); }
             }
     }
 

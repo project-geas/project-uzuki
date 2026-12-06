@@ -988,6 +988,12 @@ public sealed class BattleSession
         return prefixes[index] + names[number] + side;
     }
 
+    /// <summary>
+    /// The motion an A.G.W.S.'s weapon plays from its weapon pack: the pack's fifth, the one drawn for the weapon's own
+    /// skeleton (v1_bd0r's is BD00's, v1_mg0l's MG00's), after the unit's own techniques' motions.
+    /// </summary>
+    private const int AgwsWeaponMotion = 5;
+
     private static string? SpecialPack(int number)
     {
         int index = number - 195;
@@ -1269,6 +1275,8 @@ public sealed class BattleSession
         int motion = technique > 0 && _state?.Units is { } table ? table.Motion(technique) : 0;
         // A special plays its own pack's motion, and its user's weapons that pack's motion two after it.
         string? pack = technique > 0 && _state?.Units is { } packs ? actor.IsAgws ? AgwsPack(actor, technique) : SpecialPack(packs.MotionPack(technique)) : null;
+        // An A.G.W.S.'s weapon pack is not a special's: the technique keeps its camera and its user its face.
+        bool special = pack != null && !actor.IsAgws;
         bool critical = Critical;
         var met = Hit;
         // The user plays the technique's motion (scenarioBatExecPhase30); the target is struck (unitCmdDmg's motion 4)
@@ -1284,7 +1292,7 @@ public sealed class BattleSession
         int effect = technique > 0 && _state?.Units is { } effects ? effects.Effect(technique) : 0;
         // A special's action goes on until its effect has run out (scenarioSrcEndChk's sefIsFinishEffect), not only its
         // motion: the longplay's Shion leaves Drone M at 950.4 s, as c_so07's 153 frames end, not as the motion's 140 do.
-        if (pack != null && effect > 0 && _catalog?.Effect(effect) is { } running) length = Math.Max(length, running.Frames * 2);
+        if (special && effect > 0 && _catalog?.Effect(effect) is { } running) length = Math.Max(length, running.Frames * 2);
         // The technique's camera starts and the list offers the next step as it is chosen (scenarioBatExecPhase10); its
         // user stands a while before it turns and moves: the longplay's Firecracker strikes 70 frames after the list
         // changes (924.3 s), 50 of them its motion's.
@@ -1315,7 +1323,7 @@ public sealed class BattleSession
         }));
         // A special's user first charges (scenarioBatExecPhase20): it plays its motion 40 and its decoration of kind 1
         // while its pack loads. The longplay's Shion stands in a ring of light from 944.3 s to the close-up at 945.4 s.
-        if (pack != null)
+        if (special)
             _shows.Enqueue((camera, actor, technique, target, SpecialChargeFrames, () =>
             {
                 Play(actor, SpecialChargeMotion);
@@ -1326,17 +1334,17 @@ public sealed class BattleSession
                     StartEffect(decoration, charging, charging);
             }));
         int soundKind = TechniqueSoundKind(actor, technique);
-        _shows.Enqueue((pack != null ? 0 : camera, actor, technique, target, at, () =>
+        _shows.Enqueue((special ? 0 : camera, actor, technique, target, at, () =>
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
-            Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
-            if (pack != null) Face(actor, 53);
+            Play(actor, motion, weapon: special ? motion + 2 : pack != null ? AgwsWeaponMotion : 0, pack: pack);
+            if (special) Face(actor, 53);
             // scenarioBatExecPhase30: the technique's bank plays its sound 1, or 0x21 for a member's fourth or sixth
             // technique, the second of the file it shares (sndConvSe).
             if (soundKind > 0) UnitSound(actor, soundKind, !_enemies.Contains(actor) && soundKind is 6 or 8 ? 0x21 : 1);
             // A special's effect runs its own timeline from the motion's start, its camera with it (c_so07: the close-up
             // from 945.27 s, the burst and the wide shot 72 steps on, 947.6 s).
-            if (pack != null && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
+            if (special && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
                 StartEffect(effect, user, reached);
         }));
         // The damage stands over the target as the technique's last hit lands (scenarioBatExecMain's dmgValPut at the
@@ -1377,7 +1385,7 @@ public sealed class BattleSession
                 Play(target, struckMotion);
                 if (met == StrikeHit.Struck) Face(target, struckMotion == 4 ? 58 : 59);
                 _recovering[target] = (recover, blown, then, thenFrames);
-                if (first && pack == null && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
+                if (first && !special && effect > 0 && UnitIndex(actor) is >= 0 and var source && UnitIndex(target) is >= 0 and var reached)
                     StartEffect(effect, source, reached);
                 if (!last) return;
                 landed?.Invoke();
