@@ -227,6 +227,15 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     /// the stage instance in reference slot 0, <paramref name="actor"/> in slot 1, and <paramref name="window"/> in
     /// slot 2.
     /// </summary>
+    /// <summary>Whether the handler <paramref name="method"/> of the scene's class is still running.</summary>
+    public bool Running(string method)
+    {
+        string id = $"{Scene}.{method}";
+        for (int i = 0; i < Flows.Count; i++)
+            if (Flows[i] == id) return _runtime.Status(i) is not (FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled);
+        return false;
+    }
+
     public bool InvokeHandler(string method, object? actor, object? window = null)
     {
         if (string.IsNullOrEmpty(method)) return false;

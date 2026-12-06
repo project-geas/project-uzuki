@@ -3900,11 +3900,10 @@ public sealed class FieldMapState
     private readonly List<PortableScreenQuad> _menuQuads = new();
 
     /// <summary>
-    /// Where the menu's box stands from the place the script gives the menu, in the 640-by-448 frame, and how far
-    /// its letters and its arrow stand in from the box's left, in the 512-by-448 frame (place 230's "Yes, understood",
-    /// longplay 1153 s: the box from 77, 77 of the 640-by-448 frame for a menu at 48, 64).
+    /// How far the menu's box stands in from the menu's place, in the 512-by-448 frame: TMENU_drawDefault draws the box
+    /// 16 right and down of it (place 10's dive seat menu, longplay 3188 s, from 247, 97).
     /// </summary>
-    private static readonly System.Numerics.Vector2 MenuBoxOffset = new(29f, 13f);
+    private const float MenuBoxInset = 16f;
     private const float MenuTextIn = 22f, MenuArrowIn = 6f, MenuTextDown = 2f, MenuArrowDown = 6f, MenuRightMargin = 38f, MenuBottomMargin = 6f;
 
     /// <summary>
@@ -3917,10 +3916,11 @@ public sealed class FieldMapState
         _menuQuads.Clear();
         var screen = new RetailMenuScreen(_menuQuads, _windowPictures, _catalog.SystemFont);
         float pitch = WindowLineHeight * 2f;
-        float left = (menu.X + MenuBoxOffset.X) * 0.8f, top = menu.Y + MenuBoxOffset.Y;
         float widest = 0f;
         foreach (string item in menu.Items) widest = MathF.Max(widest, screen.TextWidth(item));
         float width = MenuTextIn + widest + MenuRightMargin, height = menu.Items.Count * pitch + MenuBottomMargin;
+        FollowOwner(menu, width, height);
+        float left = menu.X + MenuBoxInset, top = menu.Y + MenuBoxInset;
         _portableField.SetDialogueBox(MenuChannel, new PortableDialogueBox("", new Vector2(left / 1.6f, top / 2f), new Vector2(width / 1.6f, height / 2f),
             ShowPortrait: false, Wrap: false, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines));
         for (int row = 0; row < menu.Items.Count; row++)
@@ -4356,7 +4356,37 @@ public sealed class FieldMapState
         }
         if (bestPeer == null) return false;
         Window ??= new FieldWindow();
-        return script.InvokeHandler(bestMethod, bestPeer, Window);
+        if (!script.InvokeHandler(bestMethod, bestPeer, Window)) return false;
+        // createTalkTask makes the character talked to the windows' owner until the talk ends (talktoObserver).
+        _talkOwner = (bestPeer, bestMethod);
+        return true;
+    }
+
+    /// <summary>The character the player is talking to and its talk handler: the windows' owner (XTK_setWindowOwner).</summary>
+    private (object Peer, string Method)? _talkOwner;
+
+    /// <summary>
+    /// Stands a menu the script gave no place beside the character the player is talking to, as TW_setPos does each
+    /// frame: the point 1.6 m above the character on the 512-by-448 frame, the box above it by its height and 16 more,
+    /// and to its side toward the middle of the screen by half its width and 16, both 40 further for each metre the
+    /// camera is nearer than 2.5; then kept 8 inside the frame's left, right and top and no lower than 224. Place 10's
+    /// dive seat researcher (longplay 3188 s) has his Yes/No to his upper right.
+    /// </summary>
+    private void FollowOwner(FieldMenu menu, float width, float height)
+    {
+        if (!menu.Follows || _talkOwner is not { } owner || _portableField == null || Script is not { } script) return;
+        if (!script.Running(owner.Method)) { _talkOwner = null; return; }
+        if (!_cast.TryGetValue(owner.Peer, out var actor)) return;
+        var head = actor.Position + new Vector3(0f, 1.6f, 0f);
+        if (BattleScreen(head) is not { } point) return;
+        float near = _portableField.GetCameraView() is { } view ? 2.5f - MathF.Min(Vector3.Distance(head, view.Position), 2.5f) : 0f;
+        float side = point.X > 256f ? -1f : 1f;
+        float x = point.X - width / 2f + side * (width / 2f + 16f + 40f * near);
+        float y = point.Y - height - 16f - 40f * near;
+        x = Math.Clamp(x, 8f, 504f - width);
+        if (y < 8f) { x -= (y - 8f) * side * 0.5f; y = 8f; x = Math.Clamp(x, 8f, 504f - width); }
+        menu.X = x;
+        menu.Y = MathF.Min(y, 224f);
     }
 
     /// <summary>
@@ -4842,7 +4872,11 @@ public sealed class FieldMapState
         if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_rigs.TryGetValue(nodeId, out var rig)) return;
         if (!_actorPacks.TryGetValue(actor.MotionPack, out var pack))
             _actorPacks[actor.MotionPack] = pack = _catalog.MotionPack(actor.MotionPack) is { } bytes ? new RetailMotion.Pack(bytes) : null;
-        if (pack is not { Count: > 0 } || pack.Motions[0] is not { } curve || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        // A motion made for another skeleton plays on any body it has joints for, as the cutscenes' do (see
+        // SceneStageState): place 10's researchers stand in work and sit_m_k_e, made on ALLEN and VEC_M, and the
+        // longplay (3188 s) has the dive seat's one bent over its console.
+        if (pack is not { Count: > 0 } || pack.Motions[0] is not { } curve
+            || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count < rig.Body) return;
         rig.Play(curve, -1, -1, 1f, true);
         SyncRig(nodeId, rig);
     }
@@ -4860,7 +4894,7 @@ public sealed class FieldMapState
         int entry = (actor.Motion - 1) & 0xff;
         if (entry < 0 || entry >= _motions.Count) return;
         var curve = _motions.Motions[entry];
-        if (curve == null || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        if (curve == null || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count < rig.Body) return;
         rig.Play(curve, start, end, speed > 0f ? speed : 1f, actor.Loops);
         SyncRig(nodeId, rig);
     }
@@ -5186,6 +5220,7 @@ public sealed class FieldMapState
                 if (call.This is not FieldMenu menu) return;
                 menu.X = call.Ints[0];
                 menu.Y = call.Ints[1];
+                menu.Follows = false;
             },
             // The retail's menu shows and hides itself by itself: its own setter does nothing.
             ["xeno/util/Menu.setVisible(Z)V"] = (_, call) => { if (Menu is { } menu) menu.Visible = call.Ints[0] != 0; },

@@ -35,6 +35,12 @@ public sealed class FieldMenu
     /// <summary>Whether the menu is visible (<c>Menu.setVisible</c>).</summary>
     public bool Visible { get; set; } = true;
 
+    /// <summary>
+    /// Whether the menu stands beside the character the player is talking to (TMENU_init's flag 0x40, which
+    /// TW_setPos follows); a place the script gives it (<c>Menu.setLocation</c>) holds it there instead.
+    /// </summary>
+    public bool Follows { get; set; } = true;
+
     /// <summary>Where the menu draws its choices, as the retail's menu names the place.</summary>
     public float X { get; set; } = DefaultX;
 
