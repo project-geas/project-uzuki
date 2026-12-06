@@ -2591,9 +2591,11 @@ public sealed class FieldMapState
             if (actor.Held > 0)
             {
                 if (_physicsFrames % 2 == 0 && --actor.Held == 0) EndDamage(actor);
+                if (_physicsFrames % 2 == 0) TurnEnemy(actor);
                 continue;
             }
-            if (_physicsFrames % 2 == 0) StepEnemy(actor, playerPos);
+            // After its state's step it turns toward where it aims (ACT_updateEnemy).
+            if (_physicsFrames % 2 == 0) { StepEnemy(actor, playerPos); TurnEnemy(actor); }
         }
         if (_physicsFrames % 2 == 0) WarnOfHunt();
     }
@@ -2791,11 +2793,30 @@ public sealed class FieldMapState
         SyncRig(nodeId, rig);
     }
 
+    /// <summary>Gives an enemy the way it turns toward (unit +0x9e4); <see cref="TurnEnemy"/> turns it there.</summary>
     private static void FaceTowards(FieldActor actor, Vector3 direction)
     {
         if (direction.X * direction.X + direction.Z * direction.Z < 1e-8f) return;
-        actor.Turn = new Vector3(actor.Turn.X, RadToDeg(MathF.Atan2(direction.X, direction.Z)), actor.Turn.Z);
+        actor.AimTurn = RadToDeg(MathF.Atan2(direction.X, direction.Z));
     }
+
+    /// <summary>
+    /// Turns an enemy a share of the way toward where it aims, every step (ACT_updateEnemy through
+    /// Get_Cursol_by_Reduce_Speed_Angle_Loop): a sixth of the shorter way round, a thirty-sixth while an electric hit
+    /// slows it, and not at all while a burn's stun holds it stiff (Enemy_Stiff, state 7).
+    /// </summary>
+    private static void TurnEnemy(FieldActor actor)
+    {
+        if (actor.AimTurn is not { } aim) return;
+        if ((actor.Hits & EnemyBurnt) != 0 && actor.Held > 0 && actor.Held <= EnemyBurnFrames) return;
+        float now = DegToRad(actor.Turn.Y);
+        float gap = MathF.IEEERemainder(DegToRad(aim) - now, 2f * MathF.PI);
+        float turned = MathF.IEEERemainder(now + gap / ((actor.Hits & EnemyElectric) != 0 ? EnemySlowTurnShare : EnemyTurnShare), 2f * MathF.PI);
+        actor.Turn = new Vector3(actor.Turn.X, RadToDeg(turned), actor.Turn.Z);
+    }
+
+    /// <summary>The share of the way an enemy turns a step: one sixth, and one thirty-sixth when an electric hit slows it.</summary>
+    private const float EnemyTurnShare = 6f, EnemySlowTurnShare = 36f;
 
     /// <summary>
     /// Moves an enemy a step its way over the walk floor (TM_Enemy_Move_Step): it stands at the floor's height, and where

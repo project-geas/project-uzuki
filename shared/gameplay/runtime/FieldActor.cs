@@ -197,6 +197,9 @@ public sealed class FieldActor
     /// The thirty-a-second steps an electric hit still slows this enemy for, and a seal still holds it (+0x50, +0x52):
     /// while they last its hit's flag stays, which slows its chase and gives the battle its bonus.
     /// </summary>
+    /// <summary>The way, in degrees, an enemy turns toward a share at a time (unit +0x9e4); none until it is given one.</summary>
+    public float? AimTurn { get; set; }
+
     public int ElectricFrames { get; set; }
     public int SealFrames { get; set; }
 
