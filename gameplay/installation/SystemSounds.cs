@@ -22,6 +22,13 @@ public static class SystemSounds
     /// </summary>
     public const string SystemSet = "sound/sed/REGIST";
 
+    /// <summary>
+    /// The system's second sample bank, which the game adds to the driver after the set's own at boot (xglSoundLoadSwd
+    /// of <c>sed\REGIST2</c>, then SsdAddWaveData); sounds of the set that change their bank (sequence command 0xab)
+    /// play from it, such as 33, an enemy's fall.
+    /// </summary>
+    public const string SystemSecondBank = "sound/sed/REGIST2.SWD";
+
     /// <summary>The installed name of the system set's sound <paramref name="number"/>.</summary>
     public static string SystemAsset(int number) => $"system_sound_{number}";
 
@@ -82,9 +89,9 @@ public static class SystemSounds
 
     /// <summary>
     /// Renders sound <paramref name="number"/> of a set as a 48 kHz stereo WAV, ending once it has fallen silent; empty
-    /// when the sound makes no sound in its first four seconds.
+    /// when the sound makes no sound in its first four seconds. The sample banks are added to the driver in order.
     /// </summary>
-    public static byte[] Render(IPs2IopAudioSandbox sandbox, byte[] libsd, byte[] ssd, byte[] bank, byte[] sequences, int number)
+    public static byte[] Render(IPs2IopAudioSandbox sandbox, byte[] libsd, byte[] ssd, IReadOnlyList<byte[]> banks, byte[] sequences, int number)
     {
         using (sandbox)
         {
@@ -101,12 +108,13 @@ public static class SystemSounds
             Call("libsd", SdInit, 0);
             Call("ssd", Init, (int)sandbox.Allocate(Work), Work, 0);
             int buffer = (int)sandbox.Allocate(Chunk);
-            for (int at = 0; at < bank.Length; at += Chunk)
-            {
-                int size = Math.Min(Chunk, bank.Length - at);
-                sandbox.WriteMemory(buffer, bank[at..(at + size)]);
-                if (Call("ssd", at == 0 ? AddWaveData : NextWaveData, buffer, size, 0) < 0) throw new InvalidDataException("The game's sound driver rejected its sample bank.");
-            }
+            foreach (byte[] bank in banks)
+                for (int at = 0; at < bank.Length; at += Chunk)
+                {
+                    int size = Math.Min(Chunk, bank.Length - at);
+                    sandbox.WriteMemory(buffer, bank[at..(at + size)]);
+                    if (Call("ssd", at == 0 ? AddWaveData : NextWaveData, buffer, size, 0) < 0) throw new InvalidDataException("The game's sound driver rejected its sample bank.");
+                }
             int effects = (int)sandbox.Allocate(sequences.Length);
             sandbox.WriteMemory(effects, sequences);
             long handle = Call("ssd", AddEffectData, effects);

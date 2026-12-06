@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 107;
+    public const int Schema = 108;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -497,10 +497,11 @@ public sealed class RetailInstallation
 
                 progress("Rendering the system sounds with the game's sound driver…");
                 byte[] libsd = disc.ReadFile("IOP/LIBSD.IRX"), ssd = disc.ReadFile("IOP/SSD.IRX");
-                byte[] bank = data.Read(SystemSounds.SystemSet + ".SWD"), sequences = data.Read(SystemSounds.SystemSet + ".SED");
+                byte[][] banks = { data.Read(SystemSounds.SystemSet + ".SWD"), data.Read(SystemSounds.SystemSecondBank) };
+                byte[] sequences = data.Read(SystemSounds.SystemSet + ".SED");
                 foreach (int number in SystemSounds.Numbers(sequences))
                 {
-                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, bank, sequences, number);
+                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, banks, sequences, number);
                     if (wav.Length == 0) continue;
                     string asset = SystemSounds.SystemAsset(number);
                     File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
@@ -511,7 +512,7 @@ public sealed class RetailInstallation
                 byte[] fieldBank = data.Read(SystemSounds.FieldSet + ".SWD"), fieldSequences = data.Read(SystemSounds.FieldSet + ".SED");
                 foreach (int number in SystemSounds.Numbers(fieldSequences))
                 {
-                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, fieldBank, fieldSequences, number);
+                    byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, new[] { fieldBank }, fieldSequences, number);
                     if (wav.Length == 0) continue;
                     string asset = SystemSounds.FieldAsset(number);
                     File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
@@ -525,7 +526,7 @@ public sealed class RetailInstallation
                     foreach (var (part, partSequences, partBank) in SystemSounds.BattleParts(data.Read(member)))
                         foreach (int number in SystemSounds.Numbers(partSequences))
                         {
-                            byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, partBank, partSequences, number);
+                            byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, new[] { partBank }, partSequences, number);
                             if (wav.Length == 0) continue;
                             string asset = SystemSounds.BattleAsset(file, part, number);
                             File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
