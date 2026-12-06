@@ -647,6 +647,66 @@ public sealed class BattleSession
 
     private readonly List<int> _sounds = new();
 
+    /// <summary>
+    /// The units' own sounds the battle has played since the last take (sndSeTransPlay, sndSePlay), in order: each a
+    /// battle bank file, a pair in it and a sound number.
+    /// </summary>
+    public IReadOnlyList<(string File, int Part, int Number)> TakeUnitSounds()
+    {
+        var taken = _unitSounds.ToArray();
+        _unitSounds.Clear();
+        return taken;
+    }
+
+    private readonly List<(string File, int Part, int Number)> _unitSounds = new();
+
+    /// <summary>The suffix each bank kind adds to a party member's base name (dataSndSeNameGet's table at 0xa427f8).</summary>
+    private static readonly string[] PartySoundSuffixes =
+    {
+        "", "_mv", "_dm", "_at1", "_at2", "_at3_4", "_at3_4", "_at5_6", "_at5_6", "_sp1", "_sp2", "_sp3", "_sp4", "_sp5", "_sp6",
+        "_sp7", "_sp8", "_wp1", "_wp2", "_wp3", "_wp4", "_wp5", "_wp6", "_cv",
+    };
+
+    /// <summary>
+    /// Plays sound <paramref name="number"/> of a unit's bank of kind <paramref name="kind"/> (sndSePlay through
+    /// sndBankGet). A party member's kinds 1 to 4 and 23 (its moves, damage, first two attacks and voice) are the pairs
+    /// of its base file (sndSeRegChk, sndConvRegNo: 1 to 4 the pairs 0 to 3, 23 pair 4) and its other kinds the files
+    /// its base name and the kind's suffix name. An enemy's kinds 1 to 5 are its base file's pairs (a boss's 1 and 2
+    /// only); the banks its effects name are not played yet, nor a party member's battle start and end voices (24, 25).
+    /// </summary>
+    private void UnitSound(BattleCombatant unit, int kind, int number)
+    {
+        if (_catalog?.BattleSoundBase(unit.CharacterId) is not { } name || kind <= 0) return;
+        (string File, int Part)? bank = _enemies.Contains(unit)
+            ? (unit.CharacterId < 0x97 ? kind <= 5 : kind <= 2) ? (name, kind - 1) : null
+            : kind <= 4 ? (name, kind - 1) : kind == 23 ? (name, 4) : kind < PartySoundSuffixes.Length ? (name + PartySoundSuffixes[kind], 0) : null;
+        if (bank is { } found) _unitSounds.Add((found.File, found.Part, number));
+    }
+
+    /// <summary>
+    /// The bank a technique's sounds come from (sndConvSpid for a command of kind 1): a unit's own technique the
+    /// index of its slot (dataNormIdxGet) and 3. A special's (group 2) and a back-pack weapon's (6) come from their
+    /// own banks, which are not played yet.
+    /// </summary>
+    private int TechniqueSoundKind(BattleCombatant unit, int technique)
+    {
+        if (technique <= 0 || _state?.Units is not { } units || units.TechniqueGroup(technique) is 2 or 4 or 5 or 6) return 0;
+        return Array.IndexOf(units.Techniques(unit.CharacterId), technique) + 3;
+    }
+
+    /// <summary>
+    /// The ether voice a member casts with (etehrCVGet): 4, or 5 for Shion's ethers 0x236 to 0x239, MOMO's 0x254 to
+    /// 0x256 and Jr.'s 0x262 and 0x263, and 6 for MOMO's 0x257.
+    /// </summary>
+    private static int EtherVoice(BattleCombatant unit, int technique) => unit.CharacterId switch
+    {
+        3 when technique is >= 0x236 and <= 0x239 => 5,
+        6 when technique is >= 0x254 and <= 0x256 => 5,
+        6 when technique == 0x257 => 6,
+        7 when technique is 0x262 or 0x263 => 5,
+        _ => 4,
+    };
+
     private const int SoundTaken = 1, SoundCross = 2, SoundRefused = 5, SoundTarget = 0xa, SoundEtherCast = 0x1d, SoundSpecialCharge = 0x1e, SoundStart = 0x25;
 
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
@@ -1128,14 +1188,19 @@ public sealed class BattleSession
                 Play(actor, SpecialChargeMotion);
                 Face(actor, 54);
                 _sounds.Add(SoundSpecialCharge);
+                UnitSound(actor, 23, 8);
                 if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
                     StartEffect(decoration, charging, charging);
             }));
+        int soundKind = TechniqueSoundKind(actor, technique);
         _shows.Enqueue((pack != null ? 0 : camera, actor, technique, target, at, () =>
         {
             if (UnitIndex(actor) is >= 0 and var turning && UnitIndex(target) is >= 0 and var faced) _turns.Add((turning, faced));
             Play(actor, motion, weapon: pack != null ? motion + 2 : 0, pack: pack);
             if (pack != null) Face(actor, 53);
+            // scenarioBatExecPhase30: the technique's bank plays its sound 1, or 0x21 for a member's fourth or sixth
+            // technique, the second of the file it shares (sndConvSe).
+            if (soundKind > 0) UnitSound(actor, soundKind, !_enemies.Contains(actor) && soundKind is 6 or 8 ? 0x21 : 1);
             // A special's effect runs its own timeline from the motion's start, its camera with it (c_so07: the close-up
             // from 945.27 s, the burst and the wide shot 72 steps on, 947.6 s).
             if (pack != null && effect > 0 && UnitIndex(actor) is >= 0 and var user && UnitIndex(target) is >= 0 and var reached)
@@ -1162,13 +1227,18 @@ public sealed class BattleSession
         int thenFrames = then > 0 ? MotionFrames(then) : 0;
         for (int hit = 0; hit < hits.Length; hit++)
         {
+            int strike = hit;
             // A show lasts a step past its count, so the strikes wait one short of their spacing: Lightning Blast's
             // six strikes 12 steps apart put its 51 up at 491, as the longplay's does (948.7 s), not five steps late.
             int next = hit + 1 < hits.Length ? hits[hit + 1] : Math.Max(length, hits[hit] + 30);
             bool first = hit == 0, last = hit == shown;
             _shows.Enqueue((0, null, 0, null, Math.Max(1, next - hits[hit] - 1), () =>
             {
-                // Each strike plays the target's damage motion (unitCmdDmg), which stands it again once it ends.
+                // Each strike sounds from the technique's bank (scenarioBatExecMain on its effect's signal: sndConvHitSe's
+                // 2, or 0x22 for the second of a shared file, and the strike's count) and plays the target's damage
+                // motion (unitCmdDmg), which cries from its damage bank by the damage's kind and stands it again.
+                if (soundKind > 0) UnitSound(actor, soundKind, (soundKind is 6 or 8 ? 0x22 : 2) + strike);
+                if (met == StrikeHit.Struck) UnitSound(target, 2, (blown ? 2 : critical ? 1 : 0) + 1);
                 Play(target, struckMotion);
                 if (met == StrikeHit.Struck) Face(target, struckMotion == 4 ? 58 : 59);
                 _recovering[target] = (recover, blown, then, thenFrames);
@@ -1213,6 +1283,7 @@ public sealed class BattleSession
         _shows.Enqueue((0, null, 0, null, pointsBanner > 0 ? PointsBannerFrames : 0, () =>
         {
             Play(target, 6);
+            UnitSound(target, 2, 4);
             if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
             // unitCmdDead: an enemy (its object's 0x40, set by unitCreate) falls with the system's sound 0x23 when its
             // record's 0x1c holds 0x1000, 0x22 when it holds 0x2000, and 0x21 otherwise.
@@ -1882,6 +1953,7 @@ public sealed class BattleSession
         _entryFrames = EntryFrames;
         // entryPhase00 opens the battle with the system's sound 0x25.
         _sounds.Clear();
+        _unitSounds.Clear();
         _sounds.Add(SoundStart);
         // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
         _entering.Clear();
@@ -2019,6 +2091,7 @@ public sealed class BattleSession
                 // An ether's cast (scenarioBatExecPhase20, a command of kind 2) opens with the system's sound 0x1d.
                 _sounds.Add(SoundTaken);
                 _sounds.Add(SoundEtherCast);
+                UnitSound(actor, 23, EtherVoice(actor, restoring));
                 actor.Ep -= cost;
                 if (hurt != null)
                 {
@@ -2746,6 +2819,7 @@ public sealed class BattleSession
         {
             Play(unit, 4);
             Face(unit, 58);
+            UnitSound(unit, 2, 1);
             _recovering[unit] = (recover, false, 0, 0);
             if (damage > 0 && UnitIndex(unit) is >= 0 and var index) _figures.Add((index, damage, false, StrikeHit.Struck, 30));
         }));

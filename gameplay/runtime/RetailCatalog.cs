@@ -143,6 +143,32 @@ public sealed class RetailCatalog : IDisposable
 
     private readonly Dictionary<int, byte[]> _systemSounds = new();
 
+    /// <summary>Each character's base name for its battle sound banks (dataSndSeNameGet's table), or null for none.</summary>
+    public string? BattleSoundBase(int character)
+    {
+        if (_battleSoundBases == null)
+        {
+            _battleSoundBases = new Dictionary<int, string>();
+            if (InstalledPath("battle_sound_bases") is { } path)
+                foreach (string[] parts in File.ReadAllLines(path).Select(line => line.Split('\t')).Where(parts => parts.Length == 2))
+                    _battleSoundBases[int.Parse(parts[0], CultureInfo.InvariantCulture)] = parts[1];
+        }
+        return _battleSoundBases.TryGetValue(character, out string? name) ? name : null;
+    }
+
+    private Dictionary<int, string>? _battleSoundBases;
+
+    /// <summary>Sound <paramref name="number"/> of pair <paramref name="part"/> of battle bank <paramref name="file"/>; empty when it has none.</summary>
+    public byte[] BattleSound(string file, int part, int number)
+    {
+        string name = Installation.SystemSounds.BattleAsset(file, part, number);
+        if (!_assets.ContainsKey(name)) return Array.Empty<byte>();
+        if (!_battleSounds.TryGetValue(name, out var wav)) _battleSounds[name] = wav = File.ReadAllBytes(Asset(name));
+        return wav;
+    }
+
+    private readonly Dictionary<string, byte[]> _battleSounds = new();
+
     /// <summary>Resolves an installed asset, rejecting it unless its SHA-256 digest matches the manifest.</summary>
     public string Asset(string name)
     {

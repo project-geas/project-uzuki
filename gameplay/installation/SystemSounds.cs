@@ -38,6 +38,35 @@ public static class SystemSounds
     public static string FieldAsset(int number) => $"field_sound_{number}";
 
     /// <summary>
+    /// The battle's sound banks (<c>yamamoto\snd\sed\NAME.bin</c>): a unit's own sounds, each file a table of parts
+    /// (word 0 its count, word 1 its size, then each part's offset), the parts in pairs of sequences (<c>seds</c>) and
+    /// samples (<c>swdm</c>). A unit's base file (its base name alone) holds the banks its kinds 1 to 4 and 23 play
+    /// from (sndConvRegNo: 1 its moves, 2 its damage, 3 and 4 its first attacks, 5 and 23 its voice, in pairs 0 to 4);
+    /// its other kinds load the files its name and the kind's suffix name (dataSndSeNameGet).
+    /// </summary>
+    public const string BattleBanks = "yamamoto/snd/sed/";
+
+    /// <summary>The installed name of sound <paramref name="number"/> of pair <paramref name="part"/> of battle bank <paramref name="file"/>.</summary>
+    public static string BattleAsset(string file, int part, int number) => $"battle_sound_{file.ToLowerInvariant()}_{part}_{number}";
+
+    /// <summary>The pairs of a battle bank file: each one's sequences and samples.</summary>
+    public static IEnumerable<(int Part, byte[] Sequences, byte[] Bank)> BattleParts(byte[] file)
+    {
+        int count = BitConverter.ToInt32(file, 0);
+        if (count <= 0 || 8 + count * 4 > file.Length) yield break;
+        var offsets = new int[count + 1];
+        for (int index = 0; index < count; index++) offsets[index] = BitConverter.ToInt32(file, 8 + index * 4);
+        offsets[count] = file.Length;
+        for (int pair = 0; pair + 1 < count; pair += 2)
+        {
+            int sequences = offsets[pair], bank = offsets[pair + 1], end = offsets[pair + 2];
+            if (sequences < 0 || bank <= sequences || end > file.Length || end <= bank) continue;
+            if (BitConverter.ToUInt32(file, sequences) != 0x73646573 || BitConverter.ToUInt32(file, bank) != 0x6d647773) continue;
+            yield return (pair / 2, file[sequences..bank], file[bank..end]);
+        }
+    }
+
+    /// <summary>
     /// The numbers of the sounds a set's sequences hold: the header's count (byte 0x1a) of halfword offsets from 0x34,
     /// the first of them empty.
     /// </summary>

@@ -451,6 +451,16 @@ public sealed class RetailUnitTable
     /// How many times technique <paramref name="technique"/> strikes (its record's byte 0x10): the hit whose index is
     /// one less puts the damage up (scenarioBatExecMain's dmgValPut). Zero when the table has no such technique.
     /// </summary>
+    /// <summary>
+    /// The group of technique <paramref name="technique"/> (its record's byte 0x11): 2 a special, 6 a back-pack weapon's,
+    /// the rest a unit's own (sndConvSpid picks its sound bank by it).
+    /// </summary>
+    public int TechniqueGroup(int technique)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        return technique >= 1 && at + TechniqueSize <= _techniqueEnd ? (sbyte)_data[at + 0x11] : 0;
+    }
+
     public int Hits(int technique)
     {
         int at = _techniques + (technique - 1) * TechniqueSize;

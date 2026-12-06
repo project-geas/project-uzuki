@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 106;
+    public const int Schema = 107;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -516,6 +516,34 @@ public sealed class RetailInstallation
                     string asset = SystemSounds.FieldAsset(number);
                     File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
                     files[asset] = asset + ".wav";
+                }
+
+                progress("Rendering the battle's sounds with the game's sound driver…");
+                foreach (string member in data.Paths.Where(p => p.StartsWith(SystemSounds.BattleBanks, StringComparison.Ordinal) && p.EndsWith(".bin", StringComparison.Ordinal)).ToList())
+                {
+                    string file = Path.GetFileNameWithoutExtension(member);
+                    foreach (var (part, partSequences, partBank) in SystemSounds.BattleParts(data.Read(member)))
+                        foreach (int number in SystemSounds.Numbers(partSequences))
+                        {
+                            byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, partBank, partSequences, number);
+                            if (wav.Length == 0) continue;
+                            string asset = SystemSounds.BattleAsset(file, part, number);
+                            File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
+                            files[asset] = asset + ".wav";
+                        }
+                }
+                // Each character's base name for its battle banks (the battle overlay's table at 0xa424ec, by character).
+                {
+                    var bases = new List<string>();
+                    for (int character = 0; character < BattleSoundBaseCount; character++)
+                    {
+                        int pointer = BitConverter.ToInt32(battleOverlay, BattleSoundBases - OverlayBase + OverlayFileStart + character * 4);
+                        if (pointer < OverlayBase || pointer - OverlayBase + OverlayFileStart >= battleOverlay.Length) continue;
+                        int at = pointer - OverlayBase + OverlayFileStart, end = Array.IndexOf(battleOverlay, (byte)0, at);
+                        if (end > at) bases.Add($"{character}\t{System.Text.Encoding.ASCII.GetString(battleOverlay, at, end - at).ToLowerInvariant()}");
+                    }
+                    File.WriteAllLines(Path.Combine(stage, "battle_sound_bases.txt"), bases);
+                    files["battle_sound_bases"] = "battle_sound_bases.txt";
                 }
 
                 progress("Installing the opening movies…");
@@ -1638,6 +1666,9 @@ public sealed class RetailInstallation
 
     /// <summary>The battle overlay: an ELF on the disc's root that holds the battle's code and its tables.</summary>
     public const string BattleOverlay = "OV01.OVL";
+
+    /// <summary>Where the battle overlay loads (its address 0xa00000 lies 0x1000 into the file) and its battle bank names.</summary>
+    private const int OverlayBase = 0xa00000, OverlayFileStart = 0x1000, BattleSoundBases = 0xa424ec, BattleSoundBaseCount = (0xa427f8 - 0xa424ec) / 4;
 
     /// <summary>Where the battle overlay's address <paramref name="address"/> lies in its file, by its program headers.</summary>
     public static int OverlayOffset(byte[] overlay, int address)

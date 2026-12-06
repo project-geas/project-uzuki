@@ -289,6 +289,8 @@ public sealed class GameSession : IDisposable
             // Each system sound plays in its own voice, as the driver's do.
             foreach (int number in Battle.TakeSounds())
                 if (_catalog.SystemSound(number) is { Length: > 0 } wav) _audio.PlayWav($"system{number}", wav);
+            foreach (var (file, part, number) in Battle.TakeUnitSounds())
+                if (_catalog.BattleSound(file, part, number) is { Length: > 0 } wav) _audio.PlayWav($"battle_{file}_{part}_{number}", wav);
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
         }
         // An ended battle is left once it has shown its last action.
