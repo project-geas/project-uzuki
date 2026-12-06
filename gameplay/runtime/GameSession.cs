@@ -208,7 +208,7 @@ public sealed class GameSession : IDisposable
         // The battle's status panels are drawn on the field the battle is fought on.
         if ((Battle.Active || Battle.Busy) && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
             Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise));
-            _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null);
+            _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null, Battle.Active ? Battle.MarkedPlace : null);
         if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
         // A save point the player pressed the circle at opens the Save screen.
         if (_field.SavePointUsed)
@@ -473,6 +473,16 @@ public sealed class GameSession : IDisposable
                         else if (action is GameAction.Left or GameAction.Up or GameAction.L1) Battle.AimMove(-1);
                         else if (action == GameAction.Circle) Battle.AimTake();
                         else if (action == GameAction.Cross) Battle.AimBack();
+                        return action is GameAction.Down or GameAction.Up or GameAction.Left or GameAction.Right or GameAction.L1 or GameAction.R1 or GameAction.Circle or GameAction.Cross;
+                    }
+                    // MOVE's place cursor (curPosProc): the pad steps it between the free places, the circle moves there
+                    // and the cross goes back to the menu.
+                    if (Battle.PlaceOpen)
+                    {
+                        if (action is GameAction.Right or GameAction.Down or GameAction.R1) Battle.PlaceMove(1);
+                        else if (action is GameAction.Left or GameAction.Up or GameAction.L1) Battle.PlaceMove(-1);
+                        else if (action == GameAction.Circle) Battle.PlaceTake();
+                        else if (action == GameAction.Cross) Battle.PlaceBack();
                         return action is GameAction.Down or GameAction.Up or GameAction.Left or GameAction.Right or GameAction.L1 or GameAction.R1 or GameAction.Circle or GameAction.Cross;
                     }
                     if (Battle.MenuOpen)

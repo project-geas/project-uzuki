@@ -3,7 +3,7 @@ using System;
 
 namespace Wol.Games.Saga.Runtime;
 
-public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Escape }
+public enum BattleActionKind { Attack, Tech, Ether, Boost, Agws, Guard, Item, Escape, Move }
 public enum BattleEventSlotKind { None, Critical, Boost, Skill, PointsX2 }
 public enum BattleOutcome { Victory, Escaped, Defeat }
 

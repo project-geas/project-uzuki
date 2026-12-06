@@ -2289,6 +2289,22 @@ public sealed class BattleSession
                 }
                 else if (!TryUseBestItem(actor)) { _log = "No usable healing items in inventory."; Refresh(); return; }
                 break;
+            case BattleActionKind.Move:
+            {
+                // Command 0x18 (unitCmdMove): the member jumps to the chosen place (unitCmdJump to it), which is its own
+                // from then on, spending the move's AP.
+                if (_places == null || choice <= 0 || choice >= _places.Length) { Refresh(); return; }
+                SpendAp(actor, MoveAp);
+                _standing[actor] = UnitBase(UnitNumber(actor), 0).At with { Y = 0f };
+                bool party = _party.Contains(actor);
+                actor.Place = party ? -choice : choice;
+                var (x, z) = _places[choice];
+                var to = new Vector3(party ? -x : x, 0f, z);
+                int frames = LeapFrames(actor, _standing[actor], to);
+                _shows.Enqueue((0, actor, 0, null, frames, () => StartLeap(actor, to, home: true)));
+                _log = $"{actor.Name} moves.";
+                break;
+            }
             case BattleActionKind.Escape:
                 if ((_encounter.Mode & 8) != 0) { _log = "Cannot escape from this battle!"; Refresh(); return; }
                 End(BattleOutcome.Escaped);
@@ -3644,10 +3660,10 @@ public sealed class BattleSession
         // The target cursor (objDispCurSubEn): 36 by 50 with its point 18 right of its corner and 50 below it, on the
         // target's first null point raised by its size (curMove2Pos: 1 for a unit smaller than 3, none for 3, 2.5 for a
         // larger one); its six frames turn a frame every four. The longplay's stands over the Drone's back.
-        MarkedUnit = target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var marked ? marked : null;
+        MarkedUnit = target != null && mapOpen && !entering && !_placing && UnitIndex(target) is >= 0 and var marked ? marked : null;
         // While the battle menu is open the enemy cursor's object draws none of its parts (manInput marks the member's
         // object with 0x4 as the menu opens): the longplay's menu at 2341.5 s shows no target name.
-        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && UnitIndex(target) is >= 0 and var aimed
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && !_placing && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
         // Two items at once take the whole side (a target group's 0x10): the cursor stands over each of its units.
@@ -3659,12 +3675,12 @@ public sealed class BattleSession
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
         // over Shion's head while her commands are up (884.5 s).
-        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && active != null && UnitIndex(active) is >= 0 and var acting
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && !_placing && active != null && UnitIndex(active) is >= 0 and var acting
             && targetScreen?.Invoke(acting, 1.3f) is { } over)
             Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
-        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0)
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && !_placing)
         {
             Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
@@ -3685,7 +3701,7 @@ public sealed class BattleSession
         }
         if (active != null && mapOpen && !entering && _menuOpen) Menu(active, Put);
         // While a list or the target cursor is up the command list is not drawn (manInput's states 5 to 10).
-        else if (_list != 0 || _aimFor != 0) { }
+        else if (_list != 0 || _aimFor != 0 || _placing) { }
         else if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
         // The list offers the steps after the keys pressed so far, as they are pressed, until none can follow: the
         // longplay's turns to Lightning Blast as the square goes in (941.9 s), while Knuckle still plays, and goes as
@@ -4024,6 +4040,7 @@ public sealed class BattleSession
             case 1: OpenList(1, member); break;
             case 2: OpenList(2, member); break;
             case 3: ExecuteAction(BattleActionKind.Guard); break;
+            case 5: OpenPlaces(member); break;
         }
     }
 
@@ -4046,7 +4063,81 @@ public sealed class BattleSession
     /// The AP a menu command spends (keyCmdApGet, the table at 0xa43ee0 for commands 0x14 to 0x19): an ether 4, an item 3,
     /// a guard 2, an A.G.W.S. 4, a move 2, two items at once 6.
     /// </summary>
-    private const int EtherAp = 4, ItemAp = 3, GuardAp = 2, DoubleItemAp = 6;
+    private const int EtherAp = 4, ItemAp = 3, GuardAp = 2, MoveAp = 2, DoubleItemAp = 6;
+
+    /// <summary>
+    /// The places a party member may move to (curPosProcInit with 6): the party's places 1 to 6 (0xa3d7e0), each only if
+    /// it neighbours the member's own (calcMoveChk's table at 0xa3d86c, which an enemy or an A.G.W.S. skips) and no unit
+    /// stands there.
+    /// </summary>
+    private List<int> MoveChoices(BattleCombatant member)
+    {
+        var choices = new List<int>();
+        bool free = _enemies.Contains(member) || ((member.Record?.Flags ?? 0) & 0x40) != 0;
+        int from = Math.Abs(member.Place);
+        for (int place = 1; place <= 6; place++)
+        {
+            if (!free && (from >= PlaceNeighbours.Length || !PlaceNeighbours[from].Contains(place))) continue;
+            if (_party.Concat(_enemies).Any(unit => Math.Abs(unit.Place) == place)) continue;
+            if (_places != null && place < _places.Length) choices.Add(place);
+        }
+        return choices;
+    }
+
+    /// <summary>Each of the party's places' neighbours, the places a member there may move to (calcMoveChk's table at 0xa3d86c).</summary>
+    private static readonly int[][] PlaceNeighbours =
+    {
+        Array.Empty<int>(), new[] { 2, 4, 5 }, new[] { 1, 3, 4, 5, 6 }, new[] { 2, 5, 6 }, new[] { 1, 2, 5 }, new[] { 1, 2, 3, 4, 6 }, new[] { 2, 3, 5 },
+    };
+
+    /// <summary>Whether MOVE's place cursor is choosing where the member goes (manInput's state 0xe).</summary>
+    private bool _placing;
+    private readonly List<int> _placeChoices = new();
+    private int _placeAt;
+
+    /// <summary>Whether MOVE's place cursor is up.</summary>
+    public bool PlaceOpen => _placing;
+
+    /// <summary>The place MOVE's cursor stands on, in the battle's own space, for the floor marker; null when it is not up.</summary>
+    public Vector3? MarkedPlace => _placing && _places != null && _placeAt < _placeChoices.Count
+        ? new Vector3(-_places[_placeChoices[_placeAt]].X, 0f, _places[_placeChoices[_placeAt]].Z) : null;
+
+    /// <summary>Opens MOVE's place cursor on the first free place (curPosProcInit 6), the camera on it (event 0xc).</summary>
+    private void OpenPlaces(BattleCombatant member)
+    {
+        _placeChoices.Clear();
+        _placeChoices.AddRange(MoveChoices(member));
+        if (_placeChoices.Count == 0) return;
+        (_placing, _placeAt) = (true, 0);
+        CameraEvent(0xc, member, _placeChoices[0]);
+    }
+
+    /// <summary>Steps MOVE's cursor to the next free place (curPosProc), with the system's sound 0xa, the camera following (event 0xc).</summary>
+    public void PlaceMove(int step)
+    {
+        if (!_placing || _placeChoices.Count < 2 || ActivePartyMember() is not { } member) return;
+        _placeAt = ((_placeAt + step) % _placeChoices.Count + _placeChoices.Count) % _placeChoices.Count;
+        _sounds.Add(SoundTarget);
+        CameraEvent(0xc, member, _placeChoices[_placeAt]);
+    }
+
+    /// <summary>The circle moves the member to the cursor's place (command 0x18), with the system's sound 1.</summary>
+    public void PlaceTake()
+    {
+        if (!_placing) return;
+        _placing = false;
+        _sounds.Add(SoundTaken);
+        ExecuteAction(BattleActionKind.Move, _placeChoices[_placeAt]);
+    }
+
+    /// <summary>The cross backs out of MOVE to the battle menu (manInput's state 2), with the system's sound 2.</summary>
+    public void PlaceBack()
+    {
+        if (!_placing) return;
+        _placing = false;
+        _sounds.Add(SoundCross);
+        OpenMenu();
+    }
 
     /// <summary>Spends a command's AP (calcAp with its cost negated): a unit with less than the cost spends none.</summary>
     private static void SpendAp(BattleCombatant unit, int cost)
@@ -4306,8 +4397,9 @@ public sealed class BattleSession
     private bool MenuRowOpen(BattleCombatant member, int result) => result switch
     {
         1 => !Holds(member, 1, 0x1000) && _state != null && member.CharacterId > 0 && _state.Vitals(member.CharacterId).Ethers.Count > 0,
-        2 => _state != null && Enumerable.Range(1, 34).Any(item => _state.ItemCount(item) > 0),
+        2 => _state != null && Enumerable.Range(1, 34).Any(item => _state.ItemCount(item) > 0) && ((member.Record?.Flags ?? 0) & 0x40) == 0,
         3 => true,
+        5 => MoveChoices(member).Count > 0,
         _ => false,
     };
 

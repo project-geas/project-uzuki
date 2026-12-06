@@ -1668,10 +1668,11 @@ public sealed class FieldMapState
     /// square a unit wide on the floor, a hundredth above it, drawn from the cursor sheet's corner, turned a degree further
     /// each frame.
     /// </summary>
-    public void MarkBattleUnit(int? unit)
+    /// <param name="place">Instead of a unit, a place in the battle's own space (MOVE's place cursor, curPosProc).</param>
+    public void MarkBattleUnit(int? unit, Vector3? place = null)
     {
         if (_portableField == null) return;
-        bool shown = unit is { } at && at >= 0 && at < _battleUnits.Count && _battleUnits[at] is { } held && _portableField.HasActor(held.Actor);
+        bool shown = place != null || unit is { } at && at >= 0 && at < _battleUnits.Count && _battleUnits[at] is { } held && _portableField.HasActor(held.Actor);
         if (!shown)
         {
             if (_portableField.HasActor(MarkerActor)) _portableField.SetActorVisible(MarkerActor, false);
@@ -1702,11 +1703,16 @@ public sealed class FieldMapState
                 || !_portableField.AddActor(MarkerActor, _portableField.LoadedModels - 1, Vector3.Zero)) return;
             _battleActors.Add(MarkerActor);
         }
-        var target = _battleUnits[unit!.Value]!.Value;
         float turn = _markerTurn++ % 360 * MathF.PI / 180f;
-        var place = _portableField.ActorPosition(target.Actor) + new Vector3(0f, 0.01f, 0f);
+        Vector3 spot;
+        if (place is { } battleSpot)
+        {
+            var (centre, toward) = BattleFrame();
+            spot = centre + toward * battleSpot.X + new Vector3(toward.Z, 0f, -toward.X) * battleSpot.Z;
+        }
+        else spot = _portableField.ActorPosition(_battleUnits[unit!.Value]!.Value.Actor);
         var basis = System.Numerics.Matrix4x4.CreateRotationY(turn);
-        _portableField.SetActorBasisTransform(MarkerActor, place, basis);
+        _portableField.SetActorBasisTransform(MarkerActor, spot + new Vector3(0f, 0.01f, 0f), basis);
         _portableField.SetActorVisible(MarkerActor, true);
     }
 
