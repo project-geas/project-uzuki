@@ -206,7 +206,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 71 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
+    || RetailInstallation.Schema != 118 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree
@@ -237,7 +237,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
 // operands; registers with bit 15) sets r1 to 2, branches on it, calls a subroutine that positions the camera, selects
 // through ONGO, waits three ticks and shows a message, then ends.
 {
-    var program = new List<ushort>();
+    List<ushort> program = new();
     void Code(params int[] words) { foreach (int word in words) program.Add((ushort)word); }
     Code(7, 0x8001, 2);                // 0x00 RSET r1, 2
     Code(4, 0x8001, 0, 2, 0x16);       // 0x06 BRA r1 EQ 2 -> 0x16
@@ -255,7 +255,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     byte[] image = new byte[program.Count * 2];
     for (int index = 0; index < program.Count; index++) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(index * 2), program[index]);
     var flows = ThinkTranslation.Translate("probe", image, new[] { ("main", 0) });
-    var registers = new int[8];
+    int[] registers = new int[8];
     var calls = new List<string>();
     int Value(int raw) => (raw & 0x8000) != 0 ? registers[raw & 0x3fff] : ((raw & 0x7fff) ^ 0x4000) - 0x4000;
     var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
