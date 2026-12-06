@@ -155,6 +155,10 @@ public sealed class BattleSession
             // RRRND rolls from zero to its bound inclusive (the overlay's rnd: xglSRand() % (bound + 1)), so a program
             // that counts down its table before rolling can pick its last entry.
             natives["think/RRRND(II)V"] = (_, call) => Set(call.Ints[0], battle.Dice.Next(Math.Max(0, Value(call.Ints[1])) + 1));
+            // HP_PER_GET (cmdHpPerGet): a unit's HP as a share of its most, in hundredths (calcUP's 0x34 × 100 / 0x0).
+            // The menu's camera (event 0x12) turns to a member's pinch close-up under 20.
+            natives["think/HP_PER_GET(II)V"] = (_, call) =>
+                Set(call.Ints[0], battle.UnitOf(Value(call.Ints[1])) is { MaxHp: > 0 } unit ? unit.Hp * 100 / unit.MaxHp : 0);
             using var document = JsonDocument.Parse(flows);
             Script = new SceneScript(document.RootElement, natives);
         }
@@ -3588,18 +3592,20 @@ public sealed class BattleSession
         // target's first null point raised by its size (curMove2Pos: 1 for a unit smaller than 3, none for 3, 2.5 for a
         // larger one); its six frames turn a frame every four. The longplay's stands over the Drone's back.
         MarkedUnit = target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var marked ? marked : null;
-        if (target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var aimed
+        // While the battle menu is open the enemy cursor's object draws none of its parts (manInput marks the member's
+        // object with 0x4 as the menu opens): the longplay's menu at 2341.5 s shows no target name.
+        if (target != null && mapOpen && !entering && !_menuOpen && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
         // over Shion's head while her commands are up (884.5 s).
-        if (target != null && mapOpen && !entering && active != null && UnitIndex(active) is >= 0 and var acting
+        if (target != null && mapOpen && !entering && !_menuOpen && active != null && UnitIndex(active) is >= 0 and var acting
             && targetScreen?.Invoke(acting, 1.3f) is { } over)
             Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
-        if (target != null && mapOpen && !entering)
+        if (target != null && mapOpen && !entering && !_menuOpen)
         {
             Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
@@ -3893,14 +3899,16 @@ public sealed class BattleSession
 
     /// <summary>
     /// Opens the battle menu for the member choosing (manInput's state 2: menuOpenBat, with the system's sound 7), its
-    /// cursor on the first row.
+    /// cursor on the first row, and turns the camera to the member (camEventExec, event 0x12): the longplay's menu at
+    /// 2341.5 s shows Shion close.
     /// </summary>
     public void OpenMenu()
     {
-        if (!_active || Busy || ActivePartyMember() == null) return;
+        if (!_active || Busy || ActivePartyMember() is not { } member) return;
         EndCombo();
         (_menuOpen, _menuRow, _menuStep, _menuUnfold) = (true, 0, 0, 0);
         _sounds.Add(7);
+        CameraEvent(0x12, member);
     }
 
     /// <summary>Closes the battle menu (menuCloseBat, the system's sound 8).</summary>
@@ -3922,12 +3930,16 @@ public sealed class BattleSession
         _sounds.Add(3);
     }
 
-    /// <summary>The cross backs out of the menu to the command list (menuBatObjFree's sound 2, then menuCloseBat).</summary>
+    /// <summary>
+    /// The cross backs out of the menu to the command list (menuBatObjFree's sound 2, then menuCloseBat), and the turn's
+    /// camera comes back (camEventTurnStartSet: event 6, the member and its target).
+    /// </summary>
     public void MenuBack()
     {
         if (!_menuOpen) return;
         _sounds.Add(SoundCross);
         CloseMenu();
+        if (ActivePartyMember() is { } member) CameraEvent(6, member, 0, CurrentTarget());
     }
 
     /// <summary>
@@ -3942,6 +3954,9 @@ public sealed class BattleSession
         if (!MenuRowOpen(member, result)) { _sounds.Add(SoundRefused); return; }
         _sounds.Add(SoundTaken);
         CloseMenu();
+        // manInput gives each choice its camera (camEventExec): 0xd the ethers, 0xe the items, 0xf a guard, 0x10 the
+        // A.G.W.S., 0x11 a move.
+        CameraEvent(result switch { 1 => 0xd, 2 => 0xe, 3 => 0xf, 4 => 0x10, _ => 0x11 }, member);
         switch (result)
         {
             case 1: ExecuteAction(BattleActionKind.Ether); break;
