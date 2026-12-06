@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 105;
+    public const int Schema = 106;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -497,14 +497,17 @@ public sealed class RetailInstallation
 
                 progress("Rendering the system sounds with the game's sound driver…");
                 byte[] libsd = disc.ReadFile("IOP/LIBSD.IRX"), ssd = disc.ReadFile("IOP/SSD.IRX");
-                byte[] bank = data.Read("sound/sed/REGIST.SWD"), sequences = data.Read("sound/sed/REGIST.SED");
-                foreach (var (number, asset) in SystemSounds.Title)
+                byte[] bank = data.Read(SystemSounds.SystemSet + ".SWD"), sequences = data.Read(SystemSounds.SystemSet + ".SED");
+                foreach (int number in SystemSounds.Numbers(sequences))
                 {
                     byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, bank, sequences, number);
-                    if (wav.Length == 0) throw new InvalidDataException($"System sound {number} is silent.");
+                    if (wav.Length == 0) continue;
+                    string asset = SystemSounds.SystemAsset(number);
                     File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
                     files[asset] = asset + ".wav";
                 }
+                foreach (int number in SystemSounds.Title)
+                    if (!files.ContainsKey(SystemSounds.SystemAsset(number))) throw new InvalidDataException($"System sound {number} is silent.");
                 byte[] fieldBank = data.Read(SystemSounds.FieldSet + ".SWD"), fieldSequences = data.Read(SystemSounds.FieldSet + ".SED");
                 foreach (int number in SystemSounds.Numbers(fieldSequences))
                 {

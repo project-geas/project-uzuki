@@ -61,9 +61,9 @@ public sealed class RetailCatalog : IDisposable
             _discPath = cliDiscPath.Length > 0 ? cliDiscPath : (string?)manifest["disc_path"] ?? Path.Combine(root, "disc.iso");
 
             SystemFont = RetailFontMetrics.Read(JsonNode.Parse(File.ReadAllText(Asset("system_font_metrics")))!.AsObject());
-            SoundConfirmWav = File.ReadAllBytes(Asset("sound_confirm"));
-            SoundMoveWav = File.ReadAllBytes(Asset("sound_move"));
-            SoundPauseWav = File.ReadAllBytes(Asset("sound_pause"));
+            SoundConfirmWav = SystemSound(1);
+            SoundMoveWav = SystemSound(3);
+            SoundPauseWav = SystemSound(4);
             _openingMoviePaths = new[] { Asset("movie_prologue"), Asset("movie_opening") };
 
             var scenes = new string[RetailInstallation.OpeningScenes.Length];
@@ -131,6 +131,17 @@ public sealed class RetailCatalog : IDisposable
     }
 
     private readonly Dictionary<int, byte[]> _fieldSounds = new();
+
+    /// <summary>The system set's sound <paramref name="number"/> as the game's own driver plays it; empty when it has none.</summary>
+    public byte[] SystemSound(int number)
+    {
+        string name = Installation.SystemSounds.SystemAsset(number);
+        if (!_assets.ContainsKey(name)) return Array.Empty<byte>();
+        if (!_systemSounds.TryGetValue(number, out var wav)) _systemSounds[number] = wav = File.ReadAllBytes(Asset(name));
+        return wav;
+    }
+
+    private readonly Dictionary<int, byte[]> _systemSounds = new();
 
     /// <summary>Resolves an installed asset, rejecting it unless its SHA-256 digest matches the manifest.</summary>
     public string Asset(string name)

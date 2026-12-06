@@ -2852,10 +2852,9 @@ public sealed class FieldMapState
         if (_catalog == null || _catalog.SoundMoveWav.Length == 0) return;
         _audio ??= _audioProvider?.Invoke();
         if (_audio == null) return;
-        // The id names the set (its high half: 0 the system's, 1 the field's REGISTCF) and the sound in it. The field's set
-        // is the game's own; of the system's, the title's sounds stand for the rest.
-        var wav = (id >> 16) == 1 && _catalog.FieldSound(id & 0xffff) is { Length: > 0 } field ? field
-            : (id & 0xffff) switch { 1 => _catalog.SoundConfirmWav, 4 => _catalog.SoundPauseWav, _ => (id & 1) == 0 ? _catalog.SoundConfirmWav : _catalog.SoundMoveWav };
+        // The id names the set (its high half: 0 the system's REGIST, 1 the field's REGISTCF) and the sound in it.
+        var wav = (id >> 16) == 1 ? _catalog.FieldSound(id & 0xffff) : _catalog.SystemSound(id & 0xffff);
+        if (wav.Length == 0) return;
         float linear = Math.Clamp(volume / 127f, 0.05f, 1f);
         // Each sound plays in its own voice, as the driver's do: a shot does not cut off the aim's sound.
         _audio.PlayWav($"sfx{id}", wav, 20f * MathF.Log10(linear));

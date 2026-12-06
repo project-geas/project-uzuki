@@ -633,6 +633,22 @@ public sealed class BattleSession
     private readonly List<(int Unit, int Motion, bool Loop)> _faces = new();
 
     /// <summary>The face motions started since the last call, each a unit's number, the motion's and whether it loops.</summary>
+    /// <summary>
+    /// The system set's sounds the battle has played since the last take (sndSysSePlay), in order: 1 a command key
+    /// taken, 2 the cross, 5 a key refused, 0xa the target cursor moving, 0x1d an ether's cast, 0x1e a special's
+    /// charge, 0x21 to 0x23 an enemy falling and 0x25 the battle starting.
+    /// </summary>
+    public IReadOnlyList<int> TakeSounds()
+    {
+        var taken = _sounds.ToArray();
+        _sounds.Clear();
+        return taken;
+    }
+
+    private readonly List<int> _sounds = new();
+
+    private const int SoundTaken = 1, SoundCross = 2, SoundRefused = 5, SoundTarget = 0xa, SoundEtherCast = 0x1d, SoundSpecialCharge = 0x1e, SoundStart = 0x25;
+
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
     {
         var taken = _faces.ToArray();
@@ -1012,7 +1028,9 @@ public sealed class BattleSession
     {
         if (_comboOpen is not { } actor || !_active) return;
         int technique = ComboTechnique(actor, _comboKeys.Append(key).ToList());
-        if (technique == 0 || actor.Ap < TechniqueAp || (_comboTarget ?? CurrentTarget()) is not { } target) return;
+        // manInput: a command key its AP pays for plays the system's sound 1, one it cannot pays 5 (keyCmdApGet).
+        if (technique == 0 || actor.Ap < TechniqueAp || (_comboTarget ?? CurrentTarget()) is not { } target) { _sounds.Add(SoundRefused); return; }
+        _sounds.Add(SoundTaken);
         _comboKeys.Add(key);
         actor.Ap -= TechniqueAp;
         var slot = CurrentEventSlot;
@@ -1036,6 +1054,8 @@ public sealed class BattleSession
     public void EndCombo()
     {
         if (_comboOpen is not { } actor) return;
+        // manInput: the cross (pad 0x40) ends the keys with the system's sound 2.
+        _sounds.Add(SoundCross);
         _comboOpen = null;
         _comboKeys.Clear();
         ShowFalls(actor, _comboTechnique);
@@ -1107,6 +1127,7 @@ public sealed class BattleSession
             {
                 Play(actor, SpecialChargeMotion);
                 Face(actor, 54);
+                _sounds.Add(SoundSpecialCharge);
                 if (UnitIndex(actor) is >= 0 and var charging && _catalog?.Decoration(actor.CharacterId, 1) is > 0 and var decoration)
                     StartEffect(decoration, charging, charging);
             }));
@@ -1193,6 +1214,13 @@ public sealed class BattleSession
         {
             Play(target, 6);
             if (_enemies.Contains(target) && UnitIndex(target) is >= 0 and var falls) StartEffect(DeathEffect(target), falls, falls);
+            // unitCmdDead: an enemy (its object's 0x40, set by unitCreate) falls with the system's sound 0x23 when its
+            // record's 0x1c holds 0x1000, 0x22 when it holds 0x2000, and 0x21 otherwise.
+            if (_enemies.Contains(target) && _state?.Units is { } units)
+            {
+                int kind = units.Field(target.CharacterId, 0x1c, 2);
+                _sounds.Add((kind & 0x1000) != 0 ? 0x23 : (kind & 0x2000) != 0 ? 0x22 : 0x21);
+            }
             if (pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
             _falling.Add((target, frames));
         }));
@@ -1852,6 +1880,9 @@ public sealed class BattleSession
         // The status panels come up on a slot of the four at random (menuStatDispCreate's menuTimeSet(rnd(3))).
         SetEventSlot(Dice.Next(4));
         _entryFrames = EntryFrames;
+        // entryPhase00 opens the battle with the system's sound 0x25.
+        _sounds.Clear();
+        _sounds.Add(SoundStart);
         // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
         _entering.Clear();
         var entryModels = _catalog?.BattleModels();
@@ -1901,7 +1932,8 @@ public sealed class BattleSession
         for (int i = 1; i <= _enemies.Count; i++)
         {
             int next = (_targetIndex + i) % _enemies.Count;
-            if (_enemies[next].Alive) { _targetIndex = next; Refresh(); return; }
+            // curSel: the cursor moving to another target plays the system's sound 0xa.
+            if (_enemies[next].Alive) { if (next != _targetIndex) _sounds.Add(SoundTarget); _targetIndex = next; Refresh(); return; }
         }
     }
 
@@ -1940,6 +1972,7 @@ public sealed class BattleSession
         {
             case BattleActionKind.Attack:
             {
+                _sounds.Add(SoundTaken);
                 // The command list's first row is the member's first technique slot.
                 int technique = Technique(actor, 0);
                 int damage = RetailDamage(actor, target, technique)
@@ -1956,7 +1989,8 @@ public sealed class BattleSession
             case BattleActionKind.Tech:
             {
                 // A command costs the AP keyCmdApGet gives it: 2 for each of the command keys (its table at 0xa3d4f8).
-                if (actor.Ap < TechniqueAp) { _log = $"{actor.Name} needs {TechniqueAp} AP to use a Tech Attack."; Refresh(); return; }
+                if (actor.Ap < TechniqueAp) { _sounds.Add(SoundRefused); _log = $"{actor.Name} needs {TechniqueAp} AP to use a Tech Attack."; Refresh(); return; }
+                _sounds.Add(SoundTaken);
                 actor.Ap -= TechniqueAp;
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
@@ -1981,7 +2015,10 @@ public sealed class BattleSession
                 int restoring = ether > 0 ? _state!.Units!.EtherTechnique(ether) : 0;
                 string named = ether > 0 && _state!.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
                 int cost = slot == BattleEventSlotKind.Skill ? 0 : restoring > 0 ? EpCost(actor, restoring) : 6;
-                if (actor.Ep < cost) { _log = $"{actor.Name} needs {cost} EP to cast an Ether."; Refresh(); return; }
+                if (actor.Ep < cost) { _sounds.Add(SoundRefused); _log = $"{actor.Name} needs {cost} EP to cast an Ether."; Refresh(); return; }
+                // An ether's cast (scenarioBatExecPhase20, a command of kind 2) opens with the system's sound 0x1d.
+                _sounds.Add(SoundTaken);
+                _sounds.Add(SoundEtherCast);
                 actor.Ep -= cost;
                 if (hurt != null)
                 {
@@ -2015,6 +2052,7 @@ public sealed class BattleSession
                 _log = actor.InAgws ? $"{actor.Name} boards AGWS frame (ATK +20, DEF +10)!" : $"{actor.Name} exits AGWS frame.";
                 break;
             case BattleActionKind.Guard:
+                _sounds.Add(SoundCross);
                 actor.Guarding = true;
                 actor.Ap = Math.Min(6, actor.Ap + 4);
                 actor.BoostGauge = Math.Min(3, actor.BoostGauge + 1);

@@ -14,7 +14,19 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public static class SystemSounds
 {
-    public static readonly (int Number, string Asset)[] Title = { (1, "sound_confirm"), (3, "sound_move"), (4, "sound_pause") };
+    /// <summary>
+    /// The resident system set every part of the game plays by its numbers (the battle's sndSysSePlay, the field's ids
+    /// under 0x10000): 1 a choice made, 2 one taken back, 3 the cursor moving, 4 the pause, 5 a choice refused, 0xa the
+    /// battle's target cursor, 0x1d a boosted unit's turn, 0x1e a special's charge, 0x21 to 0x23 a unit falling and
+    /// 0x25 the battle starting.
+    /// </summary>
+    public const string SystemSet = "sound/sed/REGIST";
+
+    /// <summary>The installed name of the system set's sound <paramref name="number"/>.</summary>
+    public static string SystemAsset(int number) => $"system_sound_{number}";
+
+    /// <summary>The system sounds the title needs (a choice, the cursor, the pause): the install fails without them.</summary>
+    public static readonly int[] Title = { 1, 3, 4 };
 
     /// <summary>
     /// The field's resident set, which the game loads as its set 1 (GameCFSoundReload): the sounds its units play by the

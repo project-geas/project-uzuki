@@ -286,6 +286,9 @@ public sealed class GameSession : IDisposable
             foreach (var (unit, motion, loop, weapon, pack) in Battle.TakeMotions()) _field.PlayBattleMotion(unit, motion, loop, weapon, pack);
             foreach (var (unit, motion, loop) in Battle.TakeFaces()) _field.PlayBattleFace(unit, motion, loop);
             foreach (var (effect, source, target, size) in Battle.TakeEffects()) _field.PlayBattleEffect(effect, source, target, size);
+            // Each system sound plays in its own voice, as the driver's do.
+            foreach (int number in Battle.TakeSounds())
+                if (_catalog.SystemSound(number) is { Length: > 0 } wav) _audio.PlayWav($"system{number}", wav);
             foreach (var (unit, shown) in Battle.TakeShown()) _field.ShowBattleUnit(unit, shown);
         }
         // An ended battle is left once it has shown its last action.
