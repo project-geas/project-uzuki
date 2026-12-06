@@ -4661,7 +4661,7 @@ public sealed class BattleSession
                 var tint = entry.Disabled ? grey : (System.Numerics.Vector4?)null;
                 screen.Text(entry.Name, left + ListNameIn, top, tint, edged: true);
                 // The cost or count in the slanted figures (eNumber), two places.
-                screen.Figures(RetailMenuScreen.Pad(entry.Value, 2), left + ListValueIn, top + ListValueDown, large: true, slant: ListFigureSlant, tint: tint);
+                screen.Figures(RetailMenuScreen.Pad(entry.Value, 2), left + ListValueIn, top + ListValueDown, large: true, tint: tint);
                 if (index == _listCursor) screen.Quad($"menu_arrow_{_statusFrame / 4 % 8}", left + ListArrowIn, top + ListArrowDown, 16, 16, System.Numerics.Vector4.One);
             }
         // More entries than the window holds: the gold marker at its foot turns (the longplay's at 19077 s).
@@ -4677,8 +4677,8 @@ public sealed class BattleSession
     }
 
     /// <summary>Where a list's words stand in its window, measured from the longplay's Items List (19077 s).</summary>
-    private const float ListTitleIn = 6, ListTitleUp = 14, ListRowDown = 3, ListPitch = 24, ListNameIn = 19, ListValueIn = 192, ListValueDown = 3,
-        ListFigureSlant = 1.5f, ListArrowIn = 3, ListArrowDown = 4, ListMarkerIn = 18, ListMarkerUp = 14;
+    private const float ListTitleIn = 6, ListTitleUp = 14, ListRowDown = 3, ListPitch = 24, ListNameIn = 19, ListValueIn = 196, ListValueDown = 3,
+        ListArrowIn = 3, ListArrowDown = 4, ListMarkerIn = 18, ListMarkerUp = 14;
 
     /// <summary>
     /// Whether a member may take a menu row (menuCmdExecChk): ETHER while group 1's 0x1000 does not hold it and it knows an
