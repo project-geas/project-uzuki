@@ -684,14 +684,82 @@ public sealed class BattleSession
     }
 
     /// <summary>
-    /// The bank a technique's sounds come from (sndConvSpid for a command of kind 1): a unit's own technique the
-    /// index of its slot (dataNormIdxGet) and 3. A special's (group 2) and a back-pack weapon's (6) come from their
-    /// own banks, which are not played yet.
+    /// The bank a technique's sounds come from (sndConvSpid for a command of kind 1): a special (group 2) its number
+    /// past its character's first special and 9 (dataSpecBaseGet: the _SP files), a back-pack weapon's technique (6) its
+    /// number past the character's first and 0x11 (dataBakpBaseGet: the _WP files), any other the index of its slot
+    /// (dataNormIdxGet) and 3.
     /// </summary>
     private int TechniqueSoundKind(BattleCombatant unit, int technique)
     {
-        if (technique <= 0 || _state?.Units is not { } units || units.TechniqueGroup(technique) is 2 or 4 or 5 or 6) return 0;
-        return Array.IndexOf(units.Techniques(unit.CharacterId), technique) + 3;
+        if (technique <= 0 || _state?.Units is not { } units) return 0;
+        return units.TechniqueGroup(technique) switch
+        {
+            2 => unit.CharacterId is >= 1 and < 8 ? technique - FirstSpecials[unit.CharacterId] + 9 : 0,
+            4 or 5 => 0,
+            6 => unit.CharacterId is 2 or 5 ? technique - (unit.CharacterId == 2 ? 749 : 773) + 0x11 : 0,
+            _ => Array.IndexOf(units.Techniques(unit.CharacterId), technique) + 3,
+        };
+    }
+
+    /// <summary>Each party character's first special (the battle overlay's table at 0xa3ea74).</summary>
+    private static readonly int[] FirstSpecials = { 0, 45, 53, 60, 68, 76, 83, 91 };
+
+    /// <summary>
+    /// The voices a party character may open (<c>_BST</c>) and close (<c>_BED</c>) a battle with, and when each may
+    /// play (dataSndStEdNameGet's tables at 0xa42878 and 0xa42990: a file per place, 1 to 8).
+    /// </summary>
+    private static readonly Dictionary<int, (string Start, int[] StartWhen, string End, int[] EndWhen)> BattleVoices = new()
+    {
+        [1] = ("cs_bst", new[] { 1, 1, 1, 1, 9 }, "cs_bed", new[] { 1, 1, 1, 7 }),
+        [2] = ("km_bst", new[] { 1, 1, 3, 6, 9 }, "km_bed", new[] { 1, 1, 3, 7, 8 }),
+        [3] = ("so_bst", new[] { 1, 1, 1, 2, 6, 10, 12, 9 }, "so_bed", new[] { 1, 1, 1, 7, 8 }),
+        [5] = ("z8_bst", new[] { 1, 1, 1, 11, 9 }, "z8_bed", new[] { 1, 1, 1, 7 }),
+        [6] = ("mo_bst", new[] { 1, 1, 1, 5, 11, 9 }, "mo_bed", new[] { 1, 1, 1, 4, 7 }),
+        [7] = ("jr_bst", new[] { 1, 1, 1, 12, 10, 9 }, "jr_bed", new[] { 1, 1, 1, 7 }),
+    };
+
+    /// <summary>
+    /// A member opens or closes the battle with a voice (entryPhase30/31 and 50/51): <paramref name="speaker"/> when it
+    /// can act and is a party character, else one such member at random (selectPL, a roll under one fewer than their
+    /// count). Of its voices, the first whose condition from 7 up holds plays alone; otherwise one of those whose
+    /// condition holds (dataSndStEdNum, the same roll). Conditions (dataSndStEdNumSub): 1 always, 2 KOS-MOS and 3 Shion
+    /// in the battle, 4 the speaker under group 7's 0x1 or 0x2, 5 MOMO knowing ether 0x2b or 0x2e, 8 a member fallen,
+    /// 9 a boss among the enemies (151 to 186), 10 to 12 enemy 0xa2, 0xaa or 0xac; 6 and 7 (a scenario count and
+    /// calcIdol2Chk) are not followed and never hold. The picks roll their own dice, not the battle's.
+    /// </summary>
+    private void BattleVoice(bool start, BattleCombatant? speaker)
+    {
+        if (speaker == null || !CanAct(speaker) || speaker.CharacterId is <= 0 or >= 8)
+        {
+            var able = _party.Where(member => CanAct(member) && member.CharacterId is > 0 and < 8).ToList();
+            speaker = able.Count > 0 ? able[Random.Shared.Next(Math.Max(1, able.Count - 1))] : null;
+        }
+        if (speaker == null || !BattleVoices.TryGetValue(speaker.CharacterId, out var voices)) return;
+        var (name, when) = start ? (voices.Start, voices.StartWhen) : (voices.End, voices.EndWhen);
+        bool Met(int condition) => condition switch
+        {
+            1 => true,
+            2 => _party.Any(member => member.CharacterId == 2),
+            3 => _party.Any(member => member.CharacterId == 3),
+            4 => Holds(speaker, 7, 0x2) || Holds(speaker, 7, 0x1),
+            5 => _state != null && (_state.Vitals(6).Ethers.Contains(0x2b) || _state.Vitals(6).Ethers.Contains(0x2e)),
+            8 => _party.Any(member => !member.Alive),
+            9 => _enemies.Any(enemy => enemy.CharacterId is >= 151 and < 187),
+            10 => _enemies.Any(enemy => enemy.CharacterId == 0xa2),
+            11 => _enemies.Any(enemy => enemy.CharacterId == 0xaa),
+            12 => _enemies.Any(enemy => enemy.CharacterId == 0xac),
+            _ => false,
+        };
+        var held = new List<int>();
+        int chosen = 0;
+        for (int place = 0; place < when.Length && chosen == 0; place++)
+            if (Met(when[place]))
+            {
+                if (when[place] >= 7) chosen = place + 1;
+                else held.Add(place + 1);
+            }
+        if (chosen == 0 && held.Count > 0) chosen = held[Random.Shared.Next(Math.Max(1, held.Count - 1))];
+        if (chosen > 0) _unitSounds.Add((name + chosen, 0, 1));
     }
 
     /// <summary>
@@ -1955,6 +2023,7 @@ public sealed class BattleSession
         _sounds.Clear();
         _unitSounds.Clear();
         _sounds.Add(SoundStart);
+        BattleVoice(start: true, null);
         // Each member enters in its pack's motion 35 and then stands (unitCmdBtst, the command dataUnitFileLoad2 gives).
         _entering.Clear();
         var entryModels = _catalog?.BattleModels();
@@ -2209,6 +2278,8 @@ public sealed class BattleSession
             _shows.Enqueue((5, actor, 0, null, pose > 0 ? pose : 120, () =>
             {
                 _victory = true;
+                // The last unit to act (lastUnitGet) speaks first.
+                BattleVoice(start: false, actor);
                 foreach (var member in _party) if (member.Alive) { Play(member, 36); Face(member, 57); }
             }));
             _comboOpen = null;
@@ -2861,6 +2932,9 @@ public sealed class BattleSession
             ResetStatus(unit, 7, 0x4);
             if (hp == 0) continue;
             unit.Hp = Math.Min(unit.MaxHp, hp);
+            // unitCmdWake: the raised unit stands in its motion 37 with its damage bank's sound 5.
+            Play(unit, 37);
+            UnitSound(unit, 2, 5);
             _log += $"\n{unit.Name} is revived ({unit.Hp} HP).";
         }
     }
