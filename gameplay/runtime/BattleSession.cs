@@ -923,7 +923,7 @@ public sealed class BattleSession
             _moves.Add((index, leap.Hovers ? spot : spot with { Y = LeapGravity * step * (steps - step) * 0.5f }));
             if (frame < leap.Flight) continue;
             if (leap.Home) _standing.Remove(leap.Unit); else _standing[leap.Unit] = leap.To;
-            if (leap.Home) Play(leap.Unit, 1, loop: true); else if (!leap.Hovers) Play(leap.Unit, 17);
+            if (leap.Home) Play(leap.Unit, StandMotion(leap.Unit), loop: true); else if (!leap.Hovers) Play(leap.Unit, 17);
             _leaps.RemoveAt(at);
         }
     }
@@ -949,6 +949,13 @@ public sealed class BattleSession
         _turns.Clear();
         return taken;
     }
+
+    /// <summary>
+    /// The motion a unit stands in (unitMotStandSet): 0x1d while it guards (its object's 0x800), 2 for a member under a
+    /// fifth of its HP (calcIdol2Chk, which spares the enemies), and otherwise 1.
+    /// </summary>
+    /// <remarks>The overlay keeps a pinched member in 1 when its object's 0x8 is set and its motion is not 0x1c or 0x23; that flag is not kept here.</remarks>
+    private int StandMotion(BattleCombatant unit) => unit.Guarding ? 0x1d : _party.Contains(unit) && unit.Hp < unit.MaxHp / 5 ? 2 : 1;
 
     private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0, string? pack = null)
     {
@@ -1423,7 +1430,7 @@ public sealed class BattleSession
         _shows.Enqueue((1, actor, technique, null, 30, () =>
         {
             if (UnitIndex(actor) is >= 0 and var returning) _turns.Add((returning, -1));
-            if (!_leaps.Any(leap => leap.Unit == actor)) Play(actor, 1, loop: true);
+            if (!_leaps.Any(leap => leap.Unit == actor)) Play(actor, StandMotion(actor), loop: true);
             Face(actor, 53);
             _comboMember = null;
         }));
@@ -1464,7 +1471,7 @@ public sealed class BattleSession
                 var (x, z) = _places[-unit.Place];
                 _moves.Add((thrown, new Vector3(-x, 0f, z)));
             }
-            if (unit.Alive) Play(unit, 1, loop: true);
+            if (unit.Alive) Play(unit, StandMotion(unit), loop: true);
             // Face 0x35, or 0x37 for a unit asleep (group 1's 0x2000).
             Face(unit, Holds(unit, 1, 0x2000) ? 55 : 53);
         }
@@ -2253,6 +2260,12 @@ public sealed class BattleSession
                 // its AP and gives nothing back.
                 actor.Guarding = true;
                 SpendAp(actor, GuardAp);
+                // It plays its guard (motion 0x1b) through, then stands in its guarding stand (unitMotStandSet's 0x1d).
+                Play(actor, 0x1b);
+                if (_catalog?.BattleModels() is { } guardModels && actor.CharacterId > 0 && actor.CharacterId < guardModels.Length
+                    && _catalog.BattleMotionTiming(guardModels[actor.CharacterId], 0x1b) is { } guardTiming)
+                    _recovering[actor] = (guardTiming.Frames * 2, false, 0, 0);
+                else Play(actor, StandMotion(actor), loop: true);
                 _log = $"{actor.Name} guards.";
                 break;
             case BattleActionKind.Item:
