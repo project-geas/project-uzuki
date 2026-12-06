@@ -995,7 +995,7 @@ public sealed class FieldMenuSession
         screen.Letters("Lv", dx + 203, y + 5);
         screen.Figures(RetailMenuScreen.Pad(v.Level, 2), dx + 228, y + 5, large: true);
         // The leading member's mark, left of the HP.
-        if (character == _state.LeaderMember) screen.Quad("menu_leader", dx + 100, y + 32, 36, 23, white);
+        if (character == _state.LeaderMember) screen.Quad("menu_leader", dx + 101, y + 33, 32, 24, white);
         screen.Letters("Hp", dx + 136, y + 31);
         screen.Figures($"{RetailMenuScreen.Pad(v.Hp, 4)}/{RetailMenuScreen.Pad(v.MaxHp, 4)}", dx + 162, y + 33);
         screen.Letters("Ep", dx + 136, y + 45);
@@ -1282,8 +1282,8 @@ public sealed class FieldMenuSession
             PointsBand(screen, text.Points[band], points[band], 263, 125 + 28 * band, 249, 275, 28);
         if (members.Count > 1)
         {
-            screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
-            screen.Quad("menu_tab_r1", 476, 213, 28, 20, white);
+            screen.Quad("menu_tab_l1", 7, 213, 29, 20, white);
+            screen.Quad("menu_tab_r1", 476, 213, 29, 20, white);
         }
         screen.Quad("", 289, 212, 100, 15, RetailMenuScreen.TitleColour);
         screen.Letters("Menu", 273, 212);
@@ -1403,8 +1403,8 @@ public sealed class FieldMenuSession
         {
             if (members.Count > 1)
             {
-                screen.Quad("menu_tab_l1", 8, 140, 28, 20, white);
-                screen.Quad("menu_tab_r1", 476, 140, 28, 20, white);
+                screen.Quad("menu_tab_l1", 7, 140, 29, 20, white);
+                screen.Quad("menu_tab_r1", 476, 140, 29, 20, white);
             }
             screen.Quad("", 330, 179, 152, 15, RetailMenuScreen.TitleColour);
             screen.Letters("Menu", 300, 179);
@@ -1651,8 +1651,8 @@ public sealed class FieldMenuSession
             screen.Offset = Vector2.Zero;
             if (members.Count > 1)
             {
-                screen.Quad("menu_tab_l1", 8, 213, 28, 20, white);
-                screen.Quad("menu_tab_r1", 477, 213, 28, 20, white);
+                screen.Quad("menu_tab_l1", 7, 213, 29, 20, white);
+                screen.Quad("menu_tab_r1", 477, 213, 29, 20, white);
             }
             string help = _etherCursor < text.Help.Length ? text.Help[_etherCursor] : "";
             HelpPanel(screen, _etherCursor == 0 ? help + v.Name + text.HelpEnd : help);

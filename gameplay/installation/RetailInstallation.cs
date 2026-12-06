@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 120;
+    public const int Schema = 121;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1489,12 +1489,13 @@ public sealed class RetailInstallation
         var icon = new (int X, int Y)[] { (896, 0), (916, 0), (936, 0), (956, 0), (896, 24), (916, 24), (936, 24), (976, 24), (976, 0), (996, 0) };
         for (int entry = 0; entry < icon.Length; entry++) yield return ($"menu_save_face_{entry}", Cut(icons, icon[entry].X, icon[entry].Y, 20, 24));
         // The field menu's cursor, an orange point aimed right in eight frames 16 apart from 0, 192, and the mark beside
-        // the leading member's HP, 36 by 23 at 208, 231.
+        // the leading member's HP: sprite table 3 (0x36cd30) entry 43, 32 by 24 at 209, 232 in its own palette 0xfdf00
+        // (the sheet's byte 0x37c00).
         for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
-        yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
-        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 28 by 20.
-        yield return ("menu_tab_l1", Cut(light, 161, 60, 28, 20));
-        yield return ("menu_tab_r1", Cut(light, 160, 20, 28, 20));
+        yield return ("menu_leader", Cut(Decode(0x37c00), 209, 232, 32, 24));
+        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 29 by 20 (sprite table 1).
+        yield return ("menu_tab_l1", Cut(light, 160, 60, 29, 20));
+        yield return ("menu_tab_r1", Cut(light, 160, 20, 29, 20));
         // The controller's buttons, 22 by 24 from 0, 208: circle, square, triangle and cross.
         for (int button = 0; button < 4; button++) yield return ($"menu_button_{button}", Cut(light, 22 * button, 208, 22, 24));
         // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.
