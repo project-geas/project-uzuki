@@ -127,10 +127,14 @@ public sealed class EffectSimulation
                 _lines.Add(new Running(this, line, line.Parent >= 0 && line.Parent < slot.Lines.Count ? slot.Lines[line.Parent] : null));
             }
         }
-        for (int i = _lines.Count - 1; i >= 0; i--)
-            if (!_lines[i].Tick(_sprites)) _lines.RemoveAt(i);
-        // The lines run in the order they started, so the first light to reach a unit is the earliest line's.
-        _lights.Reverse();
+        // The lines run in the order they started (sefExecScheduler), so a line's parent makes its particles before the
+        // line looks for them: kos_bw01's bursts on the unit F·GSHOT reaches hang off a parent whose particles live one
+        // step, and stepped the other way round they found none (longplay 1463 s), and the first light to reach a unit
+        // is the earliest line's.
+        var ended = new List<Running>();
+        foreach (var running in _lines)
+            if (!running.Tick(_sprites)) ended.Add(running);
+        foreach (var running in ended) _lines.Remove(running);
     }
 
     /// <summary>
