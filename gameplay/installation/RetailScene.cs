@@ -59,8 +59,9 @@ public sealed class RetailScene
     /// <summary>
     /// The movies the place plays before its script runs, in the order the file names them: the names its
     /// <c>mpeg2</c>, <c>mpeg2_btl</c> and <c>mpeg2_nofade</c> commands give. Each plays
-    /// <c>data\movie\mpeg2\NAME.pss</c> (command_mpeg2_core, 0x24bff8); the three differ only in how the picture
-    /// fades. ev1032 plays 1003B2, the Hilbert effect's movie, before SCE01003B2.
+    /// <c>data\movie\mpeg2\NAME.pss</c> (command_mpeg2_core, 0x24bff8) the same way: GameMpeg2Play (0x2507c8) reads
+    /// the mode they pass only when the movie is skipped (movie_skip), and <c>mpeg2_btl</c> also sets the script's fade
+    /// state to 2 first (SCRIPT_fade). ev1032 plays 1003B2, the Hilbert effect's movie, before SCE01003B2.
     /// </summary>
     public IReadOnlyList<string> Movies { get; }
 

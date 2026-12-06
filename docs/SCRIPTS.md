@@ -34,7 +34,7 @@ The installed translation holds:
 
 `SceneScript` compiles each flow with the engine's `FlowProgram.Compile`. Effects, conditions and delays are bound once to delegates over the flow's slots and the scene's objects, and the shared `FlowRuntime` runs them.
 
-**An event's movies.** An event is run by its list, `scene/evNNNN.txt`, in order. Its `mpeg2`, `mpeg2_btl` and `mpeg2_nofade` commands each play `data\movie\mpeg2\NAME.pss` (`command_mpeg2_core`, 0x24bff8; the three differ only in how the picture fades), and its `script` command then starts the scene's script. 60 of the 181 events play a movie this way. Event 1032 plays 1003B2, the Hilbert effect's 107 s movie that the longplay shows from 2423 s to 2531 s, before SCE01003B2. The installer keeps each event's movies with its place, and `GameSession` plays them before it starts the script.
+**An event's movies.** An event is run by its list, `scene/evNNNN.txt`, in order. Its `mpeg2`, `mpeg2_btl` and `mpeg2_nofade` commands each play `data\movie\mpeg2\NAME.pss` (`command_mpeg2_core`, 0x24bff8), and all three play it the same way: `GameMpeg2Play` (0x2507c8) reads the mode they pass only when the movie is skipped, and `mpeg2_btl` also sets the script's fade state to 2 first. The US disc has no `.cap` caption files, which `GameMpeg2Play` would draw over the movie, so the subtitles are in the pictures, and its `script` command then starts the scene's script. 60 of the 181 events play a movie this way. Event 1032 plays 1003B2, the Hilbert effect's 107 s movie that the longplay shows from 2423 s to 2531 s, before SCE01003B2. The installer keeps each event's movies with its place, and `GameSession` plays them before it starts the script.
 
 Natives with behaviour so far:
 - `println` (no effect);
