@@ -2117,7 +2117,9 @@ public sealed class BattleSession
         return null;
     }
 
-    public void ExecuteAction(BattleActionKind action)
+    /// <param name="choice">The ether or item the player chose from its list, or 0 for the battle to choose.</param>
+    /// <param name="on">The unit the target cursor chose for it.</param>
+    public void ExecuteAction(BattleActionKind action, int choice = 0, BattleCombatant? on = null)
     {
         // A command while a combo waits for its next key ends that member's turn first.
         EndCombo();
@@ -2178,12 +2180,19 @@ public sealed class BattleSession
             case BattleActionKind.Ether:
             {
                 var hurt = _party.Where(p => p.Alive && p.Hp * 10 < p.MaxHp * 7).OrderBy(p => p.Hp).FirstOrDefault();
-                // The member's first learnt ether that restores HP, at what its technique takes (calcTakeEpGet) and
-                // restores (calcDmg's kind 1: ether attack × power).
-                int ether = hurt != null && _state?.Units is { } table && actor.Record != null
+                // The ether the list chose, on the unit the cursor chose; otherwise the member's first learnt ether that
+                // restores HP, at what its technique takes (calcTakeEpGet) and restores (calcDmg's kind 1: ether attack
+                // × power).
+                int ether = choice > 0 ? choice : hurt != null && _state?.Units is { } table && actor.Record != null
                     ? _state.Vitals(actor.CharacterId).Ethers.FirstOrDefault(e => table.Restores(table.EtherTechnique(e)))
                     : 0;
                 int restoring = ether > 0 ? _state!.Units!.EtherTechnique(ether) : 0;
+                if (choice > 0)
+                {
+                    bool restores = restoring > 0 && _state!.Units!.Restores(restoring);
+                    hurt = restores ? on ?? actor : null;
+                    if (!restores && on != null) target = on;
+                }
                 string named = ether > 0 && _state!.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1].Name : "Medica";
                 int cost = slot == BattleEventSlotKind.Skill ? 0 : restoring > 0 ? EpCost(actor, restoring) : 6;
                 if (actor.Ep < cost) { _sounds.Add(SoundRefused); _log = $"{actor.Name} needs {cost} EP to cast an Ether."; Refresh(); return; }
@@ -2209,9 +2218,11 @@ public sealed class BattleSession
                 }
                 else
                 {
-                    int damage = Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - target.EffectiveDefense / 4f) * critMult));
+                    int damage = (choice > 0 && restoring > 0 ? RetailDamage(actor, target, restoring) : null)
+                        ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - target.EffectiveDefense / 4f) * critMult));
                     Land(actor, target, damage);
-                    _log = $"{actor.Name} casts Spell Ray on {target.Name} for {damage} Ether damage!";
+                    if (etherBank > 0 && choice > 0) UnitSound(actor, etherBank, 2);
+                    _log = $"{actor.Name} casts {(choice > 0 ? named : "Spell Ray")} on {target.Name} for {damage} Ether damage!";
                 }
                 break;
             }
@@ -2235,7 +2246,15 @@ public sealed class BattleSession
                 _log = $"{actor.Name} guards, stocks AP, and charges Boost.";
                 break;
             case BattleActionKind.Item:
-                if (!TryUseBestItem(actor)) { _log = "No usable healing items in inventory."; Refresh(); return; }
+                // The item the list chose, on the unit the cursor chose (command 0x15); otherwise the one most needed.
+                if (choice > 0 && on != null && _state?.Units?.Item(choice) is { } chosenUse && _state.HasItem(choice, 1))
+                {
+                    _state.RemoveItem(choice, 1);
+                    int hp = on.Hp, ep = on.Ep;
+                    UseItem(on, chosenUse);
+                    _log = $"{actor.Name} uses {_catalog?.ItemName(0, choice) ?? $"item {choice}"} on {on.Name} (HP {on.Hp - hp:+#;-#;0}, EP {on.Ep - ep:+#;-#;0}).";
+                }
+                else if (!TryUseBestItem(actor)) { _log = "No usable healing items in inventory."; Refresh(); return; }
                 break;
             case BattleActionKind.Escape:
                 if ((_encounter.Mode & 8) != 0) { _log = "Cannot escape from this battle!"; Refresh(); return; }
@@ -3497,7 +3516,8 @@ public sealed class BattleSession
         // place's depth across and its distance down. The party's (side 0) stand in the lower half, from 76 below the map's
         // top, 128/12 across and 8 down for each unit of the place; the enemies' (side 1) in the upper half, 128/14 across
         // and 4 up for each unit, the triangle turned over. They are green (0xa468b0) while nothing ails them.
-        var target = CurrentTarget();
+        // The target cursor, while it chooses whom an ether or item is for, stands on that unit.
+        var target = _aimFor != 0 ? _aimed : CurrentTarget();
         (int X, int Y)? targetDot = null;
         if (_places != null && mapOpen)
         {
@@ -3594,18 +3614,18 @@ public sealed class BattleSession
         MarkedUnit = target != null && mapOpen && !entering && UnitIndex(target) is >= 0 and var marked ? marked : null;
         // While the battle menu is open the enemy cursor's object draws none of its parts (manInput marks the member's
         // object with 0x4 as the menu opens): the longplay's menu at 2341.5 s shows no target name.
-        if (target != null && mapOpen && !entering && !_menuOpen && UnitIndex(target) is >= 0 and var aimed
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && UnitIndex(target) is >= 0 and var aimed
             && targetScreen?.Invoke(aimed, UnitSize(UnitNumber(target)) switch { < 3 => 1f, 3 => 0f, _ => 2.5f }) is { } aim)
             Put($"battle_cursor_{_statusFrame / 4 % 6}", aim.X - 18, aim.Y - 50, 36, 50);
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
         // over Shion's head while her commands are up (884.5 s).
-        if (target != null && mapOpen && !entering && !_menuOpen && active != null && UnitIndex(active) is >= 0 and var acting
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && active != null && UnitIndex(active) is >= 0 and var acting
             && targetScreen?.Invoke(acting, 1.3f) is { } over)
             Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
-        if (target != null && mapOpen && !entering && !_menuOpen)
+        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0)
         {
             Put("battle_bar", 8, 92, 161, 24, new System.Numerics.Vector4(0f, 0f, 0f, BarShade), "mix");
             Put("battle_bar", 8, 92, 161, 24, BarTints[2], "add");
@@ -3625,6 +3645,8 @@ public sealed class BattleSession
             _statusNamed.Print(new[] { status.Name });
         }
         if (active != null && mapOpen && !entering && _menuOpen) Menu(active, Put);
+        // While a list or the target cursor is up the command list is not drawn (manInput's states 5 to 10).
+        else if (_list != 0 || _aimFor != 0) { }
         else if (active != null && mapOpen && !entering) Commands(active, Array.Empty<int>(), Put);
         // The list offers the steps after the keys pressed so far, as they are pressed, until none can follow: the
         // longplay's turns to Lightning Blast as the square goes in (941.9 s), while Knuckle still plays, and goes as
@@ -3661,6 +3683,7 @@ public sealed class BattleSession
         }
         if (_statusNamed != null) MessageWindow(_statusNamed, 1 << 20, true);
         if (Message is { Open: true } message) MessageWindow(message, _messageTyped, false);
+        if (_list != 0) ListWindows();
         ShowStatus(field);
     }
 
@@ -3959,11 +3982,241 @@ public sealed class BattleSession
         CameraEvent(result switch { 1 => 0xd, 2 => 0xe, 3 => 0xf, 4 => 0x10, _ => 0x11 }, member);
         switch (result)
         {
-            case 1: ExecuteAction(BattleActionKind.Ether); break;
-            case 2: ExecuteAction(BattleActionKind.Item); break;
+            case 1: OpenList(1, member); break;
+            case 2: OpenList(2, member); break;
             case 3: ExecuteAction(BattleActionKind.Guard); break;
         }
     }
+
+    /// <summary>An entry of the Ether or Items List (menuOpenEth, menuOpenItm): its name, its help's lines, whether the member may not take it, its EP cost or how many are held, and the ether or item.</summary>
+    private readonly record struct ListEntry(string Name, string[] Help, bool Disabled, int Value, int Id);
+
+    /// <summary>The list open: 0 none, 1 the ethers (manInput's states 5 and 6), 2 the items (8 and 9).</summary>
+    private int _list;
+    private readonly List<ListEntry> _listEntries = new();
+    private int _listCursor, _listTop;
+
+    /// <summary>What the target cursor is choosing a unit for (manInput's states 7 and 10): 1 an ether, 2 an item, else 0.</summary>
+    private int _aimFor;
+    private int _aimId, _aimType;
+    private BattleCombatant? _aimed;
+
+    /// <summary>Whether the Ether or Items List is open.</summary>
+    public bool ListOpen => _list != 0;
+
+    /// <summary>Whether the target cursor is choosing whom a chosen ether or item is used on.</summary>
+    public bool AimOpen => _aimFor != 0;
+
+    /// <summary>The columns and rows of a list's window (WindowSPSet: +0x14 2 across, +0x15 4 down).</summary>
+    private const int ListColumns = 2, ListRows = 4;
+
+    private RetailCatalog.EtherText[]? _itemTexts;
+
+    /// <summary>
+    /// Opens the Ether List (menuOpenEth) or the Items List (menuOpenItm), with the system's sound 7. The ethers are the
+    /// member's learnt ones in their order, each with its EP cost (calcTakeEpGet); the items are those of 1 to 35 the
+    /// party holds, each with how many. One the member may not take now (calcEthEnableChk, calcItmEnableChk) is greyed.
+    /// </summary>
+    private void OpenList(int list, BattleCombatant member)
+    {
+        if (_state?.Units is not { } units) return;
+        _listEntries.Clear();
+        if (list == 1)
+            foreach (int ether in _state.Vitals(member.CharacterId).Ethers)
+            {
+                if (ether <= 0) continue;
+                int technique = units.EtherTechnique(ether);
+                var text = _state.EtherTexts is { } texts && ether <= texts.Length ? texts[ether - 1] : default;
+                _listEntries.Add(new ListEntry(text.Name ?? "", text.Description ?? Array.Empty<string>(), !EtherUsable(member, ether), EpCost(member, technique), ether));
+            }
+        else
+        {
+            _itemTexts ??= _catalog?.ItemTexts();
+            for (int item = 1; item < 0x24; item++)
+            {
+                int held = _state.ItemCount(item);
+                if (held <= 0) continue;
+                var text = _itemTexts is { } texts && item <= texts.Length ? texts[item - 1] : default;
+                _listEntries.Add(new ListEntry(text.Name ?? _catalog?.ItemName(0, item) ?? "", text.Description ?? Array.Empty<string>(), !ItemUsable(member, item), held, item));
+            }
+        }
+        (_list, _listCursor, _listTop) = (list, 0, 0);
+        _sounds.Add(7);
+    }
+
+    /// <summary>
+    /// Whether a member may cast an ether now (calcEthEnableChk): its technique finds someone to aim at, the member has the
+    /// EP, and ether 3 is not cast where the battle may not be fled (cfEventGet's 0x8).
+    /// </summary>
+    /// <remarks>The overlay also bars ethers 0x2b to 0x30 by the member's group 7 status and an ether a slot has disabled (calcEtherDisableGet); those are not kept here.</remarks>
+    private bool EtherUsable(BattleCombatant member, int ether)
+    {
+        if (_state?.Units is not { } units) return false;
+        int technique = units.EtherTechnique(ether);
+        if (Aimable(member, units.TechniqueByte(technique, 0)).Count == 0) return false;
+        if (member.Ep < EpCost(member, technique)) return false;
+        return !(ether == 3 && (_encounter.Mode & 8) != 0);
+    }
+
+    /// <summary>
+    /// Whether a member may use an item now (calcItmEnableChk): it finds someone to be used on, and item 16 (Escape Pack)
+    /// is not used where the battle may not be fled.
+    /// </summary>
+    private bool ItemUsable(BattleCombatant member, int item) =>
+        _state?.Units?.Item(item) is { } use && Aimable(member, use.Aim).Count > 0 && !(item == 16 && (_encounter.Mode & 8) != 0);
+
+    /// <summary>
+    /// The units an ether's or item's target byte lets a member aim at (calcTgtUnitTbl, calcTrg2PE): 0x8 the member alone;
+    /// otherwise 0x40 its own side, 0x80 the other and neither both; 0x20 the fallen instead of the standing; and 0x4
+    /// none in an A.G.W.S. Party first, then enemies, in their places' order.
+    /// </summary>
+    private List<BattleCombatant> Aimable(BattleCombatant member, int aim)
+    {
+        if ((aim & 0x8) != 0) return (aim & 0x4) != 0 && member.InAgws ? new() : new() { member };
+        bool enemy = _enemies.Contains(member);
+        var sides = (aim & 0xc0) switch
+        {
+            0x40 => enemy ? _enemies : _party,
+            0x80 => enemy ? _party : _enemies,
+            _ => _party.Concat(_enemies),
+        };
+        return sides.Where(unit => (aim & 0x20) != 0 ? !unit.Alive : unit.Alive).Where(unit => (aim & 0x4) == 0 || !unit.InAgws).ToList();
+    }
+
+    /// <summary>
+    /// Moves the list's cursor (WindowSPSelect): left and right between its two columns, up and down by rows, the window
+    /// keeping the cursor's row in its four, with the system's sound 3.
+    /// </summary>
+    public void ListMove(int across, int down)
+    {
+        if (_list == 0 || _listEntries.Count == 0) return;
+        int next = _listCursor + across + down * ListColumns;
+        if (next < 0 || next >= _listEntries.Count || (across != 0 && next / ListColumns != _listCursor / ListColumns)) return;
+        _listCursor = next;
+        int row = _listCursor / ListColumns;
+        if (row < _listTop) _listTop = row;
+        else if (row >= _listTop + ListRows) _listTop = row - ListRows + 1;
+        _sounds.Add(3);
+    }
+
+    /// <summary>
+    /// The circle takes the cursor's entry (menuResultEth, menuResultItm): a greyed one is refused with the system's sound
+    /// 5; otherwise sound 1, the list closes (menuCloseEth) and the target cursor opens on the target (curSelGrpSet), the
+    /// camera turning to it (event 9 for an ether, 0xa for an item).
+    /// </summary>
+    public void ListTake()
+    {
+        if (_list == 0 || ActivePartyMember() is not { } member || _state?.Units is not { } units) return;
+        if (_listCursor >= _listEntries.Count || _listEntries[_listCursor].Disabled) { _sounds.Add(SoundRefused); return; }
+        _sounds.Add(SoundTaken);
+        var entry = _listEntries[_listCursor];
+        (_aimFor, _aimId) = (_list, entry.Id);
+        _aimType = _list == 1 ? units.TechniqueByte(units.EtherTechnique(entry.Id), 0) : units.Item(entry.Id)?.Aim ?? 0;
+        _list = 0;
+        var choices = Aimable(member, _aimType);
+        var current = CurrentTarget();
+        _aimed = current != null && choices.Contains(current) ? current : choices.Contains(member) ? member : choices.FirstOrDefault();
+        CameraEvent(_aimFor == 1 ? 9 : 0xa, member, 0, _aimed);
+    }
+
+    /// <summary>The cross backs out of a list to the battle menu (manInput's state 2), with the system's sound 2.</summary>
+    public void ListBack()
+    {
+        if (_list == 0) return;
+        _list = 0;
+        _sounds.Add(SoundCross);
+        OpenMenu();
+    }
+
+    /// <summary>
+    /// Moves the target cursor to the next unit it may aim at (curTgtProc), with the system's sound 0xa, the camera
+    /// following (event 9 or 0xa).
+    /// </summary>
+    public void AimMove(int step)
+    {
+        if (_aimFor == 0 || ActivePartyMember() is not { } member) return;
+        var choices = Aimable(member, _aimType);
+        if (choices.Count == 0) return;
+        int at = _aimed != null ? choices.IndexOf(_aimed) : -1;
+        var next = choices[((at + step) % choices.Count + choices.Count) % choices.Count];
+        if (next == _aimed) return;
+        _aimed = next;
+        _sounds.Add(SoundTarget);
+        CameraEvent(_aimFor == 1 ? 9 : 0xa, member, 0, _aimed);
+    }
+
+    /// <summary>
+    /// The circle uses the chosen ether (command 0x14) or item (0x15) on the cursor's unit, with the system's sound 1; an
+    /// enemy chosen becomes the battle's target.
+    /// </summary>
+    public void AimTake()
+    {
+        if (_aimFor == 0 || _aimed is not { } on) return;
+        var (kind, id) = (_aimFor, _aimId);
+        _aimFor = 0;
+        _sounds.Add(SoundTaken);
+        if (_enemies.IndexOf(on) is >= 0 and var index) _targetIndex = index;
+        ExecuteAction(kind == 1 ? BattleActionKind.Ether : BattleActionKind.Item, id, on);
+    }
+
+    /// <summary>The cross backs out of the target cursor to its list again (camera event 0xd or 0xe), with the system's sound 2.</summary>
+    public void AimBack()
+    {
+        if (_aimFor == 0 || ActivePartyMember() is not { } member) return;
+        int list = _aimFor;
+        _aimFor = 0;
+        OpenList(list, member);
+        CameraEvent(list == 1 ? 0xd : 0xe, member);
+        _sounds.Add(SoundCross);
+    }
+
+    /// <summary>
+    /// Draws the open list as eBattleWinOpen lays it out in the 512-by-448 frame: its window 468 by 112 at 16, 108 (from
+    /// menuOpenEth's 0x10, 0x6c) titled "Ether List" or "Items List", two columns of four rows 24 apart, each its name and
+    /// on the right its EP cost or count, greyed when the member may not take it, the gold arrow at the cursor's; and under
+    /// it the Information window, 312 by 64 at 16, 348 (0xf0 below), with the cursor's help.
+    /// </summary>
+    private void ListWindows()
+    {
+        var screen = new RetailMenuScreen(_statusQuads, _statusImages, _catalog?.SystemFont);
+        void Box(float x, float y, float width, float height, string title)
+        {
+            screen.Quad("", x, y, width, height, new System.Numerics.Vector4(24 / 255f, 47 / 255f, 81 / 255f, WindowShare), blend: "display");
+            for (float line = MathF.Ceiling(y / 2f) * 2f + 2f; line + 2 <= y + height; line += 4)
+                screen.Quad("", x, line, width, 2, new System.Numerics.Vector4(54 / 255f, 75 / 255f, 108 / 255f, WindowShare), blend: "display");
+            screen.Letters(title, x + ListTitleIn, y - ListTitleUp);
+        }
+        const float X = 16, Y = 108, Width = 468, Height = 112, HelpY = Y + 0xf0, HelpWidth = 312, HelpHeight = 64;
+        Box(X, Y, Width, Height, _list == 1 ? "Ether List" : "Items List");
+        var grey = new System.Numerics.Vector4(0.5f, 0.5f, 0.5f, 1f);
+        for (int row = 0; row < ListRows; row++)
+            for (int column = 0; column < ListColumns; column++)
+            {
+                int index = (_listTop + row) * ListColumns + column;
+                if (index >= _listEntries.Count) continue;
+                var entry = _listEntries[index];
+                float left = X + column * Width / ListColumns, top = Y + ListRowDown + row * ListPitch;
+                var tint = entry.Disabled ? grey : (System.Numerics.Vector4?)null;
+                screen.Text(entry.Name, left + ListNameIn, top, tint, edged: true);
+                // The cost or count in the slanted figures (eNumber), two places.
+                screen.Figures(RetailMenuScreen.Pad(entry.Value, 2), left + ListValueIn, top + ListValueDown, large: true, slant: ListFigureSlant, tint: tint);
+                if (index == _listCursor) screen.Quad($"menu_arrow_{_statusFrame / 4 % 8}", left + ListArrowIn, top + ListArrowDown, 16, 16, System.Numerics.Vector4.One);
+            }
+        // More entries than the window holds: the gold marker at its foot turns (the longplay's at 19077 s).
+        if ((_listTop + ListRows) * ListColumns < _listEntries.Count)
+            screen.Quad($"menu_marker_{_statusFrame / 8 % 4}", X + Width - ListMarkerIn, Y + Height - ListMarkerUp, 16, 16, System.Numerics.Vector4.One);
+        Box(X, HelpY, HelpWidth, HelpHeight, "Information");
+        if (_listCursor < _listEntries.Count)
+        {
+            var help = _listEntries[_listCursor].Help;
+            for (int line = 0; line < help.Length && line < 2; line++)
+                screen.Text(help[line].TrimEnd(), X + 3, HelpY + ListRowDown + line * ListPitch, edged: true);
+        }
+    }
+
+    /// <summary>Where a list's words stand in its window, measured from the longplay's Items List (19077 s).</summary>
+    private const float ListTitleIn = 6, ListTitleUp = 14, ListRowDown = 3, ListPitch = 24, ListNameIn = 19, ListValueIn = 192, ListValueDown = 3,
+        ListFigureSlant = 1.5f, ListArrowIn = 3, ListArrowDown = 4, ListMarkerIn = 18, ListMarkerUp = 14;
 
     /// <summary>
     /// Whether a member may take a menu row (menuCmdExecChk): ETHER while group 1's 0x1000 does not hold it and it knows an

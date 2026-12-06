@@ -144,6 +144,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
             "ps_square" => GameAction.Square,
             "ps_up" => GameAction.Up,
             "ps_down" => GameAction.Down,
+            "ps_left" => GameAction.Left,
+            "ps_right" => GameAction.Right,
             "ps_l1" => GameAction.L1,
             "ps_r1" => GameAction.R1,
             _ => GameAction.None,

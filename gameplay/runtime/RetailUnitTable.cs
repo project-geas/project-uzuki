@@ -425,16 +425,17 @@ public sealed class RetailUnitTable
     /// An item's use in battle (dataItmGet: the table's word 9, 20 bytes an item from item 1). Its flags (halfword 0x0c)
     /// say what it does (calcUseItem): 0x1 restores 50 × the amount (byte 0x0a) of HP, 0x2 10 × the amount of EP, 0x4
     /// cures (byte 0x0b: 0 the first four groups, 1 group 0, 2 group 1), 0x8 revives with max HP × the amount / 20, 0x10
-    /// sets the status bits of halfword 0x0e. Byte 9's bit 2 spares a unit whose record's flags hold 0x1000.
+    /// sets the status bits of halfword 0x0e. Byte 9's bit 2 spares a unit whose record's flags hold 0x1000. Byte 8 is
+    /// whom it may be used on, as a technique's byte 0 says (calcTgtUnitTbl).
     /// </summary>
-    public readonly record struct ItemUse(int Amount, int Cures, int Flags, int Status, bool SparesMechanical);
+    public readonly record struct ItemUse(int Amount, int Cures, int Flags, int Status, bool SparesMechanical, int Aim);
 
     /// <summary>Item <paramref name="number"/>'s use in battle, or null when the table holds no such item.</summary>
     public ItemUse? Item(int number)
     {
         int at = Section(9) + (number - 1) * 20;
         if (number < 1 || Section(9) <= 0 || at + 20 > Section(10)) return null;
-        return new ItemUse(_data[at + 0x0a], _data[at + 0x0b], BitConverter.ToUInt16(_data, at + 0x0c), BitConverter.ToInt16(_data, at + 0x0e), (_data[at + 9] & 2) != 0);
+        return new ItemUse(_data[at + 0x0a], _data[at + 0x0b], BitConverter.ToUInt16(_data, at + 0x0c), BitConverter.ToInt16(_data, at + 0x0e), (_data[at + 9] & 2) != 0, _data[at + 8]);
     }
 
     /// <summary>

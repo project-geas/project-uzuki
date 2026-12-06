@@ -625,11 +625,16 @@ public sealed class RetailCatalog : IDisposable
             lines[6].Split('\t'), lines[7].Split('\t'), lines[8], lines[9], lines[10], lines[11].Split('\t'), lines[12], lines[13].Split('\t'), new[] { lines[14].Split('\t'), lines[15].Split('\t'), lines[16].Split('\t') })
         : null;
 
-    /// <summary>An ether's name and the lines of its description (its targets, then its effect).</summary>
+    /// <summary>An ether's or a battle item's name and the lines of its description (its targets, then its effect).</summary>
     public readonly record struct EtherText(string Name, string[] Description);
 
     /// <summary>The ethers' names and descriptions, numbered from one, or null when the installation holds none.</summary>
     public EtherText[]? EtherTexts() => InstalledPath("battle/ethers") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
+        : null;
+
+    /// <summary>The battle items' names and descriptions (items 1 to 35, numbered from one), or null when the installation holds none.</summary>
+    public EtherText[]? ItemTexts() => InstalledPath("battle/item_texts") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
         : null;
 

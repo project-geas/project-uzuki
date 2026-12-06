@@ -15,7 +15,7 @@ namespace Wol.Games.Saga.Runtime;
 
 public enum GameStage { Publisher, Developer, Title, Prologue, Opening, Scene, NewGame, Continue, Field }
 
-public enum GameAction { None, Start, Circle, Cross, Triangle, Square, Up, Down, L1, R1 }
+public enum GameAction { None, Start, Circle, Cross, Triangle, Square, Up, Down, L1, R1, Left, Right }
 
 /// <summary>
 /// Minimal visual/platform boundary for <see cref="GameSession"/>.
@@ -452,6 +452,28 @@ public sealed class GameSession : IDisposable
                     }
                     // The battle menu, while open, takes the pad (menuBatObjFree): down and up move its cursor, the circle
                     // chooses a row and the cross backs out to the command list.
+                    // The Ether and Items Lists (WindowSPSelect): the pad moves the cursor across their two columns and
+                    // down their rows, the circle takes an entry and the cross goes back to the menu.
+                    if (Battle.ListOpen)
+                    {
+                        if (action == GameAction.Down) Battle.ListMove(0, 1);
+                        else if (action == GameAction.Up) Battle.ListMove(0, -1);
+                        else if (action == GameAction.Right) Battle.ListMove(1, 0);
+                        else if (action == GameAction.Left) Battle.ListMove(-1, 0);
+                        else if (action == GameAction.Circle) Battle.ListTake();
+                        else if (action == GameAction.Cross) Battle.ListBack();
+                        return action is GameAction.Down or GameAction.Up or GameAction.Left or GameAction.Right or GameAction.Circle or GameAction.Cross;
+                    }
+                    // The target cursor for a chosen ether or item (curTgtProc): the pad steps it between the units it may
+                    // aim at, the circle uses the choice and the cross goes back to the list.
+                    if (Battle.AimOpen)
+                    {
+                        if (action is GameAction.Right or GameAction.Down or GameAction.R1) Battle.AimMove(1);
+                        else if (action is GameAction.Left or GameAction.Up or GameAction.L1) Battle.AimMove(-1);
+                        else if (action == GameAction.Circle) Battle.AimTake();
+                        else if (action == GameAction.Cross) Battle.AimBack();
+                        return action is GameAction.Down or GameAction.Up or GameAction.Left or GameAction.Right or GameAction.L1 or GameAction.R1 or GameAction.Circle or GameAction.Cross;
+                    }
                     if (Battle.MenuOpen)
                     {
                         if (action == GameAction.Down) Battle.MenuMove(1);

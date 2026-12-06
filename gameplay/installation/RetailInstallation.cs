@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 109;
+    public const int Schema = 111;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -368,6 +368,8 @@ public sealed class RetailInstallation
                 // (karakama/itembox.dat, kept as the disc holds it).
                 File.WriteAllLines(Path.Combine(stage, "items.txt"), ItemNames(battleOverlay, data.Read("karakama/evtitem.dat")));
                 files["items"] = "items.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "item_texts.txt"), ItemTexts(battleOverlay));
+                files["battle/item_texts"] = "battle/item_texts.txt";
                 File.WriteAllBytes(Path.Combine(stage, "itembox.bin"), data.Read("karakama/itembox.dat"));
                 files["itembox"] = "itembox.bin";
                 // Where a battle's units stand: posTbl (0xa3dcf0, dataPosTblGet) holds 36 rows of 32 bytes, x, y, z and w as
@@ -1786,6 +1788,29 @@ public sealed class RetailInstallation
         for (int ether = 0; ether < 79; ether++)
         {
             int entry = OverlayOffset(overlay, 0xa3f7e8 + 12 * ether);
+            yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+        }
+    }
+
+    /// <summary>
+    /// The items' names and help, numbered from one as the battle's item list numbers them: itmNameTbl (0xa3fba0, 12 bytes
+    /// an item, dataItmNameGet) points to each name, then to its description, whose two lines (the targets, then the
+    /// effect: "One ally/W (Press △ at AP6)", "EP recovery/Low") the Items List's Information window shows. Each line
+    /// here is the name and the description's lines, tab-separated, for items 1 to 35 (menuOpenItm's range).
+    /// </summary>
+    public static IEnumerable<string> ItemTexts(byte[] overlay)
+    {
+        string Text(int pointer)
+        {
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            // EUC 0xa2a4 is the white triangle (the triangle button).
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at).Replace("\u00a2\u00a4", "\u25b3");
+        }
+        for (int item = 0; item < 35; item++)
+        {
+            int entry = OverlayOffset(overlay, 0xa3fba0 + 12 * item);
             yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
         }
     }

@@ -196,7 +196,7 @@ public sealed class RetailMenuScreen
     /// leans right by that much over its height, drawn as strips two rows high, each set further across than the one
     /// under it.
     /// </summary>
-    public float Figures(string text, float x, float y, bool large = false, int spacing = 0, float slant = 0f)
+    public float Figures(string text, float x, float y, bool large = false, int spacing = 0, float slant = 0f, Vector4? tint = null)
     {
         foreach (char character in text)
         {
@@ -213,12 +213,12 @@ public sealed class RetailMenuScreen
                 _ => (-1, 0, 6, 0),
             };
             float top = gh == 16 && !large ? y - 2 : gh == 13 && large ? y + 2 : y;
-            if (gx >= 0 && slant == 0f) Quad("result_digits", x, top, gw, gh, White, new Vector4(gx / 124f, gy / 45f, gw / 124f, gh / 45f));
+            if (gx >= 0 && slant == 0f) Quad("result_digits", x, top, gw, gh, tint ?? White, new Vector4(gx / 124f, gy / 45f, gw / 124f, gh / 45f));
             else if (gx >= 0)
                 for (int row = 0; row < gh; row += 2)
                 {
                     int rows = Math.Min(2, gh - row);
-                    Quad("result_digits", x + slant * (gh - row - rows * 0.5f) / gh, top + row, gw, rows, White, new Vector4(gx / 124f, (gy + row) / 45f, gw / 124f, rows / 45f));
+                    Quad("result_digits", x + slant * (gh - row - rows * 0.5f) / gh, top + row, gw, rows, tint ?? White, new Vector4(gx / 124f, (gy + row) / 45f, gw / 124f, rows / 45f));
                 }
             x += gw + spacing;
         }
