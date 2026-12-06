@@ -979,7 +979,7 @@ public sealed class BattleSession
     /// The motion a unit stands in (unitMotStandSet): 0x1d while it guards (its object's 0x800), 2 for a member under a
     /// fifth of its HP (calcIdol2Chk, which spares the enemies), and otherwise 1.
     /// </summary>
-    /// <remarks>The overlay keeps a pinched member in 1 when its object's 0x8 is set and its motion is not 0x1c or 0x23; that flag is not kept here.</remarks>
+    /// <remarks>The overlay keeps a pinched member in 1 while its object's 0x8 is set (unitTelOut's hidden unit) and its motion is not 0x1c or 0x23; a hidden unit is not drawn, so the flag is not kept here.</remarks>
     private int StandMotion(BattleCombatant unit) => unit.Guarding ? 0x1d : _party.Contains(unit) && unit.Hp < unit.MaxHp / 5 ? 2 : 1;
 
     private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0, string? pack = null)
