@@ -159,6 +159,51 @@ public sealed class BattleSession
             // The menu's camera (event 0x12) turns to a member's pinch close-up under 20.
             natives["think/HP_PER_GET(II)V"] = (_, call) =>
                 Set(call.Ints[0], battle.UnitOf(Value(call.Ints[1])) is { MaxHp: > 0 } unit ? unit.Hp * 100 / unit.MaxHp : 0);
+            // The commands every context shares (thinkExecSub's one table): the units' parameters and statuses.
+            natives["think/UNITPARA_GET(III)V"] = (_, call) => Set(call.Ints[0], battle.UnitParameter(Value(call.Ints[2]), call.Ints[1]));
+            // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
+            // the side as unitTblGet numbers it: 0 the party's three places, 1 the enemies' five, 2 all eight.
+            natives["think/PARTYSIZE_GET(II)V"] = (_, call) =>
+            {
+                int side = Value(call.Ints[1]), largest = 0;
+                for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
+                    if (battle.UnitOf(number) != null) largest = Math.Max(largest, battle.UnitParameter(number, 13));
+                Set(call.Ints[0], largest);
+            };
+            // STAT_GET, STAT_SET and STAT_RESET (cmdStatGet, cmdStatSet, cmdStatReset): a group's statuses of a unit
+            // among a mask (calcStatGet) into a register, giving it a group's bits as timed statuses (calcStatSet,
+            // the register taking whether they took), and taking them away (calcStatReset).
+            // STATCHK (cmdStatChk): whether a unit's flag word holds any of a mask's bits: 0x80 fallen, 0x400 boosted,
+            // 0x10 waiting in the stock. The enemies' code asks only after 0x400.
+            natives["think/STATCHK(III)V"] = (_, call) =>
+            {
+                int mask = Value(call.Ints[1]);
+                int flags = battle.UnitOf(Value(call.Ints[2])) is { } unit
+                    ? (unit.Alive ? 0 : 0x80) | (unit.Boosted ? 0x400 : 0) | (unit.Stocked ? 0x10 : 0) : 0;
+                Set(call.Ints[0], (flags & mask) != 0 ? 1 : 0);
+            };
+            natives["think/STAT_GET(IIII)V"] = (_, call) =>
+            {
+                int group = Value(call.Ints[1]), mask = Value(call.Ints[2]);
+                Set(call.Ints[0], battle.UnitOf(Value(call.Ints[3])) is { } unit && group is >= 0 and < 8
+                    ? (unit.Statuses[group] | unit.LastingStatuses[group]) & mask & 0xffff : 0);
+            };
+            natives["think/STAT_SET(IIII)V"] = (_, call) =>
+            {
+                int group = Value(call.Ints[1]), bits = Value(call.Ints[2]);
+                Set(call.Ints[0], battle.UnitOf(Value(call.Ints[3])) is { } unit && group is >= 0 and < 9 && battle.SetStatus(unit, group, bits) ? 1 : 0);
+            };
+            natives["think/STAT_RESET(III)V"] = (_, call) =>
+            {
+                int group = Value(call.Ints[0]), bits = Value(call.Ints[1]);
+                if (battle.UnitOf(Value(call.Ints[2])) is { } unit && group is >= 0 and < 9) ResetStatus(unit, group, bits);
+            };
+            // VPAD_ENEBLE, VPAD_SET and VPAD_DISABLE (dataVPadModeSet, dataVPadSet): while on, the battle reads the virtual
+            // pad instead of the player's (dataPadRead), which the program presses: each bit of its operand a button
+            // (the table at 0xa3eda8), held for the frame it is set in (thinkProcessExec clears it before the programs run).
+            natives["think/VPAD_ENEBLE()V"] = (_, _) => (battle.VirtualPad, battle._virtualPress) = (true, 0);
+            natives["think/VPAD_DISABLE()V"] = (_, _) => (battle.VirtualPad, battle._virtualPress) = (false, 0);
+            natives["think/VPAD_SET(I)V"] = (_, call) => battle._virtualPress = Value(call.Ints[0]) & 0x3fff;
             using var document = JsonDocument.Parse(flows);
             Script = new SceneScript(document.RootElement, natives);
         }
@@ -1112,6 +1157,41 @@ public sealed class BattleSession
 
     /// <summary>The set program's handler for the battle's set, started when the units have entered.</summary>
     private string _setHandler = "";
+
+    /// <summary>Whether a program holds the pad (VPAD_ENEBLE): the battle then takes only the buttons it presses.</summary>
+    public bool VirtualPad { get; private set; }
+
+    /// <summary>The buttons the program pressed this frame (VPAD_SET), in its bits.</summary>
+    private int _virtualPress;
+
+    /// <summary>The buttons of the virtual pad's bits, in order (the table at 0xa3eda8); L2, R2 and select take none.</summary>
+    private static readonly GameAction[] VirtualButtons =
+    {
+        GameAction.Up, GameAction.Down, GameAction.Left, GameAction.Right, GameAction.Triangle, GameAction.Cross, GameAction.Square,
+        GameAction.Circle, GameAction.L1, GameAction.None, GameAction.R1, GameAction.None, GameAction.Start, GameAction.None,
+    };
+
+    /// <summary>The buttons the program pressed this frame, which the battle takes as the player's.</summary>
+    public IReadOnlyList<GameAction> TakeVirtualPress()
+    {
+        int pressed = _virtualPress;
+        _virtualPress = 0;
+        if (pressed == 0) return Array.Empty<GameAction>();
+        return Enumerable.Range(0, VirtualButtons.Length).Where(bit => (pressed >> bit & 1) != 0 && VirtualButtons[bit] != GameAction.None).Select(bit => VirtualButtons[bit]).ToList();
+    }
+
+    /// <summary>
+    /// Runs the set's code for a turn's start or end (thinkTurnStartExec, thinkTurnEndExec) in the set's context, r16
+    /// the unit's number and r25 and r26 how many of the party and of the enemies still stand (unitLiveNumGet).
+    /// </summary>
+    private void TurnProgram(string entry, BattleCombatant unit)
+    {
+        if (_setProgram is not { } program) return;
+        program.Set(0x8010, UnitNumber(unit));
+        program.Set(0x8019, _party.Count(member => member.Alive));
+        program.Set(0x801a, _enemies.Count(enemy => enemy.Alive));
+        program.Script.InvokeHandler($"{_setHandler}.{entry}", null);
+    }
     private const int EntryFrames = 286;
 
     /// <summary>
@@ -1652,6 +1732,8 @@ public sealed class BattleSession
         if (_entryFrames > 0 && --_entryFrames == 0)
         {
             _setProgram?.Script.InvokeHandler(_setHandler, null);
+            // The first turn started with the battle, before its programs could (battleCtrl's first calcTurnStart).
+            if (_stockAt < _stock.Count) TurnProgram("start", _stock[_stockAt]);
             if (_stockAt < _stock.Count && _party.Contains(_stock[_stockAt]))
             {
                 _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
@@ -1663,6 +1745,7 @@ public sealed class BattleSession
         }
         if (_entryFrames == 0)
         {
+            _virtualPress = 0;
             _setProgram?.Script.Advance();
             foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
         }
@@ -1783,6 +1866,7 @@ public sealed class BattleSession
         _camera = null;
         Light = BattleLight.Default;
         _setProgram = null;
+        (VirtualPad, _virtualPress) = (false, 0);
         _minds.Clear();
         View = null;
         _perspective = 0f;
@@ -1916,44 +2000,6 @@ public sealed class BattleSession
                     int curve = context.Value(call.Ints[1]);
                     if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; _targetAround = swing ? _eye : null; _targetCurve = curve; }
                     else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; _eyeAround = swing ? _target : null; _eyeCurve = curve; }
-                },
-                ["think/UNITPARA_GET(III)V"] = (_, call) => context!.Set(call.Ints[0], UnitParameter(context.Value(call.Ints[2]), call.Ints[1])),
-                // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
-                // the side as unitTblGet numbers it: 0 the party's three places, 1 the enemies' five, 2 all eight.
-                ["think/PARTYSIZE_GET(II)V"] = (_, call) =>
-                {
-                    int side = context!.Value(call.Ints[1]), largest = 0;
-                    for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
-                        if (UnitOf(number) != null) largest = Math.Max(largest, UnitParameter(number, 13));
-                    context.Set(call.Ints[0], largest);
-                },
-                // STAT_GET, STAT_SET and STAT_RESET (cmdStatGet, cmdStatSet, cmdStatReset): a group's statuses of a unit
-                // among a mask (calcStatGet) into a register, giving it a group's bits as timed statuses (calcStatSet,
-                // the register taking whether they took), and taking them away (calcStatReset).
-                // STATCHK (cmdStatChk): whether a unit's flag word holds any of a mask's bits: 0x80 fallen, 0x400 boosted,
-                // 0x10 waiting in the stock. The enemies' code asks only after 0x400.
-                ["think/STATCHK(III)V"] = (_, call) =>
-                {
-                    int mask = context!.Value(call.Ints[1]);
-                    int flags = UnitOf(context.Value(call.Ints[2])) is { } unit
-                        ? (unit.Alive ? 0 : 0x80) | (unit.Boosted ? 0x400 : 0) | (unit.Stocked ? 0x10 : 0) : 0;
-                    context.Set(call.Ints[0], (flags & mask) != 0 ? 1 : 0);
-                },
-                ["think/STAT_GET(IIII)V"] = (_, call) =>
-                {
-                    int group = context!.Value(call.Ints[1]), mask = context.Value(call.Ints[2]);
-                    context.Set(call.Ints[0], UnitOf(context.Value(call.Ints[3])) is { } unit && group is >= 0 and < 8
-                        ? (unit.Statuses[group] | unit.LastingStatuses[group]) & mask & 0xffff : 0);
-                },
-                ["think/STAT_SET(IIII)V"] = (_, call) =>
-                {
-                    int group = context!.Value(call.Ints[1]), bits = context.Value(call.Ints[2]);
-                    context.Set(call.Ints[0], UnitOf(context.Value(call.Ints[3])) is { } unit && group is >= 0 and < 9 && SetStatus(unit, group, bits) ? 1 : 0);
-                },
-                ["think/STAT_RESET(III)V"] = (_, call) =>
-                {
-                    int group = context!.Value(call.Ints[0]), bits = context.Value(call.Ints[1]);
-                    if (UnitOf(context.Value(call.Ints[2])) is { } unit && group is >= 0 and < 9) ResetStatus(unit, group, bits);
                 },
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
                 ["think/LIGHT_AMB(III)V"] = (_, call) => Light = Light with { Ambient = Hundredths(call, 0) },
@@ -3283,6 +3329,7 @@ public sealed class BattleSession
     /// </summary>
     private void TurnEnd(BattleCombatant fighter)
     {
+        TurnProgram("end", fighter);
         AfterCommand(fighter, _command);
         _command = 0;
         ReviveFallen();
@@ -3328,13 +3375,22 @@ public sealed class BattleSession
             int gained = Math.Min(MostAp, fighter.Ap + turnAp) - fighter.Ap;
             fighter.Ap += gained;
             if (_party.Contains(fighter)) _apUnshown = (fighter, gained);
+            // The set's code for the turn's start runs as the turn begins: a member's once the actions before it have
+            // played, with its camera (battleCtrl's calcTurnStart comes after battleExec's last), an enemy's as it
+            // chooses. Before the units have entered the programs have not started: the first turn's runs as they do.
+            bool member = _party.Contains(fighter);
+            if (_entryFrames == 0 && !member) TurnProgram("start", fighter);
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
             // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
             int slot = _eventSlot;
             var order = UpcomingTurns().ToList();
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null; }));
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () =>
+            {
+                _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null;
+                if (member) TurnProgram("start", fighter);
+            }));
             EnemiesBoost();
-            if (_party.Contains(fighter)) return;
+            if (member) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
             NextEventSlot();

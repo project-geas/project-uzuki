@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 118;
+    public const int Schema = 119;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -458,6 +458,10 @@ public sealed class RetailInstallation
                     {
                         int at = setTable + set * 10;
                         if (BitConverter.ToUInt16(think, at + 4) is var code and > 0) thinkEntries.Add(($"set{set}", code));
+                        // Its code for each turn's start (thinkTurnStartExec, after calcTurnStart) and end (thinkTurnEndExec,
+                        // before calcTurnEnd): the tutorials' messages and the virtual pad that shows their commands.
+                        if (BitConverter.ToUInt16(think, at + 6) is var start and > 0) thinkEntries.Add(($"set{set}.start", start));
+                        if (BitConverter.ToUInt16(think, at + 8) is var end and > 0) thinkEntries.Add(($"set{set}.end", end));
                         for (int unit = BitConverter.ToUInt16(think, at), number = 0; unit + 8 <= think.Length && BitConverter.ToUInt16(think, unit) != 0; unit += 8, number++)
                             if (BitConverter.ToUInt16(think, unit + 4) is var ai and > 0) thinkEntries.Add(($"set{set}.member{number}", ai));
                     }

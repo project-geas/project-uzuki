@@ -280,6 +280,13 @@ public sealed class GameSession : IDisposable
         if (Stage == GameStage.Field && (Battle.Active || Battle.Busy))
         {
             Battle.Step();
+            // The buttons the battle's program pressed this frame (VPAD_SET) go to the battle as the player's would.
+            if (Battle.TakeVirtualPress() is { Count: > 0 } pressed)
+            {
+                _virtualPressing = true;
+                foreach (var button in pressed) HandleAction(button);
+                _virtualPressing = false;
+            }
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target, view.Field, view.Roll);
             foreach (var (unit, at) in Battle.TakeMoves()) _field.MoveBattleUnit(unit, at);
             foreach (var (unit, toward) in Battle.TakeTurns()) _field.TurnBattleUnit(unit, toward);
@@ -361,6 +368,9 @@ public sealed class GameSession : IDisposable
         _host.RedrawTitle();
     }
 
+    /// <summary>Whether the action being handled is a press of the battle's virtual pad.</summary>
+    private bool _virtualPressing;
+
     public bool HandleAction(GameAction action)
     {
         if (action == GameAction.None) return false;
@@ -435,6 +445,8 @@ public sealed class GameSession : IDisposable
                 {
                     // A battle message that waits for the button takes it first.
                     if (action is GameAction.Cross or GameAction.Circle && Battle.Confirm()) return true;
+                    // A tutorial that holds the pad (VPAD_ENEBLE) takes the commands itself: the battle reads only its pad.
+                    if (Battle.VirtualPad && !_virtualPressing) return true;
                     // With R1 or R2 held the square, the triangle and the circle boost the party's first, second and third
                     // member (battleCtrlBoostPl, which battleCtrl asks before anything else).
                     if (Battle.BoostHeld && action is GameAction.Square or GameAction.Triangle or GameAction.Circle)
