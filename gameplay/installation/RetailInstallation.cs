@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 127;
+    public const int Schema = 128;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -735,7 +735,9 @@ public sealed class RetailInstallation
                     byte[] bank = data.Read(SystemSounds.EnemySets + set + ".SWD"), enemySequences = data.Read(SystemSounds.EnemySets + set + ".SED");
                     foreach (int number in SystemSounds.Numbers(enemySequences))
                     {
-                        byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, new[] { bank }, enemySequences, number);
+                        // The field holds its own bank (REGISTCF) beside the enemies': an enemy's sound may
+                        // change to it (GUNO024C's sound 6, as it sees the player).
+                        byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, new[] { fieldBank, bank }, enemySequences, number);
                         if (wav.Length == 0) continue;
                         string asset = SystemSounds.EnemyAsset(set, number);
                         File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
