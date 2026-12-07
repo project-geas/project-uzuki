@@ -2,7 +2,7 @@
   "schema": 1,
   "target": "linux-x64",
   "godot": "4.7.2",
-  "commit": "19ace5f03d68a05f96dcd37c91bd6d0ed7fd5795",
+  "commit": "79a281420bb57241fb4c9e396e2befd2d994e922",
   "editor": "editor/Godot_v4.7.2-stable_mono_linux.x86_64",
   "files": {
     "GodotApi.props": "eea79f97503bfb690456ba5cbb41e3153869eae11c50ba6512cbe4781ce8b2e9",
@@ -22,10 +22,10 @@
     "runtime/SceneManagerInterpolation.cs": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "runtime/SceneManager.cs.uid": "b3b0a1e0bd8b508859767c62429f0c471ba546b132ffc55d518a3551a37e6e6d",
     "editor/Godot_v4.7.2-stable_mono_linux.x86_64": "fc1bd592b5e771c65d52968f99835b4f2b7fe7b7cbc141e202cb63e01c95ec4d",
-    ".dependencies/godot-api/api/Debug/GodotSharpEditor.dll": "d50405f92e0df731f053c552bb379658f88beb509daa65510bebe8c6602e6b9a",
-    ".dependencies/godot-api/api/Debug/GodotSharp.dll": "6a297f2edf955b1878abe560498af1a55c4a2b516520998a03beba61fa1e4b3b",
-    ".dependencies/godot-api/api/Release/GodotSharpEditor.dll": "0523097d312d02ee60b5facfd3953fef7ffb1dabd3e5356cc30eb2696b9e8f18",
-    ".dependencies/godot-api/api/Release/GodotSharp.dll": "dbd3490bf7db41bed586b4d164b28f2b1be16b16f1f2d4716f73df3c8b0391b7",
+    ".dependencies/godot-api/api/Debug/GodotSharpEditor.dll": "e7a085e9b2aa5e4fd5f273d96d7d88819a3ad2a47dd20b6c524a8fa2c84b61a8",
+    ".dependencies/godot-api/api/Debug/GodotSharp.dll": "beb3ac53c7b6f45ccc289efe893c2e11feafb3d507424431422e8243aaa4d044",
+    ".dependencies/godot-api/api/Release/GodotSharpEditor.dll": "d51b97b5f68eca92f4b5eb0782e830f3d10f0e7ee92d38ec633ca89c8142d70c",
+    ".dependencies/godot-api/api/Release/GodotSharp.dll": "db7219dc8c1d7b38a4667452e1d271eaf0b99da6585121d6e50afa1beb7f21cd",
     "portable/Debug/WolEngine.PS1.dll": "10caf99683adc4fb8f197d01da5d17bf018b8ef069976eef8a30583c5efeb9f6",
     "portable/Debug/WolEngine.PS2.dll": "075c489e662afad77b790d7f9eb7c05d4123bf3cb49642802b76d0d4db36a58a",
     "portable/Debug/WolEngine.Core.dll": "0cb3662c039782e1e415f6a09dc5c064a932d39f126b2f7a3d6ccbce2db0baa9",
@@ -34,7 +34,7 @@
     "portable/Release/WolEngine.PS2.dll": "fef1279c73f9aa0b5254d0071f3405d6605c89bc9a4573b1496d7809ff9dfdc0",
     "portable/Release/WolEngine.Core.dll": "bd516c1e1112740c7da876960ab146bb3806931984d628bdf2dd94deb96a54cf",
     "portable/Release/WolEngine.SNES.dll": "e86714572294ba4e71b9ca474c7a3c20130290e7ab90cfbfd9f27840f8941826",
-    "native/bin/libspatial.linux.template_release.x86_64.so": "b24a9e40172474da1d34cfa9ca2cb38cf408aeebe26085f39abbc8e78ad459b4",
+    "native/bin/libspatial.linux.template_release.x86_64.so": "c10b947943d3b9fd23d5d7c991fff2e60373f5a3622cac915ca1a50d9645e5fc",
     "runtime/world/FieldSceneActors.cs": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "runtime/world/CameraFraming.cs": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b",
     "runtime/world/FieldSceneDisplayFog.cs.uid": "556e4d7a687c26efd183d6e755380d5100263db8b1222ca0ac8edba55847f400",
@@ -362,12 +362,12 @@
     "editor/GodotSharp/Tools/pt-BR/Microsoft.CodeAnalysis.resources.dll": "ade69198534b8c6149ad2160cbc0d66ce8c9e7f65cdf4525abd4b3084f2dd935",
     "editor/GodotSharp/Api/Debug/GodotPlugins.dll": "1d94e9624cb0f1c2e196f296d131fce2934ec850e0ca3d78e0fa3ebd71a70e90",
     "editor/GodotSharp/Api/Debug/GodotPlugins.runtimeconfig.json": "f7ecefae96040c2437e1c98914954b211546391ed2bf6dfb8fa8836600ec1491",
-    "editor/GodotSharp/Api/Debug/GodotSharpEditor.dll": "d50405f92e0df731f053c552bb379658f88beb509daa65510bebe8c6602e6b9a",
-    "editor/GodotSharp/Api/Debug/GodotSharp.dll": "6a297f2edf955b1878abe560498af1a55c4a2b516520998a03beba61fa1e4b3b",
+    "editor/GodotSharp/Api/Debug/GodotSharpEditor.dll": "e7a085e9b2aa5e4fd5f273d96d7d88819a3ad2a47dd20b6c524a8fa2c84b61a8",
+    "editor/GodotSharp/Api/Debug/GodotSharp.dll": "beb3ac53c7b6f45ccc289efe893c2e11feafb3d507424431422e8243aaa4d044",
     "editor/GodotSharp/Api/Release/GodotPlugins.dll": "ab5b94d35ac88c98a62e0b680c7af0b98f85741da93235031abc6c90184201c9",
     "editor/GodotSharp/Api/Release/GodotPlugins.runtimeconfig.json": "163a87196bb2c5607973cbf99e6215bf4b2623dadedeb86e65bc465ce309b988",
-    "editor/GodotSharp/Api/Release/GodotSharpEditor.dll": "0523097d312d02ee60b5facfd3953fef7ffb1dabd3e5356cc30eb2696b9e8f18",
-    "editor/GodotSharp/Api/Release/GodotSharp.dll": "dbd3490bf7db41bed586b4d164b28f2b1be16b16f1f2d4716f73df3c8b0391b7"
+    "editor/GodotSharp/Api/Release/GodotSharpEditor.dll": "d51b97b5f68eca92f4b5eb0782e830f3d10f0e7ee92d38ec633ca89c8142d70c",
+    "editor/GodotSharp/Api/Release/GodotSharp.dll": "db7219dc8c1d7b38a4667452e1d271eaf0b99da6585121d6e50afa1beb7f21cd"
   },
-  "release": "https://github.com/RakuenSoftware/wol-engine-release/releases/tag/runtime-19ace5f03d68a05f96dcd37c91bd6d0ed7fd5795"
+  "release": "https://github.com/RakuenSoftware/wol-engine-release/releases/tag/runtime-79a281420bb57241fb4c9e396e2befd2d994e922"
 }
