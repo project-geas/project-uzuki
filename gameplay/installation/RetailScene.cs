@@ -65,6 +65,13 @@ public sealed class RetailScene
     /// </summary>
     public IReadOnlyList<string> Movies { get; }
 
+    /// <summary>
+    /// The sound sets the place loads for its enemies, by the actor id each <c>enese</c> command names them for
+    /// (command_enenpcse: the id, then the set <c>sound\sed\NAME</c>, kept in the 8-entry table RES_GetEnemySeBank reads,
+    /// with byte 2 clear: an enemy's walk and run sounds play as it starts to walk or run, not from its motions' cues).
+    /// </summary>
+    public IReadOnlyDictionary<string, string> EnemySounds { get; }
+
     private RetailScene(int id, List<Command> commands)
     {
         Id = id;
@@ -99,6 +106,12 @@ public sealed class RetailScene
             if (command.Name is "mpeg2" or "mpeg2_btl" or "mpeg2_nofade" && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } movie)
                 movies.Add(movie);
         Movies = movies;
+        var enemySounds = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var command in commands)
+            if (command.Name == "enese" && command.Arguments.Count > 1 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } actor
+                && command.Arguments[1].TrimEnd(',') is { Length: > 0 } set)
+                enemySounds[actor] = set;
+        EnemySounds = enemySounds;
     }
 
     /// <summary>

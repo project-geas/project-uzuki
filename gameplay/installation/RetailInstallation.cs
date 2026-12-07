@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 126;
+    public const int Schema = 127;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -656,6 +656,8 @@ public sealed class RetailInstallation
                         }
                 }
                 var faceSheets = new Dictionary<string, string>(StringComparer.Ordinal);
+                // The enemies' sound sets the places load (enese).
+                var enemySoundSets = new SortedSet<string>(StringComparer.Ordinal);
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);
@@ -708,6 +710,16 @@ public sealed class RetailInstallation
                         placeMotions.Add(pack);
                     }
                     if (motions.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["motions"] = motions;
+                    // The sound set each enemy plays from (enese), by its model as the place's actors name it.
+                    var enemySounds = new JsonObject();
+                    foreach (var (actor, set) in place.EnemySounds)
+                    {
+                        string model = ActorModel(data, names, actor);
+                        if (model.Length == 0 || !data.Contains(SystemSounds.EnemySets + set + ".SED") || !data.Contains(SystemSounds.EnemySets + set + ".SWD")) continue;
+                        enemySounds[Asset(model)] = set;
+                        enemySoundSets.Add(set);
+                    }
+                    if (enemySounds.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["enemy_sounds"] = enemySounds;
                     if (place.Map.Length > 0) maps.Add(place.Map);
                     if (place.Enemies.Length > 0 && data.Contains($"matumoto/{place.Enemies}.dat")) enemySets.Add(place.Enemies);
                     if (place.Map.Length > 0 && place.Stage.Length > 0)
@@ -717,6 +729,19 @@ public sealed class RetailInstallation
                     }
                 }
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
+                progress("Rendering the enemies' sounds with the game's sound driver…");
+                foreach (string set in enemySoundSets)
+                {
+                    byte[] bank = data.Read(SystemSounds.EnemySets + set + ".SWD"), enemySequences = data.Read(SystemSounds.EnemySets + set + ".SED");
+                    foreach (int number in SystemSounds.Numbers(enemySequences))
+                    {
+                        byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, new[] { bank }, enemySequences, number);
+                        if (wav.Length == 0) continue;
+                        string asset = SystemSounds.EnemyAsset(set, number);
+                        File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
+                        files[asset] = asset + ".wav";
+                    }
+                }
                 // The enemy presets each place loads (Enemy_LoadPreset: a count, then a record of 0x50 an enemy, which the
                 // enemy's argument 0x2c picks), a line a record: Enemy_Init gives the enemy its distances, speed, sight,
                 // radius, kind of behaviour, its counts and its flags (+0x3c) from it.

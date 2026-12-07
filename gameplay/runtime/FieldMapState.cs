@@ -2578,6 +2578,7 @@ public sealed class FieldMapState
         string playerKey = _playerId.ToString();
         if (_playerId < 0 || !_portableField.HasActor(playerKey)) return;
         var playerPos = _portableField.ActorPosition(playerKey);
+        _listener = playerPos;
         if (_physicsFrames % 2 == 0 && _postBattleGrace > 0) _postBattleGrace--;
         foreach (var (_, actor) in _loaded)
         {
@@ -2796,7 +2797,43 @@ public sealed class FieldMapState
             _ => (-1, false),
         };
         if (motion >= 0) PlayEnemyMotion(actor, motion, loops);
+        // And its sound (EnemySound): standing 1, threatening 7, walking 2, seeing the player 6, running 4, the chase
+        // first ending the walk's.
+        if (state == EnemyState.Chase) _audio?.Stop(EnemySoundChannel(actor, 2));
+        int sound = state switch
+        {
+            EnemyState.Pause => 1, EnemyState.Threat => 7, EnemyState.Route => 2, EnemyState.Found => 6, EnemyState.Chase => 4, _ => 0,
+        };
+        if (sound > 0) PlayEnemySound(actor, sound);
     }
+
+    /// <summary>Where the enemies' sounds are heard from (the player, as the enemies' step finds them).</summary>
+    private Vector3 _listener;
+
+    private static string EnemySoundChannel(FieldActor actor, int number) => $"enemy{actor.GetHashCode()}_{number}";
+
+    /// <summary>
+    /// Plays sound <paramref name="number"/> of the set the place's <c>enese</c> gives an enemy (EnemySound), where the
+    /// enemy stands (xglSoundEffectPlay with a place): from the listener, an enemy farther than 6 m is not heard (its
+    /// sound is stopped), within the square root of 13 m it is heard whole, and between it fades as 13 ÷ the distance's
+    /// square. (The retail also pans it by its bearing, which this does not.)
+    /// </summary>
+    private void PlayEnemySound(FieldActor actor, int number)
+    {
+        if (Place?.EnemySounds.TryGetValue(actor.Model, out var set) != true || _catalog == null) return;
+        _audio ??= _audioProvider?.Invoke();
+        if (_audio == null) return;
+        string channel = EnemySoundChannel(actor, number);
+        float distance = (actor.Position - _listener).Length();
+        if (distance > EnemyHearing) { _audio.Stop(channel); return; }
+        var wav = _catalog.EnemySound(set!, number);
+        if (wav.Length == 0) return;
+        float share = 1f / MathF.Max(1f, distance * distance / EnemyHearingWhole);
+        _audio.PlayWav(channel, wav, 20f * MathF.Log10(share));
+    }
+
+    /// <summary>How far an enemy's sound carries (6 m) and the square of how far it carries whole (13).</summary>
+    private const float EnemyHearing = 6f, EnemyHearingWhole = 13f;
 
     /// <summary>Where an enemy's standing, walking and running motions lie in its arguments (Get_DefaultMotion, +0x130 of the unit).</summary>
     private const int EnemyMotionSlot = 112;

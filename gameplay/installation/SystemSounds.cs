@@ -45,6 +45,16 @@ public static class SystemSounds
     public static string FieldAsset(int number) => $"field_sound_{number}";
 
     /// <summary>
+    /// Where an enemy's sound set lies (<c>sound\sed\NAME.SED</c> and <c>.SWD</c>, the name a place's <c>enese</c> gives):
+    /// the sounds an enemy plays as it changes what it does (EnemySound: 1 standing, 2 walking, 4 running, 6 seeing the
+    /// player, 7 threatening).
+    /// </summary>
+    public const string EnemySets = "sound/sed/";
+
+    /// <summary>The installed name of sound <paramref name="number"/> of enemy set <paramref name="set"/>.</summary>
+    public static string EnemyAsset(string set, int number) => $"enemy_sound_{set.ToLowerInvariant()}_{number}";
+
+    /// <summary>
     /// The battle's sound banks (<c>yamamoto\snd\sed\NAME.bin</c>): a unit's own sounds, each file a table of parts
     /// (word 0 its count, word 1 its size, then each part's offset), the parts in pairs of sequences (<c>seds</c>) and
     /// samples (<c>swdm</c>). A unit's base file (its base name alone) holds the banks its kinds 1 to 4 and 23 play

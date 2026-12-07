@@ -98,7 +98,10 @@ public sealed class RetailCatalog : IDisposable
                 var movies = new List<string>();
                 if (entry["movies"] is JsonNode played)
                     foreach (var movie in played.AsArray()) movies.Add(movie!.GetValue<string>());
-                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "", movies);
+                var enemySounds = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (entry["enemy_sounds"] is JsonNode sets)
+                    foreach (var (model, set) in sets.AsObject()) enemySounds[model] = set!.GetValue<string>();
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "", movies, enemySounds);
             }
             Places = loaded;
 
@@ -134,6 +137,17 @@ public sealed class RetailCatalog : IDisposable
     }
 
     private readonly Dictionary<int, byte[]> _fieldSounds = new();
+
+    /// <summary>Sound <paramref name="number"/> of enemy set <paramref name="set"/> as the game's own driver plays it; empty when it has none.</summary>
+    public byte[] EnemySound(string set, int number)
+    {
+        string name = Installation.SystemSounds.EnemyAsset(set, number);
+        if (!_assets.ContainsKey(name)) return Array.Empty<byte>();
+        if (!_enemySounds.TryGetValue(name, out var wav)) _enemySounds[name] = wav = File.ReadAllBytes(Asset(name));
+        return wav;
+    }
+
+    private readonly Dictionary<string, byte[]> _enemySounds = new(StringComparer.Ordinal);
 
     /// <summary>The system set's sound <paramref name="number"/> as the game's own driver plays it; empty when it has none.</summary>
     public byte[] SystemSound(int number)

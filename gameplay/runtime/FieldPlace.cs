@@ -42,8 +42,13 @@ public sealed class FieldPlace
     /// </summary>
     public IReadOnlyList<string> Movies { get; }
 
-    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions, string enemies, IReadOnlyList<string> movies)
+    /// <summary>The sound set each enemy of the place plays from (its <c>enese</c>), by the name the installation holds the enemy's model under.</summary>
+    public IReadOnlyDictionary<string, string> EnemySounds { get; }
+
+    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions, string enemies, IReadOnlyList<string> movies,
+        IReadOnlyDictionary<string, string>? enemySounds = null)
     {
+        EnemySounds = enemySounds ?? new Dictionary<string, string>();
         Movies = movies;
         Enemies = enemies;
         Motions = motions;
