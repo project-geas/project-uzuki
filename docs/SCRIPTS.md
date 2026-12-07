@@ -34,6 +34,8 @@ The installed translation holds:
 
 `SceneScript` compiles each flow with the engine's `FlowProgram.Compile`. Effects, conditions and delays are bound once to delegates over the flow's slots and the scene's objects, and the shared `FlowRuntime` runs them.
 
+**An event's movies.** An event is run by its list, `scene/evNNNN.txt`, in order. Its `mpeg2`, `mpeg2_btl` and `mpeg2_nofade` commands each play `data\movie\mpeg2\NAME.pss` (`command_mpeg2_core`, 0x24bff8), and all three play it the same way: `GameMpeg2Play` (0x2507c8) reads the mode they pass only when the movie is skipped, and `mpeg2_btl` also sets the script's fade state to 2 first. The US disc has no `.cap` caption files, which `GameMpeg2Play` would draw over the movie, so the subtitles are in the pictures, and its `script` command then starts the scene's script. 60 of the 181 events play a movie this way. Event 1032 plays 1003B2, the Hilbert effect's 107 s movie that the longplay shows from 2423 s to 2531 s, before SCE01003B2. The installer keeps each event's movies with its place, and `GameSession` plays them before it starts the script.
+
 Natives with behaviour so far:
 - `println` (no effect);
 - `Runtime.jumpCF` and `jumpEvent` (the scene's exit);
@@ -110,6 +112,8 @@ Two more bits belong to a character: 0x80 asks the library for a non-linear came
 The opening's script asks for the level 4 for the stage, and 534, 0 and 22 for its characters. 534 is 0x216 and 22 is 0x16: both ask for the specular to be off and for the shading programs to be added, and the level is only ever added to the library's word, so a level of 0 changes nothing. The port carries the numbers the script asks for — the level of the stage and the level of each character — and does not act on them: the engine's materials know no such word, so the picture is lit as the engine's own materials light it.
 
 ## The characters of the scene
+
+**The cast the runtime makes.** Many scenes never create their characters: SCE01003B1's `allen`, `shion`, `kosmos`, `op_a` and `target_b1` are fields the script only reads. The retail makes them itself. Once the scene is constructed, and before its `init`, `SCENE_instance` (0x25a210) goes through the scene class's own instance fields. Each field whose class is a `xeno/Chr` or `xeno/Unit` declaring `init()V` gets a new object of that class, constructed with the scene (its `(Lscene;)V` constructor), its `init()` run (which calls `Chr.init` with the character's number) and the field set to it. A place's script gets the same from `STAGE_instance` (0x25ae30), for `xeno/Chr` fields only and with `init()` alone. A place's `Player.init()` calls `Chr.setPlayer`, which makes that character the player. The translator emits this step after the scene's constructor (`SceneTranslation.Cast`).
 
 A character is drawn through its skeleton: the joints its motion moves, and the vertices of its model bound to them. The bones of the rig are the links of the skeleton's chains, and the model's own bone numbers are the bones' numbers. A joint may take its place or its turn from another joint, which the motion reaches before it, and the rig follows that link.
 

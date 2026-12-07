@@ -72,18 +72,26 @@ public sealed class DefocusState
     /// what lies nearer is softened: the opening's rubble in front of KOS-MOS and Shion is blurred that way in the
     /// longplay while the street behind them is sharp. A depth is turned into the distance it stands for under the
     /// retail's projection, the near clip at the buffer's top and the far clip at zero.
+    /// A script may stack kind 1 copies at several depths (ST0230 sets four groups, 8880 down to 5880): each depth adds
+    /// its copies over all that lies beyond it, so the softening grows layer by layer with distance. The engine's far
+    /// blur ramps up across its transition instead, so it starts one layer's step before the nearest depth (a quarter
+    /// strength there for four layers), reaches the farthest at full, and its full strength is that of all the layers.
     /// </summary>
     public PortableDepthOfField? DepthOfField()
     {
-        uint farDepth = 0, nearDepth = 0; int farOffset = 0, nearOffset = 0;
+        uint farDepth = 0, nearDepth = 0, farthestDepth = uint.MaxValue; int farOffset = 0, nearOffset = 0;
+        var layers = new HashSet<uint>();
         foreach (var slot in _slots)
         {
             uint[] n = slot.Numbers;
             switch (slot.Kind)
             {
                 case 1:
+                    bool shifted = false;
+                    for (int i = 4; i <= 5; i++)
+                        if (n[i] < PictureWidth && n[i] > 0) { farOffset = Math.Max(farOffset, (int)n[i]); shifted = true; }
                     farDepth = Math.Max(farDepth, n[2]);
-                    for (int i = 4; i <= 5; i++) if (n[i] < PictureWidth) farOffset = Math.Max(farOffset, (int)n[i]);
+                    if (shifted && n[2] > 0) { layers.Add(n[2]); farthestDepth = Math.Min(farthestDepth, n[2]); }
                     break;
                 case 2:
                     // The nearest-reaching mark wins: the softened band reaches as far as the lowest depth.
@@ -99,7 +107,15 @@ public sealed class DefocusState
         float far = farDepth > 0 && farOffset > 0 ? Distance(farDepth) : 0f;
         float near = nearDepth > 0 && nearOffset > 0 ? Distance(nearDepth) : 0f;
         if (far <= 0f && near <= 0f) return null;
-        return new PortableDepthOfField(far, far * 0.05f, near, near * 0.05f, Math.Max(far > 0 ? farOffset * FarBlurPerPixel : 0f, near > 0 ? nearOffset * NearBlurPerPixel : 0f));
+        float farStart = far, farTransition = far * 0.05f, farAmount = farOffset * FarBlurPerPixel;
+        if (far > 0f && layers.Count > 1)
+        {
+            float farthest = Distance(farthestDepth), step = (farthest - far) / (layers.Count - 1);
+            farStart = far - step;
+            farTransition = farthest - farStart;
+            farAmount *= layers.Count;
+        }
+        return new PortableDepthOfField(farStart, farTransition, near, near * 0.05f, Math.Max(far > 0 ? farAmount : 0f, near > 0 ? nearOffset * NearBlurPerPixel : 0f));
     }
 
     private float Distance(uint depth) => DepthTop * ClipNear * ClipFar / (depth * (ClipFar - ClipNear) + DepthTop * ClipNear);

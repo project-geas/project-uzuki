@@ -95,7 +95,13 @@ public sealed class RetailCatalog : IDisposable
                 var motions = new Dictionary<int, string>();
                 if (entry["motions"] is JsonNode packs)
                     foreach (var (buffer, pack) in packs.AsObject()) motions[int.Parse(buffer, CultureInfo.InvariantCulture)] = pack!.GetValue<string>();
-                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "");
+                var movies = new List<string>();
+                if (entry["movies"] is JsonNode played)
+                    foreach (var movie in played.AsArray()) movies.Add(movie!.GetValue<string>());
+                var enemySounds = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (entry["enemy_sounds"] is JsonNode sets)
+                    foreach (var (model, set) in sets.AsObject()) enemySounds[model] = set!.GetValue<string>();
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "", movies, enemySounds);
             }
             Places = loaded;
 
@@ -131,6 +137,17 @@ public sealed class RetailCatalog : IDisposable
     }
 
     private readonly Dictionary<int, byte[]> _fieldSounds = new();
+
+    /// <summary>Sound <paramref name="number"/> of enemy set <paramref name="set"/> as the game's own driver plays it; empty when it has none.</summary>
+    public byte[] EnemySound(string set, int number)
+    {
+        string name = Installation.SystemSounds.EnemyAsset(set, number);
+        if (!_assets.ContainsKey(name)) return Array.Empty<byte>();
+        if (!_enemySounds.TryGetValue(name, out var wav)) _enemySounds[name] = wav = File.ReadAllBytes(Asset(name));
+        return wav;
+    }
+
+    private readonly Dictionary<string, byte[]> _enemySounds = new(StringComparer.Ordinal);
 
     /// <summary>The system set's sound <paramref name="number"/> as the game's own driver plays it; empty when it has none.</summary>
     public byte[] SystemSound(int number)
@@ -375,7 +392,12 @@ public sealed class RetailCatalog : IDisposable
             float.Parse(word[4], CultureInfo.InvariantCulture), int.Parse(word[5], CultureInfo.InvariantCulture),
             int.Parse(word[6], CultureInfo.InvariantCulture), int.Parse(word[7], CultureInfo.InvariantCulture),
             float.Parse(word[8], CultureInfo.InvariantCulture), float.Parse(word[9], CultureInfo.InvariantCulture),
-            word.Length > 10 ? int.Parse(word[10], CultureInfo.InvariantCulture) : 0)).ToArray()
+            word.Length > 10 ? int.Parse(word[10], CultureInfo.InvariantCulture) : 0,
+            word.Length > 11 ? int.Parse(word[11], CultureInfo.InvariantCulture) : 0,
+            word.Length > 15 ? int.Parse(word[12], CultureInfo.InvariantCulture) : 30,
+            word.Length > 15 ? int.Parse(word[13], CultureInfo.InvariantCulture) : 5,
+            word.Length > 15 ? int.Parse(word[14], CultureInfo.InvariantCulture) : 25,
+            word.Length > 15 ? float.Parse(word[15], CultureInfo.InvariantCulture) : 0f)).ToArray()
         : Array.Empty<EnemyPreset>();
 
     /// <summary>
@@ -530,8 +552,9 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Where(line => line.Length > 0).Select(line =>
         {
             var fields = line.Split('\t');
-            var corners = fields.Skip(2).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
-            return new RetailMenuFormation.Surface(fields[0], fields[1],
+            var diffuse = fields[2].Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray();
+            var corners = fields.Skip(3).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            return new RetailMenuFormation.Surface(fields[0], fields[1], new System.Numerics.Vector3(diffuse[0], diffuse[1], diffuse[2]),
                 corners.Select(c => new System.Numerics.Vector3(c[0], c[1], c[2])).ToArray(),
                 corners.Select(c => new System.Numerics.Vector3(c[3], c[4], c[5])).ToArray(),
                 corners.Select(c => new System.Numerics.Vector2(c[6], c[7])).ToArray());

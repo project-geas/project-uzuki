@@ -133,6 +133,7 @@ public sealed class BattleSession
     {
         private readonly byte[] _image;
         private readonly short[] _registers = new short[64];
+        private readonly Stack<int> _stack = new();
         public SceneScript Script { get; }
 
         public ThinkContext(byte[] image, string flows, Dictionary<string, Action<SceneScript, NativeCall>?> natives, BattleSession battle)
@@ -159,6 +160,108 @@ public sealed class BattleSession
             // The menu's camera (event 0x12) turns to a member's pinch close-up under 20.
             natives["think/HP_PER_GET(II)V"] = (_, call) =>
                 Set(call.Ints[0], battle.UnitOf(Value(call.Ints[1])) is { MaxHp: > 0 } unit ? unit.Hp * 100 / unit.MaxHp : 0);
+            // The commands every context shares (thinkExecSub's one table): the units' parameters and statuses.
+            natives["think/UNITPARA_GET(III)V"] = (_, call) => Set(call.Ints[0], battle.UnitParameter(Value(call.Ints[2]), call.Ints[1]));
+            // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
+            // the side as unitTblGet numbers it: 0 the party's three places, 1 the enemies' five, 2 all eight.
+            natives["think/PARTYSIZE_GET(II)V"] = (_, call) =>
+            {
+                int side = Value(call.Ints[1]), largest = 0;
+                for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
+                    if (battle.UnitOf(number) != null) largest = Math.Max(largest, battle.UnitParameter(number, 13));
+                Set(call.Ints[0], largest);
+            };
+            // STAT_GET, STAT_SET and STAT_RESET (cmdStatGet, cmdStatSet, cmdStatReset): a group's statuses of a unit
+            // among a mask (calcStatGet) into a register, giving it a group's bits as timed statuses (calcStatSet,
+            // the register taking whether they took), and taking them away (calcStatReset).
+            // STATCHK (cmdStatChk): whether a unit's flag word holds any of a mask's bits: 0x80 fallen, 0x400 boosted,
+            // 0x10 waiting in the stock. The enemies' code asks only after 0x400.
+            natives["think/STATCHK(III)V"] = (_, call) =>
+            {
+                int mask = Value(call.Ints[1]);
+                int flags = battle.UnitOf(Value(call.Ints[2])) is { } unit
+                    ? (unit.Alive ? 0 : 0x80) | (unit.Boosted ? 0x400 : 0) | (unit.Stocked ? 0x10 : 0) : 0;
+                Set(call.Ints[0], (flags & mask) != 0 ? 1 : 0);
+            };
+            natives["think/STAT_GET(IIII)V"] = (_, call) =>
+            {
+                int group = Value(call.Ints[1]), mask = Value(call.Ints[2]);
+                Set(call.Ints[0], battle.UnitOf(Value(call.Ints[3])) is { } unit && group is >= 0 and < 8
+                    ? (unit.Statuses[group] | unit.LastingStatuses[group]) & mask & 0xffff : 0);
+            };
+            natives["think/STAT_SET(IIII)V"] = (_, call) =>
+            {
+                int group = Value(call.Ints[1]), bits = Value(call.Ints[2]);
+                Set(call.Ints[0], battle.UnitOf(Value(call.Ints[3])) is { } unit && group is >= 0 and < 9 && battle.SetStatus(unit, group, bits) ? 1 : 0);
+            };
+            natives["think/STAT_RESET(III)V"] = (_, call) =>
+            {
+                int group = Value(call.Ints[0]), bits = Value(call.Ints[1]);
+                if (battle.UnitOf(Value(call.Ints[2])) is { } unit && group is >= 0 and < 9) ResetStatus(unit, group, bits);
+            };
+            // TBLGET and TBLSET (cmdTblget, cmdTblset): a register takes the image's halfword at a table's index, or puts
+            // its value there; RPUSH and RPOP keep values on the context's stack of 32 (its 0xa4, count at 0xe4);
+            // RPUT only prints a register for the developers.
+            natives["think/TBLGET(III)V"] = (_, call) => Set(call.Ints[0], Half(Value(call.Ints[1]) + 2 * Value(call.Ints[2])));
+            natives["think/TBLSET(III)V"] = (_, call) => PutHalf(Value(call.Ints[1]) + 2 * Value(call.Ints[2]), Value(call.Ints[0]));
+            natives["think/RPUSH(I)V"] = (_, call) => { if (_stack.Count < 32) _stack.Push(Value(call.Ints[0])); };
+            natives["think/RPOP(I)V"] = (_, call) => Set(call.Ints[0], _stack.Count > 0 ? _stack.Pop() : 0);
+            natives["think/RPUT(I)V"] = null;
+            // UNITPARA_SET writes what UNITPARA_GET reads; UNITTBL lists the standing units of a side (unitTblGet: 0 the
+            // party's three places, 1 the enemies' five, 2 all eight) by number into a table, its count into a register.
+            natives["think/UNITPARA_SET(III)V"] = (_, call) => battle.SetUnitParameter(Value(call.Ints[2]), call.Ints[1], Value(call.Ints[0]));
+            natives["think/UNITTBL(III)V"] = (_, call) =>
+            {
+                int table = Value(call.Ints[1]), side = Value(call.Ints[2]), count = 0;
+                for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
+                    if (battle.UnitOf(number) is { Alive: true }) PutHalf(table + 2 * count++, number);
+                Set(call.Ints[0], count);
+            };
+            // TECPARA_GET (cmdTecparaSub's table at 0xa46550): a field of a technique's record, 0 its byte 0, 1 the
+            // halfword at 2, 2 to 5 the bytes at 4, 5, 0xc and 0xd, 6 the halfword at 0xe, 7 and 8 the bytes at 0x10 and
+            // 0x11, 9 the halfword at 0x12.
+            natives["think/TECPARA_GET(III)V"] = (_, call) =>
+            {
+                (int offset, int size) = call.Ints[1] switch
+                {
+                    0 => (0, 1), 1 => (2, 2), 2 => (4, 1), 3 => (5, 1), 4 => (0xc, 1), 5 => (0xd, 1), 6 => (0xe, 2),
+                    7 => (0x10, 1), 8 => (0x11, 1), 9 => (0x12, 2), _ => (-1, 0),
+                };
+                Set(call.Ints[0], offset >= 0 && battle._state?.Units is { } units ? units.TechniqueField(Value(call.Ints[2]), offset, size) : 0);
+            };
+            // EVENT_SLOT_GET (menuTimeGet): the slot the event wheel stands at.
+            natives["think/EVENT_SLOT_GET(I)V"] = (_, call) => Set(call.Ints[0], battle._eventSlot);
+            // BOOST (cmdCounterBoost): the unit r16 names boosts when it may (calcBoostChk, calcBoost).
+            natives["think/BOOST()V"] = (_, _) =>
+            {
+                if (battle.UnitOf(Value(0x8010)) is { } unit && battle.CanBoost(unit)) battle.BoostUnit(unit);
+            };
+            // ATKTBL, ATKSET and THINKSET (cmdAtktbl, cmdAtkset, cmdThinkset) choose for the unit r16 names: ATKTBL lists
+            // what it may use, ATKSET puts an entry's technique slot and target in r18 and r19, and THINKSET makes r17
+            // to r19 its command (unitCmdListSet; a command of zero holds back).
+            natives["think/ATKTBL(III)V"] = (_, call) =>
+                Set(call.Ints[0], battle.UnitOf(Value(0x8010)) is { } unit ? battle.AttackTable(this, unit, Value(call.Ints[1]), Value(call.Ints[2])) : 0);
+            natives["think/ATKSET(II)V"] = (_, call) =>
+            {
+                int table = Value(call.Ints[0]), pick = Value(call.Ints[1]);
+                if (pick >= Half(table)) pick = 0;
+                Set(0x8012, Half(table + 2 + 4 * pick));
+                Set(0x8013, Half(table + 4 + 4 * pick));
+            };
+            natives["think/THINKSET()V"] = (_, _) =>
+            {
+                var decision = (Value(0x8011), Value(0x8012), Value(0x8013));
+                // An enemy's own code chooses its turn; the set's (its damage code) puts a command in the enemy's list,
+                // taken after the command being shown, whenever the code comes to it.
+                if (!ReferenceEquals(this, battle._setProgram)) battle._decision = decision;
+                else if (battle.UnitOf(Value(0x8010)) is { } unit && battle._enemies.Contains(unit)) battle._counterCommands.Add((unit, decision));
+            };
+            // VPAD_ENEBLE, VPAD_SET and VPAD_DISABLE (dataVPadModeSet, dataVPadSet): while on, the battle reads the virtual
+            // pad instead of the player's (dataPadRead), which the program presses: each bit of its operand a button
+            // (the table at 0xa3eda8), held for the frame it is set in (thinkProcessExec clears it before the programs run).
+            natives["think/VPAD_ENEBLE()V"] = (_, _) => (battle.VirtualPad, battle._virtualPress) = (true, 0);
+            natives["think/VPAD_DISABLE()V"] = (_, _) => (battle.VirtualPad, battle._virtualPress) = (false, 0);
+            natives["think/VPAD_SET(I)V"] = (_, call) => battle._virtualPress = Value(call.Ints[0]) & 0x3fff;
             using var document = JsonDocument.Parse(flows);
             Script = new SceneScript(document.RootElement, natives);
         }
@@ -295,20 +398,57 @@ public sealed class BattleSession
     /// halfwords at 0x10 and 0x12, 12 to 15 the bytes from 0x14, 16 to 19 the halfwords from 0x18, 25 the byte at
     /// 0x20); 20 and 21 are the halfwords after it, its HP and EP as they stand, and 22 the unit's character number.
     /// </summary>
+    /// <summary>A field of the unit's own record (calcUP's copy), a byte or a signed halfword, copied from the table when first read.</summary>
+    private int RecordField(BattleCombatant unit, int offset, int size)
+    {
+        byte[] record = OwnRecord(unit);
+        if (offset < 0 || offset + size > record.Length) return 0;
+        return size == 1 ? record[offset] : BitConverter.ToInt16(record, offset);
+    }
+
+    private byte[] OwnRecord(BattleCombatant unit)
+    {
+        if (unit.UnitRecord is { } held) return held;
+        var record = new byte[RetailUnitTable.RecordSize];
+        if (_state?.Units is { } units)
+            for (int at = 0; at < record.Length; at++) record[at] = (byte)units.Field(unit.CharacterId, at, 1);
+        return unit.UnitRecord = record;
+    }
+
+    /// <summary>
+    /// UNITPARA_SET (cmdUnitpara with its store flag): a set's code puts a value in a unit's parameter, the same ones
+    /// UNITPARA_GET reads: its HP (20) and EP (21) as they stand, or a field of its own record.
+    /// </summary>
+    private void SetUnitParameter(int number, int parameter, int value)
+    {
+        if (UnitOf(number) is not { } unit) return;
+        if (parameter == 20) { unit.Hp = Math.Clamp(value, 0, unit.MaxHp); return; }
+        if (parameter == 21) { unit.Ep = Math.Clamp(value, 0, unit.MaxEp); return; }
+        (int offset, int size) = ParameterField(parameter);
+        byte[] record = OwnRecord(unit);
+        if (offset < 0 || offset + size > record.Length) return;
+        if (size == 1) record[offset] = (byte)value;
+        else BitConverter.TryWriteBytes(record.AsSpan(offset), (short)value);
+    }
+
+    /// <summary>Where a unit parameter lies in its record (cmdUnitparaSub's table at 0xa464a0), or -1 for none.</summary>
+    private static (int Offset, int Size) ParameterField(int parameter) => parameter switch
+    {
+        >= 0 and <= 5 => (2 * parameter, 2),
+        >= 6 and <= 9 => (0x0c + parameter - 6, 1),
+        10 or 11 => (0x10 + 2 * (parameter - 10), 2),
+        >= 12 and <= 15 => (0x14 + parameter - 12, 1),
+        >= 16 and <= 19 => (0x18 + 2 * (parameter - 16), 2),
+        25 => (0x20, 1),
+        _ => (-1, 0),
+    };
+
     private int UnitParameter(int number, int parameter)
     {
         if (UnitOf(number) is not { } unit) return 0;
-        (int offset, int size) = parameter switch
-        {
-            >= 0 and <= 5 => (2 * parameter, 2),
-            >= 6 and <= 9 => (0x0c + parameter - 6, 1),
-            10 or 11 => (0x10 + 2 * (parameter - 10), 2),
-            >= 12 and <= 15 => (0x14 + parameter - 12, 1),
-            >= 16 and <= 19 => (0x18 + 2 * (parameter - 16), 2),
-            25 => (0x20, 1),
-            _ => (-1, 0),
-        };
-        var grown = _party.Contains(unit) && _state != null && unit.CharacterId > 0 ? _state.Vitals(unit.CharacterId) : null;
+        (int offset, int size) = ParameterField(parameter);
+        // A member reads its grown statistics; an A.G.W.S. (one with a pilot) its own record, made as it boarded.
+        var grown = _party.Contains(unit) && unit.Pilot == null && _state != null && unit.CharacterId > 0 ? _state.Vitals(unit.CharacterId) : null;
         return parameter switch
         {
             0 when grown != null => grown.MaxHp,
@@ -323,7 +463,7 @@ public sealed class BattleSession
             20 => unit.Hp,
             21 => unit.Ep,
             22 => unit.CharacterId,
-            _ when offset >= 0 => _state?.Units?.Field(unit.CharacterId, offset, size) ?? 0,
+            _ when offset >= 0 => RecordField(unit, offset, size),
             _ => 0,
         };
     }
@@ -755,7 +895,7 @@ public sealed class BattleSession
             4 => Holds(speaker, 7, 0x2) || Holds(speaker, 7, 0x1),
             5 => _state != null && (_state.Vitals(6).Ethers.Contains(0x2b) || _state.Vitals(6).Ethers.Contains(0x2e)),
             6 => _party.Any(member => member.CharacterId == 2) && _state is { Units: { } units } && _state.ScenarioNumber() >= 10
-                && _enemies.Any(enemy => (units.Field(enemy.CharacterId, 0x1c, 2) & 0x2000) != 0),
+                && _enemies.Any(enemy => (RecordField(enemy, 0x1c, 2) & 0x2000) != 0),
             7 => speaker.Hp < speaker.MaxHp / 5,
             8 => _party.Any(member => !member.Alive),
             9 => _enemies.Any(enemy => enemy.CharacterId is >= 151 and < 187),
@@ -790,6 +930,35 @@ public sealed class BattleSession
     };
 
     private const int SoundTaken = 1, SoundCross = 2, SoundRefused = 5, SoundTarget = 0xa, SoundBoost = 9, SoundEtherCast = 0x1d, SoundSpecialCharge = 0x1e, SoundStart = 0x25;
+
+    /// <summary>
+    /// The model <paramref name="fighter"/>'s body is drawn with, given its unit's <paramref name="model"/>
+    /// (dataPackPcMdlNameGet, which names the member's pack, yamamoto/pc/NAME.bin: its body, the body's pictures and
+    /// joints, then its face, the unit's own). Each pack's body is one of the field's models, byte for byte. In the
+    /// retail's order: a member wearing accessory 0x2d in any of its three slots (calcAccEquChk) fights in its "m" body
+    /// (shionm, momom, chaosm, jrm); KOS-MOS fights in her first body (kosmos1, her visor down) while the story is short
+    /// of its tenth scenario (MenuScenarioNoGet), as the longplay's tutorial shows her (881.5 and 970.85 s); and any member
+    /// holding group 7's 0x2 or 0x1 (calcStatGet) is drawn as momoa or momob.
+    /// </summary>
+    public string FighterBody(BattleCombatant fighter, string model)
+    {
+        if (!_party.Contains(fighter)) return model;
+        string body = model;
+        if (_state?.Units is { } units && units.Wears(fighter.CharacterId, AccessoryBodyAccessory)
+            && AccessoryBodies.TryGetValue(fighter.CharacterId, out var worn)) body = worn;
+        if (fighter.CharacterId == 2 && _state is { } state && state.ScenarioNumber() < 10) body = "char/pc/kosmos1";
+        if (Holds(fighter, 7, 0x2)) body = "char/pc/momo1";
+        else if (Holds(fighter, 7, 0x1)) body = "char/pc/momo2";
+        return body;
+    }
+
+    /// <summary>The accessory that puts a member in its "m" body, and those bodies by character (shion3, momo3, chaos1 and jr2 are shionm's, momom's, chaosm's and jrm's).</summary>
+    private const int AccessoryBodyAccessory = 0x2d;
+
+    private static readonly Dictionary<int, string> AccessoryBodies = new()
+    {
+        [3] = "char/pc/shion3", [6] = "char/pc/momo3", [1] = "char/pc/chaos1", [7] = "char/pc/jr2",
+    };
 
     public IReadOnlyList<(int Unit, int Motion, bool Loop)> TakeFaces()
     {
@@ -977,10 +1146,10 @@ public sealed class BattleSession
 
     /// <summary>
     /// The motion a unit stands in (unitMotStandSet): 0x1d while it guards (its object's 0x800), 2 for a member under a
-    /// fifth of its HP (calcIdol2Chk, which spares the enemies), and otherwise 1.
+    /// fifth of its HP (calcIdol2Chk, which spares the enemies and an A.G.W.S., its record's 0x40), and otherwise 1.
     /// </summary>
     /// <remarks>The overlay keeps a pinched member in 1 while its object's 0x8 is set (unitTelOut's hidden unit) and its motion is not 0x1c or 0x23; a hidden unit is not drawn, so the flag is not kept here.</remarks>
-    private int StandMotion(BattleCombatant unit) => unit.Guarding ? 0x1d : _party.Contains(unit) && unit.Hp < unit.MaxHp / 5 ? 2 : 1;
+    private int StandMotion(BattleCombatant unit) => unit.Guarding ? 0x1d : _party.Contains(unit) && !unit.IsAgws && unit.Hp < unit.MaxHp / 5 ? 2 : 1;
 
     private void Play(BattleCombatant unit, int motion, bool loop = false, int weapon = 0, string? pack = null)
     {
@@ -1037,8 +1206,11 @@ public sealed class BattleSession
     /// <summary>The window naming the acting member's shown status while its command is chosen, or null.</summary>
     private FieldWindow? _statusNamed;
 
-    /// <summary>Whether an enemy's think code is choosing its turn, whose messages wait for the turn to come up.</summary>
-    private bool _enemyThinking;
+    /// <summary>
+    /// Whether a program runs ahead of the actions still to show: an enemy's code choosing its turn, or a set's code for
+    /// a strike that lands. Its messages wait for those actions to play, as the retail's come up when they happen.
+    /// </summary>
+    private bool _runningAhead;
 
     /// <summary>How many of the enemies' messages wait in the shows for their turns.</summary>
     private int _messagesHeld;
@@ -1081,6 +1253,9 @@ public sealed class BattleSession
     /// </summary>
     private readonly Dictionary<BattleCombatant, (int Arrives, int Frames)> _entering = new();
 
+    /// <summary>The enemies not yet on the field, by the frames until each fades in (unitCmdBtst).</summary>
+    private readonly Dictionary<BattleCombatant, int> _enemiesEntering = new();
+
     /// <summary>
     /// The motion a member enters in and the one its weapons play with it (unitCmdBtst: 35 and 47, one-based in the
     /// member's pack; Shion's case swings open on 47).
@@ -1109,6 +1284,41 @@ public sealed class BattleSession
 
     /// <summary>The set program's handler for the battle's set, started when the units have entered.</summary>
     private string _setHandler = "";
+
+    /// <summary>Whether a program holds the pad (VPAD_ENEBLE): the battle then takes only the buttons it presses.</summary>
+    public bool VirtualPad { get; private set; }
+
+    /// <summary>The buttons the program pressed this frame (VPAD_SET), in its bits.</summary>
+    private int _virtualPress;
+
+    /// <summary>The buttons of the virtual pad's bits, in order (the table at 0xa3eda8); L2, R2 and select take none.</summary>
+    private static readonly GameAction[] VirtualButtons =
+    {
+        GameAction.Up, GameAction.Down, GameAction.Left, GameAction.Right, GameAction.Triangle, GameAction.Cross, GameAction.Square,
+        GameAction.Circle, GameAction.L1, GameAction.None, GameAction.R1, GameAction.None, GameAction.Start, GameAction.None,
+    };
+
+    /// <summary>The buttons the program pressed this frame, which the battle takes as the player's.</summary>
+    public IReadOnlyList<GameAction> TakeVirtualPress()
+    {
+        int pressed = _virtualPress;
+        _virtualPress = 0;
+        if (pressed == 0) return Array.Empty<GameAction>();
+        return Enumerable.Range(0, VirtualButtons.Length).Where(bit => (pressed >> bit & 1) != 0 && VirtualButtons[bit] != GameAction.None).Select(bit => VirtualButtons[bit]).ToList();
+    }
+
+    /// <summary>
+    /// Runs the set's code for a turn's start or end (thinkTurnStartExec, thinkTurnEndExec) in the set's context, r16
+    /// the unit's number and r25 and r26 how many of the party and of the enemies still stand (unitLiveNumGet).
+    /// </summary>
+    private void TurnProgram(string entry, BattleCombatant unit)
+    {
+        if (_setProgram is not { } program) return;
+        program.Set(0x8010, UnitNumber(unit));
+        program.Set(0x8019, _party.Count(member => member.Alive));
+        program.Set(0x801a, _enemies.Count(enemy => enemy.Alive));
+        program.Script.InvokeHandler($"{_setHandler}.{entry}", null);
+    }
     private const int EntryFrames = 286;
 
     /// <summary>
@@ -1301,10 +1511,10 @@ public sealed class BattleSession
         actor.Ap -= cost;
         Fire(actor, pressed);
         var slot = CurrentEventSlot;
-        int damage = RetailDamage(actor, target, technique) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
+        int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, pressed)) ?? Math.Max(1, actor.EffectiveAttack * 2 - target.EffectiveDefense);
         ShowAction(actor, technique, target, damage, lead: false, returns: false);
         bool standing = target.Hp > 0;
-        Land(actor, target, damage);
+        Land(actor, target, damage, technique);
         Counter(actor, target, technique);
         // A Tech Attack counts its uses and the enemies it fells, as the Tech Attacks screen's Set step shows them.
         if (_state != null && actor.CharacterId > 0 && _state.Vitals(actor.CharacterId).TechAttacks.TryGetValue(technique, out var attack))
@@ -1506,7 +1716,7 @@ public sealed class BattleSession
             // record's 0x1c holds 0x1000, 0x22 when it holds 0x2000, and 0x21 otherwise.
             if (_enemies.Contains(target) && _state?.Units is { } units)
             {
-                int kind = units.Field(target.CharacterId, 0x1c, 2);
+                int kind = RecordField(target, 0x1c, 2);
                 _sounds.Add((kind & 0x1000) != 0 ? 0x23 : (kind & 0x2000) != 0 ? 0x22 : 0x21);
             }
             if (pointsBanner > 0) (_bannerX, _bannerKind) = (BannerFrom, pointsBanner);
@@ -1631,17 +1841,26 @@ public sealed class BattleSession
             if (arrives > 0)
             {
                 _entering[member] = (arrives - 1, frames);
-                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true, false)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
+                // unitCmdBtst's next step fades the member in (unitTelIn) as its entry motion plays.
+                if (arrives == 1 && UnitIndex(member) is >= 0 and var unit) { _shown.Add((unit, true, true)); Play(member, EntryMotion, weapon: EntryWeaponMotion); Face(member, 53); }
             }
             else if (frames > 1) _entering[member] = (0, frames - 1);
             // The member stands, and its weapons' motions stop with the entry (unitMotStandSet, unitWpnMotSet 0xff).
             else { _entering.Remove(member); Play(member, 1, loop: true, weapon: WeaponsAtRest); }
+        }
+        foreach (var (enemy, arrives) in _enemiesEntering.ToList())
+        {
+            if (arrives > 1) { _enemiesEntering[enemy] = arrives - 1; continue; }
+            _enemiesEntering.Remove(enemy);
+            if (UnitIndex(enemy) is >= 0 and var unit) _shown.Add((unit, true, true));
         }
         // The units enter before the battle's programs start; the first turn then opens with its camera.
         if (_openingVoiceFrames > 0 && --_openingVoiceFrames == 0) BattleVoice(start: true, null);
         if (_entryFrames > 0 && --_entryFrames == 0)
         {
             _setProgram?.Script.InvokeHandler(_setHandler, null);
+            // The first turn started with the battle, before its programs could (battleCtrl's first calcTurnStart).
+            if (_stockAt < _stock.Count) TurnProgram("start", _stock[_stockAt]);
             if (_stockAt < _stock.Count && _party.Contains(_stock[_stockAt]))
             {
                 _shows.Enqueue((0, null, 0, null, FirstTurnFrames, null));
@@ -1653,6 +1872,7 @@ public sealed class BattleSession
         }
         if (_entryFrames == 0)
         {
+            _virtualPress = 0;
             _setProgram?.Script.Advance();
             foreach (var (mind, _) in _minds.Values) mind.Script.Advance();
         }
@@ -1773,6 +1993,8 @@ public sealed class BattleSession
         _camera = null;
         Light = BattleLight.Default;
         _setProgram = null;
+        (VirtualPad, _virtualPress) = (false, 0);
+        _counterCommands.Clear();
         _minds.Clear();
         View = null;
         _perspective = 0f;
@@ -1907,44 +2129,6 @@ public sealed class BattleSession
                     if (_cameraMode is -2 or 1) { _targetFrom = _target; _targetFrames = frames; _targetElapsed = 0; _targetAround = swing ? _eye : null; _targetCurve = curve; }
                     else { _eyeFrom = _eye; _eyeFrames = frames; _eyeElapsed = 0; _eyeAround = swing ? _target : null; _eyeCurve = curve; }
                 },
-                ["think/UNITPARA_GET(III)V"] = (_, call) => context!.Set(call.Ints[0], UnitParameter(context.Value(call.Ints[2]), call.Ints[1])),
-                // PARTYSIZE_GET (cmdPartySizeGet): the largest size class (unit parameter 13) among one side's units,
-                // the side as unitTblGet numbers it: 0 the party's three places, 1 the enemies' five, 2 all eight.
-                ["think/PARTYSIZE_GET(II)V"] = (_, call) =>
-                {
-                    int side = context!.Value(call.Ints[1]), largest = 0;
-                    for (int number = side == 1 ? 3 : 0; number < (side == 0 ? 3 : 8); number++)
-                        if (UnitOf(number) != null) largest = Math.Max(largest, UnitParameter(number, 13));
-                    context.Set(call.Ints[0], largest);
-                },
-                // STAT_GET, STAT_SET and STAT_RESET (cmdStatGet, cmdStatSet, cmdStatReset): a group's statuses of a unit
-                // among a mask (calcStatGet) into a register, giving it a group's bits as timed statuses (calcStatSet,
-                // the register taking whether they took), and taking them away (calcStatReset).
-                // STATCHK (cmdStatChk): whether a unit's flag word holds any of a mask's bits: 0x80 fallen, 0x400 boosted,
-                // 0x10 waiting in the stock. The enemies' code asks only after 0x400.
-                ["think/STATCHK(III)V"] = (_, call) =>
-                {
-                    int mask = context!.Value(call.Ints[1]);
-                    int flags = UnitOf(context.Value(call.Ints[2])) is { } unit
-                        ? (unit.Alive ? 0 : 0x80) | (unit.Boosted ? 0x400 : 0) | (unit.Stocked ? 0x10 : 0) : 0;
-                    context.Set(call.Ints[0], (flags & mask) != 0 ? 1 : 0);
-                },
-                ["think/STAT_GET(IIII)V"] = (_, call) =>
-                {
-                    int group = context!.Value(call.Ints[1]), mask = context.Value(call.Ints[2]);
-                    context.Set(call.Ints[0], UnitOf(context.Value(call.Ints[3])) is { } unit && group is >= 0 and < 8
-                        ? (unit.Statuses[group] | unit.LastingStatuses[group]) & mask & 0xffff : 0);
-                },
-                ["think/STAT_SET(IIII)V"] = (_, call) =>
-                {
-                    int group = context!.Value(call.Ints[1]), bits = context.Value(call.Ints[2]);
-                    context.Set(call.Ints[0], UnitOf(context.Value(call.Ints[3])) is { } unit && group is >= 0 and < 9 && SetStatus(unit, group, bits) ? 1 : 0);
-                },
-                ["think/STAT_RESET(III)V"] = (_, call) =>
-                {
-                    int group = context!.Value(call.Ints[0]), bits = context.Value(call.Ints[1]);
-                    if (UnitOf(context.Value(call.Ints[2])) is { } unit && group is >= 0 and < 9) ResetStatus(unit, group, bits);
-                },
                 ["think/WAIT_CAM_MOVE()I"] = (_, call) => call.Int = (_eyeFrames > 0 && _eyeElapsed < _eyeFrames) || (_targetFrames > 0 && _targetElapsed < _targetFrames) ? 1 : 0,
                 ["think/LIGHT_AMB(III)V"] = (_, call) => Light = Light with { Ambient = Hundredths(call, 0) },
                 ["think/LIGHT_COL(IIII)V"] = (_, call) => Light = Light with { Colours = Replaced(Light.Colours, context!.Value(call.Ints[0]), Hundredths(call, 1)) },
@@ -1983,18 +2167,7 @@ public sealed class BattleSession
             {
                 if (enemy.Member < 0) continue;
                 ThinkContext? mind = null;
-                var natives = MessageNatives(() => mind!);
-                var fighter = enemy;
-                natives["think/ATKTBL(III)V"] = (_, call) => mind!.Set(call.Ints[0], AttackTable(mind, fighter, mind.Value(call.Ints[1]), mind.Value(call.Ints[2])));
-                natives["think/ATKSET(II)V"] = (_, call) =>
-                {
-                    int table = mind!.Value(call.Ints[0]), pick = mind.Value(call.Ints[1]);
-                    if (pick >= mind.Half(table)) pick = 0;
-                    mind.Set(0x8012, mind.Half(table + 2 + 4 * pick));
-                    mind.Set(0x8013, mind.Half(table + 4 + 4 * pick));
-                };
-                natives["think/THINKSET()V"] = (_, _) => _decision = (mind!.Value(0x8011), mind.Value(0x8012), mind.Value(0x8013));
-                mind = new ThinkContext((byte[])image.Clone(), flows, natives, this);
+                mind = new ThinkContext((byte[])image.Clone(), flows, MessageNatives(() => mind!), this);
                 _minds[enemy] = (mind, $"set{set}.member{enemy.Member}");
             }
         }
@@ -2002,6 +2175,12 @@ public sealed class BattleSession
 
     /// <summary>The enemies' think programs and the handler each runs on its turn.</summary>
     private readonly Dictionary<BattleCombatant, (ThinkContext Mind, string Handler)> _minds = new();
+
+    /// <summary>
+    /// The commands enemies' damage code made as strikes landed (THINKSET through unitCmdListSet): each is taken after
+    /// the command that struck the enemy, before that turn ends (battleExecNorm's list comes before its command 8).
+    /// </summary>
+    private readonly List<(BattleCombatant Enemy, (int Command, int Slot, int Target) Decision)> _counterCommands = new();
 
     /// <summary>The command the last THINKSET made: r17 (zero: no action), r18 the technique slot, r19 the target's number.</summary>
     private (int Command, int Slot, int Target)? _decision;
@@ -2066,7 +2245,7 @@ public sealed class BattleSession
             void Open() => OpenMessage(_messageX, _messageY, text, frames);
             // An enemy chooses while the actions before it still play; its turn's message (the longplay's "Beam E/B",
             // 2151 s) comes up when its turn does, after them.
-            if (!_enemyThinking || _shows.Count == 0) { Open(); return; }
+            if (!_runningAhead || _shows.Count == 0) { Open(); return; }
             _messagesHeld++;
             _shows.Enqueue((0, null, 0, null, 0, () => { _messagesHeld--; Open(); }));
         },
@@ -2198,6 +2377,17 @@ public sealed class BattleSession
                 _shown.Add((unit, false, false));
             }
         }
+        // The enemies' files load after the members' (entryPhase35, entryPhase36), and each is given the same command,
+        // which first waits a random 0 to 9 of the battle's steps (dataUnitFileLoad2's rnd(10) for a unit with flag
+        // 0x40), then fades it in standing: the longplay's three drones come up together, half clear at 1190.5 s. The
+        // wait only staggers the picture, so it does not draw on the battle's dice.
+        _enemiesEntering.Clear();
+        foreach (var enemy in _enemies)
+            if (UnitIndex(enemy) is >= 0 and var unit)
+            {
+                _shown.Add((unit, false, false));
+                _enemiesEntering[enemy] = FirstEntryFrames + EntryLoadFrames * _party.Count + 2 * Random.Shared.Next(10);
+            }
         // unitParaInit gives every unit its full wait; the first stock is made before the first turn.
         _stock.Clear();
         _stockAt = 0;
@@ -2283,10 +2473,10 @@ public sealed class BattleSession
                 _sounds.Add(SoundTaken);
                 // The command list's first row is the member's first technique slot.
                 int technique = Technique(actor, 0);
-                int damage = RetailDamage(actor, target, technique)
+                int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, new[] { 1 }))
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
-                Land(actor, target, damage);
+                Land(actor, target, damage, technique);
                 Counter(actor, target, technique);
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
                 actor.Ap = Math.Max(0, actor.Ap - CommandAp(actor, new[] { 1 }));
@@ -2305,10 +2495,10 @@ public sealed class BattleSession
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
                 int technique = Technique(actor, 1);
-                int damage = RetailDamage(actor, target, technique)
+                int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, new[] { 2 }))
                     ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
                 ShowAction(actor, technique, target, damage, returns: false);
-                Land(actor, target, damage);
+                Land(actor, target, damage, technique);
                 Counter(actor, target, technique);
                 GainBoost(actor, technique, slot);
                 _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -2324,9 +2514,9 @@ public sealed class BattleSession
                 _sounds.Add(SoundTaken);
                 actor.Ap -= weaponAp;
                 if (_state?.Units is { } delays) actor.Delay += delays.Delay(weaponTechnique);
-                int damage = RetailDamage(actor, target, weaponTechnique) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                int damage = RetailDamage(actor, target, weaponTechnique, WeaponSlot(actor, new[] { 4 })) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, weaponTechnique, target, damage, returns: false);
-                Land(actor, target, damage);
+                Land(actor, target, damage, weaponTechnique);
                 Counter(actor, target, weaponTechnique);
                 GainBoost(actor, weaponTechnique, slot);
                 _log = $"{actor.Name} fires on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
@@ -2342,9 +2532,9 @@ public sealed class BattleSession
                 actor.Ap -= DoubleActAp;
                 if (doubles.WeaponRounds(doubles.AgwsWeapon(actor.CharacterId, doubleSlot)) > 0 && actor.Ammo[doubleSlot] != 255) actor.Ammo[doubleSlot]--;
                 actor.Delay += doubles.Delay(doubleTechnique);
-                int damage = RetailDamage(actor, target, doubleTechnique) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
+                int damage = RetailDamage(actor, target, doubleTechnique, doubleSlot) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
                 ShowAction(actor, doubleTechnique, target, damage, returns: false);
-                Land(actor, target, damage);
+                Land(actor, target, damage, doubleTechnique);
                 Counter(actor, target, doubleTechnique);
                 GainBoost(actor, doubleTechnique, slot);
                 _log = $"{actor.Name} strikes {target.Name} twice for {damage} damage!";
@@ -2393,7 +2583,7 @@ public sealed class BattleSession
                     int restored = restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85;
                     if (Holds(hurt, 0, 0x10)) restored = -restored;
                     else if (Holds(hurt, 0, 0x8)) restored /= 2;
-                    Land(actor, hurt, -restored);
+                    Land(actor, hurt, -restored, restoring);
                     if (etherBank > 0) UnitSound(actor, etherBank, 2);
                     _log = $"{actor.Name} casts {named} on {hurt.Name} ({hurt.Hp - before:+#;-#;0} HP)!";
                 }
@@ -2401,7 +2591,7 @@ public sealed class BattleSession
                 {
                     int damage = (choice > 0 && restoring > 0 ? RetailDamage(actor, target, restoring) : null)
                         ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - target.EffectiveDefense / 4f) * critMult));
-                    Land(actor, target, damage);
+                    Land(actor, target, damage, restoring);
                     if (etherBank > 0 && choice > 0) UnitSound(actor, etherBank, 2);
                     _log = $"{actor.Name} casts {(choice > 0 ? named : "Spell Ray")} on {target.Name} for {damage} Ether damage!";
                 }
@@ -2496,8 +2686,10 @@ public sealed class BattleSession
             // The rare chance rises by the share of itself the striker's skills give (calcSkill 0x1000, 0x8000), to 100.
             int bonus = _party.Contains(killer) ? _state.Units.SkillBonus(killer.CharacterId, 0x1000, 0x8000) : 0;
             int rare = Math.Min(100, spoils.RareChance + (bonus > 0 ? spoils.RareChance * bonus / 100 : 0));
-            var (kind, item) = Dice.Next(100) < rare ? (spoils.RareKind, spoils.RareItem)
-                : Dice.Next(100) < spoils.CommonChance ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
+            // A fallen unit holding group 7's 0x8 leaves no rare item (the common roll is taken instead), and one holding
+            // its 0x10 no common one.
+            var (kind, item) = Dice.Next(100) < rare && !Holds(fallen, 7, 0x8) ? (spoils.RareKind, spoils.RareItem)
+                : Dice.Next(100) < spoils.CommonChance && !Holds(fallen, 7, 0x10) ? (spoils.CommonKind, spoils.CommonItem) : (0, 0);
             if (ItemHeld(kind, item)) _spoils.Add((kind, item));
         }
 
@@ -2588,6 +2780,12 @@ public sealed class BattleSession
     /// <summary>Ends a member's turn: the event slot moves on and the next unit's turn comes.</summary>
     private void FinishTurn(BattleCombatant actor, bool extraTurn)
     {
+        while (_counterCommands.Count > 0)
+        {
+            var (enemy, decision) = _counterCommands[0];
+            _counterCommands.RemoveAt(0);
+            EnemyStrike(enemy, decision);
+        }
         NextEventSlot();
         if (!extraTurn)
         {
@@ -2669,7 +2867,7 @@ public sealed class BattleSession
     {
         int kind = units.Kind(technique);
         if (kind is < 0 or > 6 or (>= 1 and <= 4)) return StrikeHit.Struck;
-        int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
+        int targetKind = RecordField(target, 0x1c, 2) & 0xffff;
         if (kind == 0 && (targetKind & 0x80) != 0) return StrikeHit.Missed;
         if (target.Hp <= 0) return StrikeHit.Struck;
         if (target.Guarding) return StrikeHit.Guarded;
@@ -2687,7 +2885,7 @@ public sealed class BattleSession
         return StrikeHit.Struck;
     }
 
-    private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique)
+    private int? RetailDamage(BattleCombatant attacker, BattleCombatant target, int technique, int slot = -1)
     {
         Critical = false;
         Hit = StrikeHit.Struck;
@@ -2723,7 +2921,10 @@ public sealed class BattleSession
             // under Focus Phys Atk (0x400), else a quarter less under Focus Phys Def (0x200); the defence with the armour
             // a fifth more under Phys Def Up (0x800), else a quarter less under Focus Phys Atk, else a quarter more under
             // Focus Phys Def. MOMO Guard (group 3's 0x400) adds a quarter to either of a unit not on the back line.
-            int attack = strength + attacker.Equipment.Attack, defence = vitality + target.Equipment.Defence;
+            // The weapon's attack is the one the command's slot names (calcWpnAtkGet, the command's +8): a member's first
+            // for its keys, its back-pack weapon's for the lone circle; an enemy's command names none.
+            int weaponAttack = _party.Contains(attacker) && slot >= 0 ? units.WeaponAttack(attacker.CharacterId, slot) : 0;
+            int attack = strength + weaponAttack, defence = vitality + target.Equipment.Defence;
             if (Holds(attacker, 2, 0x1000)) attack += attack / 5;
             else if (Holds(attacker, 2, 0x400)) attack += attack / 4;
             else if (Holds(attacker, 2, 0x200)) attack -= attack / 4;
@@ -2782,12 +2983,12 @@ public sealed class BattleSession
         // calcStatAtk: the technique's status, unless its record spares the target's kind, takes when the target may hold
         // it and a roll of a hundred (from one) comes within its chance, twice as likely against a target holding group
         // 1's 0x8.
-        // An attack command (unitCmdAtk) names a weapon slot: an enemy's is none (cmdThinksetSub's −1), a member's its
-        // first (keyCmd2wno), none when that slot is empty. With a slot, a unit flagged 0x40 or of characters 0xbb to
+        // An attack command (unitCmdAtk) names a weapon slot: an enemy's is none (cmdThinksetSub's −1), a member's the one
+        // its keys fire (keyCmd2wno), none when that slot is empty. With a slot, a unit flagged 0x40 or of characters 0xbb to
         // 0xc2 strikes with the slot's attribute when its weapon carries a status; anyone else only when the technique
         // asks (halfword 2's 0x4000), with the weapon's own technique's status for 0x2000 and otherwise the attribute's.
         var status = units.Status(technique);
-        var (weapon, attribute) = _party.Contains(attacker) ? units.WeaponSlot(attacker.CharacterId, 0) : (0, 0);
+        var (weapon, attribute) = _party.Contains(attacker) && slot >= 0 ? units.WeaponSlot(attacker.CharacterId, slot) : (0, 0);
         if (weapon != 0)
         {
             int source = units.TechniqueFlags(technique) & 0x6000;
@@ -2829,8 +3030,8 @@ public sealed class BattleSession
         // HI slots (calcSlotAChk: calcUP's 0x82 and 0x84, the first two of calcSpecEquipOrg's six).
         bool hiSlot = Holds(attacker, 7, 0x200) && _party.Contains(attacker) && _state.Vitals(attacker.CharacterId).Specials.Take(2).Contains(technique);
         int chance = attacker.CriticalStreak ? 80 : CurrentEventSlot == BattleEventSlotKind.Critical || hiSlot ? 50 : 10;
-        if ((units.Field(target.CharacterId, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
-        int targetKind = units.Field(target.CharacterId, 0x1c, 2) & 0xffff;
+        if ((RecordField(target, 0x18, 2) & 0xffff & struck) != 0) chance = 100;
+        int targetKind = RecordField(target, 0x1c, 2) & 0xffff;
         if (technique == 15 && (targetKind & 0xc00) == 0x400) chance += 50;
         else if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 4 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 4
             || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 4) chance += 50;
@@ -2859,7 +3060,7 @@ public sealed class BattleSession
             bool recovery = (targetKind & 0x200) != 0;
             if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 2 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 2
                 || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 2) damage /= 2;
-            int resistance = units.Field(target.CharacterId, 0x1a, 2) & 0xffff;
+            int resistance = RecordField(target, 0x1a, 2) & 0xffff;
             int elements = (target.Statuses[6] | target.LastingStatuses[6]) & 0x1f;
             if (elements != 0) resistance |= elements | 0x2100;
             if ((resistance & element) != 0 && (resistance & 0x6000) != 0)
@@ -2904,9 +3105,11 @@ public sealed class BattleSession
 
     /// <summary>
     /// The strike's end (scenarioBatEnd): <paramref name="by"/>'s command reaches the target, which takes its damage, a unit holding Safety (group 2's 0x1) lives on
-    /// with 1 HP once and spends it, then it gains the status the strike set and loses the one it cured.
+    /// with 1 HP once and spends it, then it gains the status the strike set and loses the one it cured. An enemy whose
+    /// member names code for its damage then runs it (thinkUnitDmgExec) in the set's context: r16 the enemy's number,
+    /// r20 the striker's, r21 the command (unitCmdSet's kind), r22 the technique <paramref name="technique"/>.
     /// </summary>
-    private void Land(BattleCombatant by, BattleCombatant target, int damage)
+    private void Land(BattleCombatant by, BattleCombatant target, int damage, int technique)
     {
         // The command that reached the target marks its user as the one who struck it (calcUP's 0x150, set by
         // unitJobTypeAtk and unitCmdItemSub); what it is worth when it falls goes by that unit.
@@ -2917,6 +3120,19 @@ public sealed class BattleSession
         if (_cured.Group == 8) { if (_cured.Bits != 0) for (int group = 0; group < 4; group++) ResetStatus(target, group, 0x7fff); }
         else if (_cured.Group is >= 0 and < 8) ResetStatus(target, _cured.Group, _cured.Bits);
         (_inflicted, _cured) = ((8, 0), (8, 0));
+        if (_setProgram is { } program && target.Member >= 0 && _enemies.Contains(target))
+        {
+            program.Set(0x8010, UnitNumber(target));
+            program.Set(0x8014, UnitNumber(by));
+            program.Set(0x8015, _command);
+            program.Set(0x8016, technique);
+            program.Set(0x8017, 0);
+            program.Set(0x8019, _party.Count(member => member.Alive));
+            program.Set(0x801a, _enemies.Count(enemy => enemy.Alive));
+            _runningAhead = true;
+            try { program.Script.InvokeHandler($"{_setHandler}.member{target.Member}.damage", null); }
+            finally { _runningAhead = false; }
+        }
     }
 
     /// <summary>
@@ -3259,6 +3475,7 @@ public sealed class BattleSession
     /// </summary>
     private void TurnEnd(BattleCombatant fighter)
     {
+        TurnProgram("end", fighter);
         AfterCommand(fighter, _command);
         _command = 0;
         ReviveFallen();
@@ -3304,13 +3521,27 @@ public sealed class BattleSession
             int gained = Math.Min(MostAp, fighter.Ap + turnAp) - fighter.Ap;
             fighter.Ap += gained;
             if (_party.Contains(fighter)) _apUnshown = (fighter, gained);
+            // The set's code for the turn's start runs as the turn begins: a member's once the actions before it have
+            // played, with its camera (battleCtrl's calcTurnStart comes after battleExec's last), an enemy's as it
+            // chooses. Before the units have entered the programs have not started: the first turn's runs as they do.
+            bool member = _party.Contains(fighter);
+            if (_entryFrames == 0 && !member) TurnProgram("start", fighter);
             // Each turn opens with the turn's camera (camEventTurnStartSet: event 6, the unit and its target).
             // The banner goes when the next unit's turn begins (battleExecNorm's menuCritDispOff).
             int slot = _eventSlot;
             var order = UpcomingTurns().ToList();
-            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () => { _bannerX = null; (_turnShown, _slotShown, _orderShown) = (fighter, slot, order); _apUnshown = null; }));
+            if (advance) _shows.Enqueue((6, fighter, 0, CurrentTarget(), 30, () =>
+            {
+                // The unit whose turn it is as the turn begins: an A.G.W.S. called before it has taken its pilot's
+                // place in the stock since (unitTblChg in the change's show).
+                var now = member && _stockAt < _stock.Count && _party.Contains(_stock[_stockAt]) ? _stock[_stockAt] : fighter;
+                // Its turn's AP is its own (calcTurnStart on the unit the stock now holds).
+                if (!ReferenceEquals(now, fighter)) now.Ap = Math.Min(MostAp, now.Ap + gained);
+                _bannerX = null; (_turnShown, _slotShown, _orderShown) = (now, slot, order); _apUnshown = null;
+                if (member) TurnProgram("start", now);
+            }));
             EnemiesBoost();
-            if (_party.Contains(fighter)) return;
+            if (member) return;
             EnemyTurn(fighter);
             TurnEnd(fighter);
             NextEventSlot();
@@ -3341,7 +3572,7 @@ public sealed class BattleSession
     {
         if (target.Hp <= 0 || _state?.Units is not { } units || (units.TechniqueClass(technique) & 0x80) == 0) return;
         if ((units.TechniqueFlags(technique) & 0x800) != 0) return;
-        int rate = Math.Min(100, units.Field(target.CharacterId, 0x16, 1) + (_party.Contains(target) ? units.SkillBonus(target.CharacterId, 0x4000, 0x4000) : 0));
+        int rate = Math.Min(100, RecordField(target, 0x16, 1) + (_party.Contains(target) ? units.SkillBonus(target.CharacterId, 0x4000, 0x4000) : 0));
         if (Dice.Next(100) >= rate) return;
         if ((_enemies.Contains(target) || Holds(target, 7, 0x800)) && CanBoost(target, counter: true)) BoostUnit(target, counter: true);
         else if (_party.Contains(target)) AddBoostPoints(target, 25);
@@ -3422,16 +3653,30 @@ public sealed class BattleSession
         if (_minds.TryGetValue(enemy, out var thinking))
         {
             _decision = null;
+            // thinkUnitAtkExec: r16 the unit, r17 a command to take.
+            thinking.Mind.Set(0x8010, UnitNumber(enemy));
             thinking.Mind.Set(0x8011, 1);
-            _enemyThinking = true;
+            _runningAhead = true;
             try { thinking.Mind.Script.InvokeHandler(thinking.Handler, null); }
-            finally { _enemyThinking = false; }
-            if (_decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
-            if (_decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
+            finally { _runningAhead = false; }
         }
+        EnemyStrike(enemy, _decision);
+    }
+
+    /// <summary>
+    /// An enemy takes a command its code made (THINKSET's r17 to r19): none, or a command of zero, holds back (the
+    /// tutorial's "Observing"); otherwise it strikes with its slot's technique the member the command names, or the
+    /// first who stands.
+    /// </summary>
+    private void EnemyStrike(BattleCombatant enemy, (int Command, int Slot, int Target)? decision)
+    {
+        var target = _party.FirstOrDefault(p => p.Alive);
+        if (target == null || !enemy.Alive) return;
+        if (decision is { Command: 0 }) { _log += $"\n{enemy.Name} is observing."; return; }
+        if (decision is { } decided && _party.FirstOrDefault(p => p.Alive && p.CharacterId == decided.Target) is { } named) target = named;
         _command = 1;
         int raw = Math.Max(1, enemy.EffectiveAttack - target.EffectiveDefense / 2);
-        int technique = Technique(enemy, _decision?.Slot ?? 0);
+        int technique = Technique(enemy, decision?.Slot ?? 0);
         // unitCmdAtk: the command spends its technique's EP (calcEp of calcTakeEpGet's, negated) as it starts.
         if (technique > 0) enemy.Ep = Math.Clamp(enemy.Ep - EpCost(enemy, technique), 0, enemy.MaxEp);
         int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
@@ -3440,7 +3685,7 @@ public sealed class BattleSession
         int lost = Math.Min(damage, target.Hp);
         _unstruck[target] = _unstruck.GetValueOrDefault(target) + lost;
         ShowAction(enemy, technique, target, damage, landed: () => _unstruck[target] -= lost);
-        Land(enemy, target, damage);
+        Land(enemy, target, damage, technique);
         Counter(enemy, target, technique);
         _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
     }
@@ -3553,6 +3798,7 @@ public sealed class BattleSession
     private readonly Dictionary<string, RasterImage> _statusImages = new(StringComparer.Ordinal);
     private readonly HashSet<string> _statusGiven = new(StringComparer.Ordinal);
     private static readonly System.Numerics.Vector4 DigitTint = new(2f, 2f, 2f, 1f);
+    private static readonly System.Numerics.Vector4 LowHpTint = new(2f, 0f, 0f, 1f);
 
     /// <summary>The names of the status panels' pictures, as the installer saves them.</summary>
     private static IEnumerable<string> StatusPictures()
@@ -3633,7 +3879,7 @@ public sealed class BattleSession
         const float Across = 320f / 512f, Down = 224f / 448f;
         void Put(string picture, float x, float y, float width, float height, System.Numerics.Vector4? tint = null, string blend = "mix")
             => _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), Tint: tint, Blend: blend));
-        void Number(int value, int digits, bool small, float x, float y)
+        void Number(int value, int digits, bool small, float x, float y, System.Numerics.Vector4? tint = null)
         {
             int width = small ? 10 : 12, height = small ? 13 : 16;
             value = Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1);
@@ -3641,7 +3887,7 @@ public sealed class BattleSession
             {
                 int digit = value / (int)Math.Pow(10, place) % 10;
                 // menuNumPut draws its digits with the vertex colour 0xff of the GS's 0x80, which doubles the texels.
-                Put(small ? $"battle_small_{digit}" : $"battle_digit_{digit}", x + at * width, y, width, height, DigitTint);
+                Put(small ? $"battle_small_{digit}" : $"battle_digit_{digit}", x + at * width, y, width, height, tint ?? DigitTint);
             }
         }
         _statusQuads.Clear();
@@ -3686,7 +3932,9 @@ public sealed class BattleSession
             Put("battle_label_ap", x + 48, y + 34, 18, 12);
             Put("battle_label_bg", x + 48, y + 50, 18, 12);
             var (panelHp, panelEp, panelAp, bar) = _panelShown.TryGetValue(member, out var panel) ? panel : (member.Hp, member.Ep, member.Ap, member.BoostPoints);
-            Number((int)panelHp, 4, false, x + 66, y);
+            // menuPlStatPut draws the HP in red (menuNumPut's second colour, 0xff 0 0) while calcIdol2Chk holds: under a
+            // fifth of the most, for any unit but an A.G.W.S.
+            Number((int)panelHp, 4, false, x + 66, y, member.Hp < member.MaxHp / 5 && !member.IsAgws ? LowHpTint : null);
             Put("battle_slash", x + 118, y + 2, 8, 16);
             Number(member.MaxHp, 4, true, x + 126, y + 2);
             Number((int)panelEp, 2, false, x + 90, y + 17);
@@ -4322,10 +4570,35 @@ public sealed class BattleSession
         else
         {
             int number = _state?.Units?.Agws(actor.CharacterId) ?? 0;
-            if (_state?.Units?.Numbered(number) is not { } record) return;
+            if (_state?.Units is not { } units || units.Numbered(number) is not { } table) return;
+            // The A.G.W.S. is made from its own record and its pilot (dataUnitInitSet's copy, number 0x11 and on):
+            // the pilot's ether attack and defence, dexterity, evasion and EP (calcTotalParaMenuSub), then its frame's
+            // HP, vitality, ether defence and agility and its engine's strength on top (AgwsParts).
+            var parts = units.AgwsParts(number);
+            var pilotRecord = actor.Record ?? table;
+            var record = table with
+            {
+                Hp = table.Hp + parts.Hp, Ep = actor.MaxEp, Strength = table.Strength + parts.Strength, Vitality = table.Vitality + parts.Vitality,
+                EtherAttack = pilotRecord.EtherAttack, EtherDefense = pilotRecord.EtherDefense + parts.EtherDefence, Agility = table.Agility + parts.Agility,
+            };
+            var raw = new byte[RetailUnitTable.RecordSize];
+            for (int field = 0; field < raw.Length; field++) raw[field] = (byte)units.Field(number, field, 1);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x00), (short)record.Hp);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x02), (short)record.Ep);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x04), (short)record.Strength);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x06), (short)record.Vitality);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x08), (short)record.EtherAttack);
+            BitConverter.TryWriteBytes(raw.AsSpan(0x0a), (short)record.EtherDefense);
+            raw[0x0c] = (byte)UnitParameter(slot, 6);
+            raw[0x0d] = (byte)UnitParameter(slot, 7);
+            raw[0x0e] = (byte)record.Agility;
             next = new BattleCombatant(actor.Name, record.Hp, actor.MaxEp, record.Strength, record.Vitality, number, null, actor.Ep)
             {
-                Pilot = actor, Record = record, Agility = record.Agility, Ap = actor.Ap, BoostGauge = actor.BoostGauge, BoostPoints = actor.BoostPoints,
+                Pilot = actor, Record = record, UnitRecord = raw, Agility = record.Agility, Ap = actor.Ap,
+                BoostGauge = actor.BoostGauge, BoostPoints = actor.BoostPoints,
+                // Its own equipment (its default equipment, entry unit − 1): calcPhyDefGet and calcMagDefGet add its
+                // weapons' and parts' defences as they do a member's.
+                Equipment = units.Equipment(number),
             };
         }
         next.Place = -place;

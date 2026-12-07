@@ -72,6 +72,13 @@ public sealed class GameSession : IDisposable
     private int _scriptIndex;
     private int _streamStarts;
     private int _currentEventId;
+
+    /// <summary>
+    /// The movies of the running event still to play before its script starts, as its list names them
+    /// (<see cref="FieldPlace.Movies"/>); the script waits, unstarted, while any is left or playing.
+    /// </summary>
+    private readonly Queue<string> _eventMovies = new();
+    private bool _scriptWaiting;
     private bool _scriptFrame;
 
     private string _subtitleText = "";
@@ -280,6 +287,13 @@ public sealed class GameSession : IDisposable
         if (Stage == GameStage.Field && (Battle.Active || Battle.Busy))
         {
             Battle.Step();
+            // The buttons the battle's program pressed this frame (VPAD_SET) go to the battle as the player's would.
+            if (Battle.TakeVirtualPress() is { Count: > 0 } pressed)
+            {
+                _virtualPressing = true;
+                foreach (var button in pressed) HandleAction(button);
+                _virtualPressing = false;
+            }
             if (Battle.View is { } view) _field.SetBattleView(view.Eye, view.Target, view.Field, view.Roll);
             foreach (var (unit, at) in Battle.TakeMoves()) _field.MoveBattleUnit(unit, at);
             foreach (var (unit, toward) in Battle.TakeTurns()) _field.TurnBattleUnit(unit, toward);
@@ -361,6 +375,9 @@ public sealed class GameSession : IDisposable
         _host.RedrawTitle();
     }
 
+    /// <summary>Whether the action being handled is a press of the battle's virtual pad.</summary>
+    private bool _virtualPressing;
+
     public bool HandleAction(GameAction action)
     {
         if (action == GameAction.None) return false;
@@ -435,6 +452,8 @@ public sealed class GameSession : IDisposable
                 {
                     // A battle message that waits for the button takes it first.
                     if (action is GameAction.Cross or GameAction.Circle && Battle.Confirm()) return true;
+                    // A tutorial that holds the pad (VPAD_ENEBLE) takes the commands itself: the battle reads only its pad.
+                    if (Battle.VirtualPad && !_virtualPressing) return true;
                     // With R1 or R2 held the square, the triangle and the circle boost the party's first, second and third
                     // member (battleCtrlBoostPl, which battleCtrl asks before anything else).
                     if (Battle.BoostHeld && action is GameAction.Square or GameAction.Triangle or GameAction.Circle)
@@ -676,6 +695,8 @@ public sealed class GameSession : IDisposable
     private void Run(int index)
     {
         _scriptIndex = index;
+        _eventMovies.Clear();
+        _scriptWaiting = false;
         var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
         _field.State.Bind(natives);
         natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => SetSceneLocation(call);
@@ -754,15 +775,36 @@ public sealed class GameSession : IDisposable
             _script = new SceneScript(document.RootElement, natives);
         _streamStarts = 0;
         _scriptFrame = false;
-        _script.Start();
+        // The retail runs the event's list in order: its movies play before its script starts.
+        _eventMovies.Clear();
+        foreach (string movie in place.Movies) _eventMovies.Enqueue(movie);
+        _scriptWaiting = true;
+        PlayEventMovie();
+        return true;
+    }
+
+    /// <summary>
+    /// Plays the next of the event's movies that opens; with none left, starts the event's script.
+    /// </summary>
+    private void PlayEventMovie()
+    {
+        while (_eventMovies.TryDequeue(out string? name))
+            if (_catalog.OpenSceneMovie(name) is { } opened)
+            {
+                StartMovie(opened);
+                return;
+            }
+        _scriptWaiting = false;
+        _script!.Start();
         _stage.Advance(_script.Tick);
         Follow();
-        return true;
     }
 
     private void ShowField(int place, int entrance)
     {
         _script = null;
+        _eventMovies.Clear();
+        _scriptWaiting = false;
         _audio.Stop("voice");
         ShowSubtitle("", 0, 0, MessageLayout.DefaultLines);
         _paused = false;
@@ -798,6 +840,11 @@ public sealed class GameSession : IDisposable
         _host.SetPauseVisible(false);
         FieldMenu.CloseAll();
         Battle.Cancel();
+        if (_scriptWaiting)
+        {
+            PlayEventMovie();
+            return;
+        }
         _script!.Finished();
         Follow();
     }
@@ -819,9 +866,12 @@ public sealed class GameSession : IDisposable
         Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
         if (_catalog.BattleModels() is { } battleModels)
             // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
-            _field.StandBattle(Battle.Map, Battle.Light, Battle.Party.Concat(Battle.Enemies)
-                .Select(fighter => (fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "", fighter.Place,
-                    Battle.Party.Contains(fighter) ? MemberWeapons(fighter.CharacterId) : new List<(string, int, bool)>())));
+            _field.StandBattle(Battle.Map, Battle.Light, Battle.Party.Concat(Battle.Enemies).Select(fighter =>
+            {
+                string model = fighter.CharacterId > 0 && fighter.CharacterId < battleModels.Length ? battleModels[fighter.CharacterId] : "";
+                return (model, Battle.FighterBody(fighter, model), fighter.Place,
+                    Battle.Party.Contains(fighter) ? MemberWeapons(fighter.CharacterId) : (IReadOnlyList<(string, int, bool)>)new List<(string, int, bool)>());
+            }));
     }
 
     /// <summary>The weapons a party member carries: each one's model, the accessory it hangs on and whether it is drawn.</summary>

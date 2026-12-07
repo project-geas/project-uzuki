@@ -227,6 +227,15 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     /// the stage instance in reference slot 0, <paramref name="actor"/> in slot 1, and <paramref name="window"/> in
     /// slot 2.
     /// </summary>
+    /// <summary>Whether the handler <paramref name="method"/> of the scene's class is still running.</summary>
+    public bool Running(string method)
+    {
+        string id = $"{Scene}.{method}";
+        for (int i = 0; i < Flows.Count; i++)
+            if (Flows[i] == id) return _runtime.Status(i) is not (FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled);
+        return false;
+    }
+
     public bool InvokeHandler(string method, object? actor, object? window = null)
     {
         if (string.IsNullOrEmpty(method)) return false;
@@ -294,8 +303,12 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         return value;
     }
 
-    /// <summary>The actor the game puts under the player's control, when the script has made one.</summary>
-    public ScriptObject? Player { get; private set; }
+    /// <summary>
+    /// The actor the game puts under the player's control, when the script has made one: the stage's player field, or
+    /// the character that last called <c>Chr.setPlayer</c> (a place's own player class calls it from its <c>init</c>,
+    /// which the retail runs as it makes the stage, STAGE_instance).
+    /// </summary>
+    public ScriptObject? Player { get; set; }
 
     /// <summary>A class the script names, with the slots a native needs it to have.</summary>
     /// <param name="name">The class's name ("xeno/util/Layout").</param>

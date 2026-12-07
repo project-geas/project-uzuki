@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 118;
+    public const int Schema = 128;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -458,8 +458,16 @@ public sealed class RetailInstallation
                     {
                         int at = setTable + set * 10;
                         if (BitConverter.ToUInt16(think, at + 4) is var code and > 0) thinkEntries.Add(($"set{set}", code));
+                        // Its code for each turn's start (thinkTurnStartExec, after calcTurnStart) and end (thinkTurnEndExec,
+                        // before calcTurnEnd): the tutorials' messages and the virtual pad that shows their commands.
+                        if (BitConverter.ToUInt16(think, at + 6) is var start and > 0) thinkEntries.Add(($"set{set}.start", start));
+                        if (BitConverter.ToUInt16(think, at + 8) is var end and > 0) thinkEntries.Add(($"set{set}.end", end));
                         for (int unit = BitConverter.ToUInt16(think, at), number = 0; unit + 8 <= think.Length && BitConverter.ToUInt16(think, unit) != 0; unit += 8, number++)
+                        {
                             if (BitConverter.ToUInt16(think, unit + 4) is var ai and > 0) thinkEntries.Add(($"set{set}.member{number}", ai));
+                            // Its code as a strike's damage lands on it (thinkUnitDmgExec, from scenarioBatEnd).
+                            if (BitConverter.ToUInt16(think, unit + 6) is var damage and > 0) thinkEntries.Add(($"set{set}.member{number}.damage", damage));
+                        }
                     }
                     File.WriteAllText(Path.Combine(stage, "battle", "think", $"{index:000}.json"), ThinkTranslation.Translate($"think{index:000}", think, thinkEntries).ToJsonString());
                     files[$"battle/think/{index:000}.flows"] = $"battle/think/{index:000}.json";
@@ -648,6 +656,8 @@ public sealed class RetailInstallation
                         }
                 }
                 var faceSheets = new Dictionary<string, string>(StringComparer.Ordinal);
+                // The enemies' sound sets the places load (enese).
+                var enemySoundSets = new SortedSet<string>(StringComparer.Ordinal);
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);
@@ -688,6 +698,7 @@ public sealed class RetailInstallation
                         ["map"] = place.Map,
                         ["stage"] = place.Stage,
                         ["enemies"] = place.Enemies,
+                        ["movies"] = new JsonArray(place.Movies.Select(name => (JsonNode)name).ToArray()),
                         ["actors"] = new JsonArray(held.Select(name => (JsonNode)name).ToArray()),
                         ["faces"] = faces,
                     };
@@ -699,6 +710,16 @@ public sealed class RetailInstallation
                         placeMotions.Add(pack);
                     }
                     if (motions.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["motions"] = motions;
+                    // The sound set each enemy plays from (enese), by its model as the place's actors name it.
+                    var enemySounds = new JsonObject();
+                    foreach (var (actor, set) in place.EnemySounds)
+                    {
+                        string model = ActorModel(data, names, actor);
+                        if (model.Length == 0 || !data.Contains(SystemSounds.EnemySets + set + ".SED") || !data.Contains(SystemSounds.EnemySets + set + ".SWD")) continue;
+                        enemySounds[Asset(model)] = set;
+                        enemySoundSets.Add(set);
+                    }
+                    if (enemySounds.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["enemy_sounds"] = enemySounds;
                     if (place.Map.Length > 0) maps.Add(place.Map);
                     if (place.Enemies.Length > 0 && data.Contains($"matumoto/{place.Enemies}.dat")) enemySets.Add(place.Enemies);
                     if (place.Map.Length > 0 && place.Stage.Length > 0)
@@ -708,6 +729,21 @@ public sealed class RetailInstallation
                     }
                 }
                 File.WriteAllText(Path.Combine(stage, "places.json"), new JsonObject { ["schema"] = 1, ["places"] = places }.ToJsonString());
+                progress("Rendering the enemies' sounds with the game's sound driver…");
+                foreach (string set in enemySoundSets)
+                {
+                    byte[] bank = data.Read(SystemSounds.EnemySets + set + ".SWD"), enemySequences = data.Read(SystemSounds.EnemySets + set + ".SED");
+                    foreach (int number in SystemSounds.Numbers(enemySequences))
+                    {
+                        // The field holds its own bank (REGISTCF) beside the enemies': an enemy's sound may
+                        // change to it (GUNO024C's sound 6, as it sees the player).
+                        byte[] wav = SystemSounds.Render(_host.CreateAudioSandbox(), libsd, ssd, new[] { fieldBank, bank }, enemySequences, number);
+                        if (wav.Length == 0) continue;
+                        string asset = SystemSounds.EnemyAsset(set, number);
+                        File.WriteAllBytes(Path.Combine(stage, asset + ".wav"), wav);
+                        files[asset] = asset + ".wav";
+                    }
+                }
                 // The enemy presets each place loads (Enemy_LoadPreset: a count, then a record of 0x50 an enemy, which the
                 // enemy's argument 0x2c picks), a line a record: Enemy_Init gives the enemy its distances, speed, sight,
                 // radius, kind of behaviour, its counts and its flags (+0x3c) from it.
@@ -717,7 +753,7 @@ public sealed class RetailInstallation
                     var lines = new List<string>();
                     for (int at = 4, index = 0, count = BitConverter.ToInt32(presets, 0); index < count && at + 0x50 <= presets.Length; index++, at += 0x50)
                         lines.Add(FormattableString.Invariant(
-                            $"{BitConverter.ToSingle(presets, at + 0x04)} {BitConverter.ToSingle(presets, at + 0x0c)} {BitConverter.ToSingle(presets, at + 0x10)} {BitConverter.ToSingle(presets, at + 0x14)} {BitConverter.ToSingle(presets, at + 0x1c)} {presets[at + 0x2e]} {BitConverter.ToUInt16(presets, at + 0x24)} {BitConverter.ToInt16(presets, at + 0x30)} {BitConverter.ToSingle(presets, at)} {BitConverter.ToSingle(presets, at + 0x08)} {BitConverter.ToInt32(presets, at + 0x3c)}"));
+                            $"{BitConverter.ToSingle(presets, at + 0x04)} {BitConverter.ToSingle(presets, at + 0x0c)} {BitConverter.ToSingle(presets, at + 0x10)} {BitConverter.ToSingle(presets, at + 0x14)} {BitConverter.ToSingle(presets, at + 0x1c)} {presets[at + 0x2e]} {BitConverter.ToUInt16(presets, at + 0x24)} {BitConverter.ToInt16(presets, at + 0x30)} {BitConverter.ToSingle(presets, at)} {BitConverter.ToSingle(presets, at + 0x08)} {BitConverter.ToInt32(presets, at + 0x3c)} {BitConverter.ToUInt16(presets, at + 0x28)} {BitConverter.ToUInt16(presets, at + 0x32)} {BitConverter.ToUInt16(presets, at + 0x38)} {BitConverter.ToUInt16(presets, at + 0x3a)} {BitConverter.ToSingle(presets, at + 0x34)}"));
                     Directory.CreateDirectory(Path.Combine(stage, "enemies"));
                     File.WriteAllLines(Path.Combine(stage, "enemies", set + ".txt"), lines);
                     files["enemies/" + set] = $"enemies/{set}.txt";
@@ -781,7 +817,9 @@ public sealed class RetailInstallation
                             _host.SavePng(sheet.Picture(surface.Texture), Path.Combine(stage, picture + ".png"));
                             files[picture] = picture + ".png";
                         }
-                        formation.Append(name).Append('\t').Append(picture);
+                        // The material's diffuse share colours the parallel lights (the marker's pyramid takes 1.23, its base a cyan).
+                        formation.Append(name).Append('\t').Append(picture).Append('\t').Append(string.Join(' ', new[] { surface.Diffuse.X, surface.Diffuse.Y, surface.Diffuse.Z }
+                            .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
                         for (int vertex = 0; vertex < surface.Vertices.Count; vertex++)
                         {
                             var (at, normal, uv) = (surface.Vertices[vertex], surface.Normals[vertex], surface.Uv[vertex]);
@@ -1106,13 +1144,18 @@ public sealed class RetailInstallation
                 }
                 var areas = new JsonArray();
                 foreach (var area in undu.Areas)
-                    areas.Add(new JsonObject
-                    {
-                        ["camera"] = area.Camera,
-                        ["height"] = area.Height,
-                        ["min"] = new JsonArray { area.MinX, area.MinZ },
-                        ["max"] = new JsonArray { area.MaxX, area.MaxZ },
-                    });
+                {
+                    var areaVertices = new JsonArray();
+                    foreach (var vertex in area.Mesh.Vertices) areaVertices.Add(new JsonArray { vertex.X, vertex.Y, vertex.Z });
+                    var areaTriangles = new JsonArray();
+                    foreach (var triangle in area.Mesh.Triangles)
+                        areaTriangles.Add(new JsonObject
+                        {
+                            ["vertices"] = new JsonArray { triangle.Corners[0], triangle.Corners[1], triangle.Corners[2] },
+                            ["neighbours"] = new JsonArray { triangle.Neighbours[0], triangle.Neighbours[1], triangle.Neighbours[2] },
+                        });
+                    areas.Add(new JsonObject { ["camera"] = area.Camera, ["vertices"] = areaVertices, ["triangles"] = areaTriangles });
+                }
                 cameras["areas"] = areas;
                 string cameraFile = $"map/{map}.cameras";
                 File.WriteAllText(Path.Combine(stage, cameraFile), cameras.ToJsonString());
@@ -1481,12 +1524,13 @@ public sealed class RetailInstallation
         var icon = new (int X, int Y)[] { (896, 0), (916, 0), (936, 0), (956, 0), (896, 24), (916, 24), (936, 24), (976, 24), (976, 0), (996, 0) };
         for (int entry = 0; entry < icon.Length; entry++) yield return ($"menu_save_face_{entry}", Cut(icons, icon[entry].X, icon[entry].Y, 20, 24));
         // The field menu's cursor, an orange point aimed right in eight frames 16 apart from 0, 192, and the mark beside
-        // the leading member's HP, 36 by 23 at 208, 231.
+        // the leading member's HP: sprite table 3 (0x36cd30) entry 43, 32 by 24 at 209, 232 in its own palette 0xfdf00
+        // (the sheet's byte 0x37c00).
         for (int frame = 0; frame < 8; frame++) yield return ($"menu_arrow_{frame}", Cut(light, 16 * frame, 192, 16, 16));
-        yield return ("menu_leader", Cut(light, 208, 231, 36, 23));
-        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 28 by 20.
-        yield return ("menu_tab_l1", Cut(light, 161, 60, 28, 20));
-        yield return ("menu_tab_r1", Cut(light, 160, 20, 28, 20));
+        yield return ("menu_leader", Cut(Decode(0x37c00), 209, 232, 32, 24));
+        // The tabs that turn to the previous and next member, L1 aimed left and R1 aimed right, 29 by 20 (sprite table 1).
+        yield return ("menu_tab_l1", Cut(light, 160, 60, 29, 20));
+        yield return ("menu_tab_r1", Cut(light, 160, 20, 29, 20));
         // The controller's buttons, 22 by 24 from 0, 208: circle, square, triangle and cross.
         for (int button = 0; button < 4; button++) yield return ($"menu_button_{button}", Cut(light, 22 * button, 208, 22, 24));
         // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.

@@ -152,6 +152,12 @@ public sealed class FieldActor
     public bool Gone { get; set; }
 
     /// <summary>
+    /// The crate or trap the object is hidden in until it breaks (SetHideObject: the container's byte at 5 names the
+    /// object), or null.
+    /// </summary>
+    public FieldActor? HiddenIn { get; set; }
+
+    /// <summary>
     /// The frames the broken object is still drawn for, as the retail's own broken object is; a negative number for an
     /// object the engine leaves where it is, for the script to take away itself.
     /// </summary>
@@ -186,6 +192,19 @@ public sealed class FieldActor
 
     /// <summary>The frames the enemy has chased for (ext+0x6e).</summary>
     public int ChaseFrames { get; set; }
+
+    /// <summary>
+    /// The thirty-a-second steps an electric hit still slows this enemy for, and a seal still holds it (+0x50, +0x52):
+    /// while they last its hit's flag stays, which slows its chase and gives the battle its bonus.
+    /// </summary>
+    /// <summary>The way, in degrees, an enemy turns toward a share at a time (unit +0x9e4); none until it is given one.</summary>
+    public float? AimTurn { get; set; }
+
+    /// <summary>How far a reaching enemy reaches this step (Enemy_Tentacle); 0 when it does not reach.</summary>
+    public float TentacleReach { get; set; }
+
+    public int ElectricFrames { get; set; }
+    public int SealFrames { get; set; }
 
     /// <summary>The frames the retail's own object has counted (the unit's halfword at 0xa8): how far the item box's lid has turned.</summary>
     public int Count { get; set; }

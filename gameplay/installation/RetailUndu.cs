@@ -96,16 +96,13 @@ public sealed class RetailUndu
     public LightZone? Lights { get; }
 
     /// <summary>
-    /// One of a map's camera floors: the ground one of the place's cameras watches. The camera is the one the stage
-    /// script names that camera with.
+    /// One of a map's camera floors: the ground one of the place's cameras watches, a mesh like a walk floor's
+    /// (CameraType0 runs UnduCheck of the camera's eye on it). The camera is the one the stage script names that
+    /// camera with.
     /// </summary>
     /// <param name="Camera">The number the stage script names that camera with.</param>
-    /// <param name="Height">How high the floor's ground lies.</param>
-    /// <param name="MinX">The floor's western edge.</param>
-    /// <param name="MaxX">The floor's eastern edge.</param>
-    /// <param name="MinZ">The floor's northern edge.</param>
-    /// <param name="MaxZ">The floor's southern edge.</param>
-    public readonly record struct CameraArea(int Camera, float Height, float MinX, float MaxX, float MinZ, float MaxZ);
+    /// <param name="Mesh">The floor's vertices and triangles, its open edges those with no triangle across.</param>
+    public readonly record struct CameraArea(int Camera, Floor Mesh);
 
     /// <summary>The camera floors of the map: the ground each of the place's cameras watches.</summary>
     public IReadOnlyList<CameraArea> Areas { get; }
@@ -148,33 +145,17 @@ public sealed class RetailUndu
         Zones = ReadZones(data);
         Lights = ReadLights(data, floors > 0 ? direct : -1);
 
-        // The camera floors: each is a rectangle of ground that one of the place's cameras watches. The number the
-        // table gives it is the one the stage script names that camera with.
+        // The camera floors: each is a mesh of ground that one of the place's cameras watches, with a mesh header like a
+        // walk floor's. The number the table gives it is the one the stage script names that camera with.
         int areas = data[2];
         int areaTable = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(8));
         var watched = new List<CameraArea>(areas);
         for (int index = 0; index < areas; index++)
         {
             int at = areaTable + index * 20;
-            int number = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(at + 2));
-            int vertices = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(at + 4));
-            int normals = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(at + 8));
-            var corners = new Vector3[(normals - vertices) / 12];
-            for (int corner = 0; corner < corners.Length; corner++)
-            {
-                int point = vertices + corner * 12;
-                corners[corner] = new(BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(point)),
-                    BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(point + 4)),
-                    BinaryPrimitives.ReadSingleLittleEndian(data.AsSpan(point + 8)));
-            }
-            if (corners.Length == 0) continue;
-            float minX = corners[0].X, maxX = corners[0].X, minZ = corners[0].Z, maxZ = corners[0].Z;
-            foreach (var corner in corners)
-            {
-                minX = MathF.Min(minX, corner.X); maxX = MathF.Max(maxX, corner.X);
-                minZ = MathF.Min(minZ, corner.Z); maxZ = MathF.Max(maxZ, corner.Z);
-            }
-            watched.Add(new CameraArea(number, corners[0].Y, minX, maxX, minZ, maxZ));
+            var mesh = ReadFloor(data, at);
+            if (mesh.Vertices.Length == 0 || mesh.Triangles.Length == 0) continue;
+            watched.Add(new CameraArea(BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(at + 2)), mesh));
         }
         Areas = watched;
     }

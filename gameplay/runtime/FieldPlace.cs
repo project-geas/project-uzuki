@@ -36,8 +36,20 @@ public sealed class FieldPlace
     /// <summary>The set of enemy presets the place loads ("MC_ENS"); empty when it loads none.</summary>
     public string Enemies { get; }
 
-    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions, string enemies)
+    /// <summary>
+    /// The movies the place plays before its script runs, by the name its list gives (<c>movie/mpeg2/NAME.pss</c>);
+    /// empty when it plays none.
+    /// </summary>
+    public IReadOnlyList<string> Movies { get; }
+
+    /// <summary>The sound set each enemy of the place plays from (its <c>enese</c>), by the name the installation holds the enemy's model under.</summary>
+    public IReadOnlyDictionary<string, string> EnemySounds { get; }
+
+    public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions, string enemies, IReadOnlyList<string> movies,
+        IReadOnlyDictionary<string, string>? enemySounds = null)
     {
+        EnemySounds = enemySounds ?? new Dictionary<string, string>();
+        Movies = movies;
         Enemies = enemies;
         Motions = motions;
         Id = id;

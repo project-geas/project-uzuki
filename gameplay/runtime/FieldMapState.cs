@@ -35,8 +35,27 @@ public sealed class FieldMapState
         public readonly Vector4[] Colours = new Vector4[4];
         /// <summary>Each light's direction; the ambient light has none.</summary>
         public readonly Vector3[] Directions = new Vector3[4];
-        /// <summary>Which lights the stage script set.</summary>
+        /// <summary>Which lights shine.</summary>
         public readonly bool[] Lit = new bool[4];
+
+        /// <summary>
+        /// The studio's own light as each field map starts it (InitCf → xglLightSetDefault, from the executable's table at
+        /// 0x4a8b80): an ambient light of 0.25 and three lights of 0.8, 0.5 and 0.5, each turned by its angles in the table
+        /// at 0x4a8bc0 (xglLightAngle: the third row of the rotation built about x, y and z), here as the ways
+        /// Light.setDirection2 gives. The stage script then sets over it only the lights it names.
+        /// </summary>
+        public static LightSet StudioDefault()
+        {
+            var set = new LightSet();
+            set.Colours[0] = new Vector4(0.25f, 0.25f, 0.25f, 1f);
+            set.Colours[1] = new Vector4(0.8f, 0.8f, 0.8f, 1f);
+            set.Colours[2] = set.Colours[3] = new Vector4(0.5f, 0.5f, 0.5f, 1f);
+            set.Directions[1] = new Vector3(0.494f, 0.249f, 0.833f);
+            set.Directions[2] = new Vector3(0.676f, 0.707f, -0.207f);
+            set.Directions[3] = new Vector3(-0.544f, -0.369f, -0.753f);
+            Array.Fill(set.Lit, true);
+            return set;
+        }
     }
 
     /// <summary>
@@ -153,7 +172,7 @@ public sealed class FieldMapState
     /// <summary>The camera each triangle of the zone mesh is watched by; zero when the triangle names none.</summary>
     private int[] _zoneCameras = Array.Empty<int>();
     /// <summary>The camera floors of the map: the ground each camera watches, by the camera's number.</summary>
-    private readonly Dictionary<int, RetailUndu.CameraArea> _areas = new();
+    private readonly Dictionary<int, RetailUndu.Floor> _areas = new();
     /// <summary>The groups of the map's walk floor: the group each of its triangles belongs to.</summary>
     private int[] _groups = Array.Empty<int>();
     /// <summary>The group of the map the player is in; zero when the player is in none.</summary>
@@ -287,7 +306,8 @@ public sealed class FieldMapState
 
     /// <summary>
     /// The scene's model of an effect model drawn with a blend, loaded the first time a particle wears it: the actor asset
-    /// unlit, out of the fog, from both sides (svDrawModel), in the blend of the particle's line. -1 when it is not installed.
+    /// out of the fog, from both sides (svDrawModel), in the blend of the particle's line; a mixed one lit as the units
+    /// are (svDrawModel lights it with the studio's light), the others unlit. -1 when it is not installed.
     /// </summary>
     private int EffectModel(string asset, string blend)
     {
@@ -300,7 +320,7 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{asset}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: false, fogged: false, actor: false, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: false, lit: true, fogged: false, actor: true, blend: blend == "mix" ? "opaque" : blend) }, textures)) return -1;
         return _effectModels[key] = _portableField.LoadedModels - 1;
     }
 
@@ -347,6 +367,12 @@ public sealed class FieldMapState
     internal static readonly Vector2 RetailScreen = new(640, 448);
     /// <summary>Where the retail puts a window its script gives no location.</summary>
     private static readonly Vector2 DefaultWindowLocation = new(36, 350);
+    /// <summary>
+    /// The same place in the retail's own measure, which <c>Window.setLocation</c> takes: TWIN_create2 (0x25dc68) starts
+    /// every window at 16, 305 of the 512-by-448 frame. The scripts' own 15, 305 is that window, and their 15, 15 the one
+    /// at the top of the screen.
+    /// </summary>
+    private static readonly Vector2 RetailWindowLocation = new(16, 305);
     /// <summary>Where that window ends across (the longplay's tutorial windows, 811 s: 37 to 617 of 640).</summary>
     private const float DefaultWindowRight = 616f;
     /// <summary>The field window's text: its place inside the window, its size and its lines' spacing, in the 320-by-224 layer.</summary>
@@ -494,6 +520,9 @@ public sealed class FieldMapState
         Func<string, RasterImage> loadImage,
         Func<IAudioHost>? audioProvider = null)
     {
+        // A field's script that jumps to another field leaves its picture to dissolve into the next (MapChangeFadeSet,
+        // which command_loadmap calls unless an event scene has just ended); a jump to an event does not.
+        bool dissolve = Jump is { Event: false };
         _loadImage = loadImage;
         _windowGiven.Clear();
         _menuGiven.Clear();
@@ -625,8 +654,8 @@ public sealed class FieldMapState
             number = AddFace(catalog, bodyId, fieldActor.Model, fieldActor.Position, DegToRad(fieldActor.Turn.Y), number, models, objects, textures, modelBindings);
         }
 
+        // The screen's effects stay as the place's script set them as it ran (RunPlace starts them afresh before it).
         _portableField = portableField;
-        Defocus = new DefocusState();
         foreach (var model in models)
             foreach (var surface in model.Surfaces)
             {
@@ -662,6 +691,8 @@ public sealed class FieldMapState
             throw new InvalidOperationException($"The engine refused the map {found.Map}.");
         if (actorModels.Count > 0 && !_portableField.LoadModels(actorModels, textures))
             throw new InvalidOperationException($"The engine refused the actors of {found.Map}.");
+        // The display still shows the last place: the new one is drawn under a copy of it.
+        _dissolve = dissolve && _portableField.SetScreenHold(1f) ? DissolveOpaque : 0;
         foreach (var obj in dynamicActors)
         {
             if (!_portableField.AddActor(obj.Id, obj.ModelIndex, obj.Position)) continue;
@@ -784,29 +815,57 @@ public sealed class FieldMapState
             float lift = DegToRad(pitch);
             var offset = new Vector3(MathF.Sin(azimuth) * MathF.Cos(lift), MathF.Sin(lift), MathF.Cos(azimuth) * MathF.Cos(lift)) * distance;
             var eye = centre + offset;
-            bool Over(Vector3 point) => point.X >= area.MinX && point.X <= area.MaxX && point.Z >= area.MinZ && point.Z <= area.MaxZ;
-            if (!Over(eye) && Over(centre))
+            float ground = MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z);
+            if (CameraFloorHeight(area, eye.X, eye.Z) == null && CameraFloorHeight(area, centre.X, centre.Z) != null && ground > 0f)
             {
-                // The share of the way out at which the line leaves the floor, less 0.1 of the ground it crosses.
+                // Off the floor the eye comes in along the line from the centre to the first open edge it crosses, less
+                // 0.1 of the ground, keeping its pitch.
                 float leave = 1f;
-                if (offset.X > 0f) leave = MathF.Min(leave, (area.MaxX - centre.X) / offset.X);
-                else if (offset.X < 0f) leave = MathF.Min(leave, (area.MinX - centre.X) / offset.X);
-                if (offset.Z > 0f) leave = MathF.Min(leave, (area.MaxZ - centre.Z) / offset.Z);
-                else if (offset.Z < 0f) leave = MathF.Min(leave, (area.MinZ - centre.Z) / offset.Z);
-                float ground = MathF.Sqrt(offset.X * offset.X + offset.Z * offset.Z);
-                if (ground > 0f) distance *= MathF.Max(0f, leave * ground - 0.1f) / ground;
+                foreach (var triangle in area.Triangles)
+                    for (int edge = 0; edge < 3; edge++)
+                    {
+                        if (triangle.Neighbours[edge] >= 0) continue;
+                        var from = area.Vertices[triangle.Corners[edge]];
+                        var to = area.Vertices[triangle.Corners[(edge + 1) % 3]];
+                        float ex = to.X - from.X, ez = to.Z - from.Z;
+                        float denominator = offset.X * ez - offset.Z * ex;
+                        if (MathF.Abs(denominator) < 1e-6f) continue;
+                        float t = ((from.X - centre.X) * ez - (from.Z - centre.Z) * ex) / denominator;
+                        float u = ((from.X - centre.X) * offset.Z - (from.Z - centre.Z) * offset.X) / denominator;
+                        if (t >= 0f && t < leave && u >= 0f && u <= 1f) leave = t;
+                    }
+                distance *= MathF.Max(0f, leave * ground - 0.1f) / ground;
+                eye = centre + offset * (distance / preset.Distance);
             }
-            // An eye over the floor, brought in or not, stands no higher than it. At place 250 the longplay's cam 6
-            // (2028.5-2029.75 s) is brought in to the floor's edge and then down to its height, which shows the upper
-            // walkway's save point above the rail.
-            if ((Over(eye) || Over(centre)) && centre.Y + distance * MathF.Sin(lift) > area.Height)
+            // An eye over the floor, brought in or not, stands no higher than the floor under it. Place 10's cam 1 looks
+            // from over the floor's lower step, 3 m high, and so lower and flatter than its 28 degrees (longplay 3110 s);
+            // at place 250 the longplay's cam 6 (2028.5-2029.75 s) is brought in to the floor's edge and then down.
+            if (CameraFloorHeight(area, eye.X, eye.Z) is { } height && eye.Y > height)
             {
-                float across = distance * MathF.Cos(lift), rise = area.Height - centre.Y;
+                float across = distance * MathF.Cos(lift), rise = height - centre.Y;
                 pitch = MathF.Atan2(rise, across) * 180f / MathF.PI;
                 distance = MathF.Sqrt(across * across + rise * rise);
             }
         }
         _portableField.SetCameraGeometry(distance, _shownField = preset.Field, azimuth, pitch);
+    }
+
+    /// <summary>The height of a camera floor at a point of the ground, or none where the floor does not reach.</summary>
+    private static float? CameraFloorHeight(RetailUndu.Floor floor, float x, float z)
+    {
+        foreach (var triangle in floor.Triangles)
+        {
+            var a = floor.Vertices[triangle.Corners[0]];
+            var b = floor.Vertices[triangle.Corners[1]];
+            var c = floor.Vertices[triangle.Corners[2]];
+            float area = (b.X - a.X) * (c.Z - a.Z) - (c.X - a.X) * (b.Z - a.Z);
+            if (MathF.Abs(area) < 1e-9f) continue;
+            float u = ((x - a.X) * (c.Z - a.Z) - (c.X - a.X) * (z - a.Z)) / area;
+            float v = ((b.X - a.X) * (z - a.Z) - (x - a.X) * (b.Z - a.Z)) / area;
+            if (u < -1e-5f || v < -1e-5f || u + v > 1f + 1e-5f) continue;
+            return a.Y + u * (b.Y - a.Y) + v * (c.Y - a.Y);
+        }
+        return null;
     }
 
     /// <summary>
@@ -1058,7 +1117,7 @@ public sealed class FieldMapState
     /// Each unit's model, place, and the weapons it carries: each one's model, the accessory it hangs on and whether it
     /// is drawn as the battle starts.
     /// </param>
-    public void StandBattle(int map, BattleSession.BattleLight light, IEnumerable<(string Model, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
+    public void StandBattle(int map, BattleSession.BattleLight light, IEnumerable<(string Model, string Body, int Place, IReadOnlyList<(string Model, int Accessory, bool Drawn)> Weapons)> units)
     {
         if (_portableField == null || _catalog?.BattlePlaces() is not { } places) return;
         _battleLight = light;
@@ -1071,7 +1130,7 @@ public sealed class FieldMapState
         ShowDimming();
         string playerKey = _playerId.ToString();
         _battleUnits.Clear();
-        foreach (var (model, place, weapons) in units)
+        foreach (var (model, body, place, weapons) in units)
         {
             _battleUnits.Add(null);
             if (model.Length == 0 || Math.Abs(place) >= places.Length) continue;
@@ -1090,7 +1149,8 @@ public sealed class FieldMapState
                 ArmBattleUnit(playerKey, weapons);
                 continue;
             }
-            if (AddBattleActor(model, at, basis) is not { } id) continue;
+            // The unit is drawn with its body and wears its own model's face; it moves by its own model's motions.
+            if (AddBattleActor(body, at, basis, face: $"{model}_face") is not { } id) continue;
             if (_rigs.ContainsKey(id)) StandBattleUnit(id, model);
             ArmBattleUnit(id, weapons);
         }
@@ -1102,7 +1162,7 @@ public sealed class FieldMapState
     /// rig when it has one; null when the model is not installed or cannot be drawn. A <paramref name="carried"/> actor is
     /// placed by the unit holding it, so its motions move its bones and never the whole of it.
     /// </summary>
-    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false, string? lightSet = null)
+    private string? AddBattleActor(string model, Vector3 at, System.Numerics.Matrix4x4 basis, bool carried = false, string? lightSet = null, string? face = null)
     {
         if (_portableField == null || _catalog == null || !_catalog.HasAsset($"actor/{model}")) return null;
         var held = _catalog.Actor(model);
@@ -1124,8 +1184,9 @@ public sealed class FieldMapState
             _portableField.BindActorRig(id, rig.BuildPortableRest());
         }
         // A character's face is a model of its own, worn with its body as the field's are.
-        if (!carried && _catalog.HasAsset($"actor/{model}_face") && AddBattleActor($"{model}_face", at, basis, carried: true, lightSet) is { } face)
-            _faceLinks.Add((id, face));
+        face ??= $"{model}_face";
+        if (!carried && _catalog.HasAsset($"actor/{face}") && AddBattleActor(face, at, basis, carried: true, lightSet) is { } worn)
+            _faceLinks.Add((id, worn));
         return id;
     }
 
@@ -1945,11 +2006,18 @@ public sealed class FieldMapState
         if (!document.RootElement.TryGetProperty("areas", out var areas)) return;
         foreach (var area in areas.EnumerateArray())
         {
-            var min = area.GetProperty("min");
-            var max = area.GetProperty("max");
-            _areas[area.GetProperty("camera").GetInt32()] = new(
-                area.GetProperty("camera").GetInt32(), area.GetProperty("height").GetSingle(),
-                min[0].GetSingle(), max[0].GetSingle(), min[1].GetSingle(), max[1].GetSingle());
+            var areaVertices = new List<Vector3>();
+            foreach (var vertex in area.GetProperty("vertices").EnumerateArray())
+                areaVertices.Add(new(vertex[0].GetSingle(), vertex[1].GetSingle(), vertex[2].GetSingle()));
+            var areaTriangles = new List<RetailUndu.Triangle>();
+            foreach (var triangle in area.GetProperty("triangles").EnumerateArray())
+            {
+                var corners = triangle.GetProperty("vertices");
+                var across = triangle.GetProperty("neighbours");
+                areaTriangles.Add(new(new[] { corners[0].GetInt32(), corners[1].GetInt32(), corners[2].GetInt32() },
+                    new[] { across[0].GetInt32(), across[1].GetInt32(), across[2].GetInt32() }, true, 0));
+            }
+            _areas[area.GetProperty("camera").GetInt32()] = new(areaVertices.ToArray(), areaTriangles.ToArray());
         }
     }
 
@@ -2515,24 +2583,25 @@ public sealed class FieldMapState
         string playerKey = _playerId.ToString();
         if (_playerId < 0 || !_portableField.HasActor(playerKey)) return;
         var playerPos = _portableField.ActorPosition(playerKey);
+        _listener = playerPos;
         if (_physicsFrames % 2 == 0 && _postBattleGrace > 0) _postBattleGrace--;
         foreach (var (_, actor) in _loaded)
         {
             if (!actor.Enemy || actor.Gone || !actor.Visible || actor.TalkHandler.Length > 0) continue;
             if (actor.GetArgument(BattleGroupSlot, 2) < 0) continue;
             actor.HomePosition ??= actor.Position;
-            // A hit enemy stands in its damage, and a burnt one in its stun after it, counting thirty a second; when it
-            // is over its hit's effect is taken away (Enemy_Stiff) and it hunts again.
+            // An electric hit slows, and a seal holds, for its own count of steps, damage or no (ACT_updateEnemy).
+            if (_physicsFrames % 2 == 0) WearOffHits(actor);
+            // A hit enemy stands in its damage, and a burnt one in its stun after it (Enemy_Stiff), counting thirty a
+            // second; then it can be hit again, and goes on as its damage sends it.
             if (actor.Held > 0)
             {
-                if (_physicsFrames % 2 == 0 && --actor.Held == 0)
-                {
-                    actor.Hits &= ~(EnemyBurnt | EnemyElectric | EnemySealed);
-                    ClearUnitEffects(actor);
-                }
+                if (_physicsFrames % 2 == 0 && --actor.Held == 0) EndDamage(actor);
+                if (_physicsFrames % 2 == 0) TurnEnemy(actor);
                 continue;
             }
-            if (_physicsFrames % 2 == 0) StepEnemy(actor, playerPos);
+            // After its state's step it turns toward where it aims (ACT_updateEnemy).
+            if (_physicsFrames % 2 == 0) { StepEnemy(actor, playerPos); TurnEnemy(actor); KeepEnemySounds(actor); }
         }
         if (_physicsFrames % 2 == 0) WarnOfHunt();
     }
@@ -2606,14 +2675,33 @@ public sealed class FieldMapState
                     SetEnemyState(actor, EnemyState.Threat);
                     return;
                 }
-                // Far from the player it runs at its speed; within 0.1 m it walks, two thirds as fast.
-                MoveEnemy(actor, toPlayer, distance >= 0.1f ? preset.Speed : preset.Speed / 1.5f);
+                // Far from the player it runs at its speed; within 0.1 m, or slowed by an electric hit, two thirds as fast.
+                MoveEnemy(actor, toPlayer, distance >= 0.1f && (actor.Hits & EnemyElectric) == 0 ? preset.Speed : preset.Speed / 1.5f);
                 return;
+            case EnemyState.Tentacle:
+            {
+                // Enemy_Tentacle: from its start frame to its furthest it aims at the player and stretches from its own
+                // radius to its reach; a player within it, measured along the floor, meets it. Its length run, it stands.
+                int count = actor.StateFrames - 1;
+                actor.TentacleReach = 0f;
+                if (count >= preset.TentacleFrom && count <= preset.TentacleTo)
+                {
+                    float radius = EnemyRadius(actor);
+                    int span = Math.Max(1, preset.TentacleTo - preset.TentacleFrom);
+                    actor.TentacleReach = radius + (preset.TentacleReach - radius) * (count - preset.TentacleFrom) / span;
+                    FaceTowards(actor, toPlayer);
+                }
+                if (actor.StateFrames >= preset.TentacleFrames) SetEnemyState(actor, EnemyState.Pause);
+                return;
+            }
             case EnemyState.Threat:
+                // Enemy_Threat: it stands threatening where it gave up for its wait, then walks again (state 4), which
+                // Homing_Search turns back toward its home.
+                if (actor.StateFrames < preset.Threat - 1) break;
                 var toHome = home - actor.Position;
                 toHome.Y = 0f;
-                if (toHome.Length() <= preset.Speed) { actor.Position = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Pause); }
-                else MoveEnemy(actor, toHome, preset.Speed / 1.5f);
+                if (toHome.Length() <= preset.Walk) { actor.Position = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Pause); }
+                else { actor.RouteTarget = new Vector3(home.X, actor.Position.Y, home.Z); SetEnemyState(actor, EnemyState.Route); }
                 break;
             case EnemyState.Route:
                 var toTarget = actor.RouteTarget - actor.Position;
@@ -2624,9 +2712,12 @@ public sealed class FieldMapState
                 if (toTarget.Length() <= preset.Walk || actor.Position == before) SetEnemyState(actor, EnemyState.Pause);
                 break;
             case EnemyState.Pause when actor.StateFrames >= Math.Max(1, preset.Pause):
-                // Enemy_Pause's end by kind: some always walk on, some walk on or stand again at random, the rest stand.
-                bool walks = preset.Kind is 1 or 2 or 3 or 8 or 9 || (preset.Kind is 4 or 7 or 10 or 11 && Random.Shared.Next(2) == 0);
-                if (walks && preset.Stride > 0f && preset.Walk > 0f && RouteLeg(actor, preset.Stride) is { } target)
+                // Enemy_Pause's end by kind: 1, 2, 3, 8 and 9 walk on; 4, 7, 10 and 11 walk on or threaten at random
+                // (state 2); 5 and 6 stand again.
+                bool random = preset.Kind is 4 or 7 or 10 or 11, threatens = random && Random.Shared.Next(2) == 1;
+                bool walks = preset.Kind is 1 or 2 or 3 or 8 or 9 || (random && !threatens);
+                if (threatens) SetEnemyState(actor, EnemyState.Threat);
+                else if (walks && preset.Stride > 0f && preset.Walk > 0f && RouteLeg(actor, preset.Stride) is { } target)
                 {
                     actor.RouteTarget = target;
                     SetEnemyState(actor, EnemyState.Route);
@@ -2645,7 +2736,8 @@ public sealed class FieldMapState
         float toward = MathF.Atan2(toPlayer.X, toPlayer.Z);
         float off = MathF.Abs(MathF.IEEERemainder(toward - facing, 2f * MathF.PI));
         if (off > DegToRad(preset.Fan) * 0.5f || !FloorReaches(actor.Position, playerPos)) return;
-        SetEnemyState(actor, EnemyState.Found);
+        // Check_Discovery by kind: kinds 2, 3, 4 and 7 reach for the player where they stand, the rest start at it.
+        SetEnemyState(actor, preset.Kind is 2 or 3 or 4 or 7 ? EnemyState.Tentacle : EnemyState.Found);
     }
 
     /// <summary>
@@ -2690,18 +2782,126 @@ public sealed class FieldMapState
         return actor.Position + new Vector3(MathF.Sin(chosen), 0f, MathF.Cos(chosen)) * stride;
     }
 
-    private static void SetEnemyState(FieldActor actor, EnemyState state)
+    private void SetEnemyState(FieldActor actor, EnemyState state)
     {
         actor.EnemyState = state;
         actor.StateFrames = 0;
+        actor.TentacleReach = 0f;
         if (state == EnemyState.Chase) actor.ChaseFrames = 0;
+        // The state setter (Enemy_ActionReady) starts each state's motion from the enemy's own pack (Set_Motion): its
+        // standing, walking and running ones from its arguments at 112, 114 and 116 (Get_DefaultMotion: the script's
+        // Enepc parameters), its start at the player and its walk home fixed; all loop but the start.
+        var (motion, loops) = state switch
+        {
+            EnemyState.Pause => (actor.GetArgument(EnemyMotionSlot, 2), true),
+            EnemyState.Route => (actor.GetArgument(EnemyMotionSlot + 2, 2), true),
+            EnemyState.Chase => (actor.GetArgument(EnemyMotionSlot + 4, 2), true),
+            EnemyState.Found => (EnemyFoundMotion, false),
+            EnemyState.Threat => (EnemyThreatMotion, true),
+            EnemyState.Tentacle => (EnemyTentacleMotion, true),
+            _ => (-1, false),
+        };
+        if (motion >= 0) PlayEnemyMotion(actor, motion, loops);
+        // And its sound (EnemySound): standing 1, threatening 7, walking 2, seeing the player 6, running 4, the chase
+        // first ending the walk's.
+        if (state == EnemyState.Chase) _audio?.Stop(EnemySoundChannel(actor, 2));
+        int sound = state switch
+        {
+            EnemyState.Pause => 1, EnemyState.Threat => 7, EnemyState.Route => 2, EnemyState.Found => 6, EnemyState.Chase => 4, _ => 0,
+        };
+        if (sound > 0) PlayEnemySound(actor, sound);
     }
 
+    /// <summary>Where the enemies' sounds are heard from (the player, as the enemies' step finds them).</summary>
+    private Vector3 _listener;
+
+    private static string EnemySoundChannel(FieldActor actor, int number) => $"enemy{actor.GetHashCode()}_{number}";
+
+    /// <summary>
+    /// Plays sound <paramref name="number"/> of the set the place's <c>enese</c> gives an enemy (EnemySound), where the
+    /// enemy stands (xglSoundEffectPlay with a place): from the listener, an enemy farther than 6 m is not heard (its
+    /// sound is stopped), within the square root of 13 m it is heard whole, and between it fades as 13 ÷ the distance's
+    /// square. (The retail also pans it by its bearing, which this does not.)
+    /// </summary>
+    private void PlayEnemySound(FieldActor actor, int number)
+    {
+        if (Place?.EnemySounds.TryGetValue(actor.Model, out var set) != true || _catalog == null) return;
+        _audio ??= _audioProvider?.Invoke();
+        if (_audio == null) return;
+        string channel = EnemySoundChannel(actor, number);
+        float distance = (actor.Position - _listener).Length();
+        if (distance > EnemyHearing) { _audio.Stop(channel); return; }
+        var wav = _catalog.EnemySound(set!, number);
+        if (wav.Length == 0) return;
+        float share = 1f / MathF.Max(1f, distance * distance / EnemyHearingWhole);
+        _audio.PlayWav(channel, wav, 20f * MathF.Log10(share));
+    }
+
+    /// <summary>
+    /// Each step of an enemy (ACT_updateEnemy) holds its walking sound (2) while it walks its route and its running sound
+    /// (4) while it chases, and stops each in any other state: xglSoundEffectPosID's SsdSetPlayEffectParam sets a playing
+    /// sound where the enemy now stands and plays it again when it has ended, so these sound on for as long as the
+    /// state lasts, out past 6 m stopped and back within it heard again. (The host cannot move a playing sound's volume,
+    /// so a held sound keeps the volume it started at until it plays again.)
+    /// </summary>
+    private void KeepEnemySounds(FieldActor actor)
+    {
+        if (_audio == null) return;
+        foreach (var (state, number) in new[] { (EnemyState.Route, 2), (EnemyState.Chase, 4) })
+        {
+            string channel = EnemySoundChannel(actor, number);
+            if (actor.EnemyState != state) _audio.Stop(channel);
+            else if ((actor.Position - _listener).Length() > EnemyHearing) _audio.Stop(channel);
+            else if (!_audio.IsPlaying(channel)) PlayEnemySound(actor, number);
+        }
+    }
+
+    /// <summary>How far an enemy's sound carries (6 m) and the square of how far it carries whole (13).</summary>
+    private const float EnemyHearing = 6f, EnemyHearingWhole = 13f;
+
+    /// <summary>Where an enemy's standing, walking and running motions lie in its arguments (Get_DefaultMotion, +0x130 of the unit).</summary>
+    private const int EnemyMotionSlot = 112;
+
+    /// <summary>The fixed motions of an enemy's pack the state setter plays: starting at the player (5), walking home (2), reaching (10), stunned (12) and sealed (13).</summary>
+    private const int EnemyFoundMotion = 0xa, EnemyThreatMotion = 0x1b, EnemyTentacleMotion = 0x1e, EnemyElectricMotion = 0x1d, EnemySealedMotion = 0x1c;
+
+    /// <summary>Plays one of an enemy's own motions, by its number in its pack (ACT_setMotion2).</summary>
+    private void PlayEnemyMotion(FieldActor actor, int motion, bool loops)
+    {
+        if (actor.MotionPack.Length == 0 || _catalog == null) return;
+        if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_rigs.TryGetValue(nodeId, out var rig)) return;
+        if (!_actorPacks.TryGetValue(actor.MotionPack, out var pack))
+            _actorPacks[actor.MotionPack] = pack = _catalog.MotionPack(actor.MotionPack) is { } bytes ? new RetailMotion.Pack(bytes) : null;
+        if (pack == null || motion >= pack.Count || pack.Motions[motion] is not { } curve
+            || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count < rig.Body) return;
+        rig.Play(curve, -1, -1, 1f, loops);
+        SyncRig(nodeId, rig);
+    }
+
+    /// <summary>Gives an enemy the way it turns toward (unit +0x9e4); <see cref="TurnEnemy"/> turns it there.</summary>
     private static void FaceTowards(FieldActor actor, Vector3 direction)
     {
         if (direction.X * direction.X + direction.Z * direction.Z < 1e-8f) return;
-        actor.Turn = new Vector3(actor.Turn.X, RadToDeg(MathF.Atan2(direction.X, direction.Z)), actor.Turn.Z);
+        actor.AimTurn = RadToDeg(MathF.Atan2(direction.X, direction.Z));
     }
+
+    /// <summary>
+    /// Turns an enemy a share of the way toward where it aims, every step (ACT_updateEnemy through
+    /// Get_Cursol_by_Reduce_Speed_Angle_Loop): a sixth of the shorter way round, a thirty-sixth while an electric hit
+    /// slows it, and not at all while a burn's stun holds it stiff (Enemy_Stiff, state 7).
+    /// </summary>
+    private static void TurnEnemy(FieldActor actor)
+    {
+        if (actor.AimTurn is not { } aim) return;
+        if ((actor.Hits & EnemyBurnt) != 0 && actor.Held > 0 && actor.Held <= EnemyBurnFrames) return;
+        float now = DegToRad(actor.Turn.Y);
+        float gap = MathF.IEEERemainder(DegToRad(aim) - now, 2f * MathF.PI);
+        float turned = MathF.IEEERemainder(now + gap / ((actor.Hits & EnemyElectric) != 0 ? EnemySlowTurnShare : EnemyTurnShare), 2f * MathF.PI);
+        actor.Turn = new Vector3(actor.Turn.X, RadToDeg(turned), actor.Turn.Z);
+    }
+
+    /// <summary>The share of the way an enemy turns a step: one sixth, and one thirty-sixth when an electric hit slows it.</summary>
+    private const float EnemyTurnShare = 6f, EnemySlowTurnShare = 36f;
 
     /// <summary>
     /// Moves an enemy a step its way over the walk floor (TM_Enemy_Move_Step): it stands at the floor's height, and where
@@ -2732,7 +2932,8 @@ public sealed class FieldMapState
         int index = actor.GetArgument(EnemyTypeSlot, 4);
         if (index >= 0 && index < _enemyPresets.Length) return _enemyPresets[index];
         float Float(int offset) => BitConverter.Int32BitsToSingle(actor.GetArgument(offset, 4));
-        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), actor.GetArgument(0x18, 2), 0, Float(0x00), Float(0x08));
+        return new EnemyPreset(Float(0x04), Float(0x0c), Float(0x10), Float(0x14), Float(EnemyRadiusSlot), actor.GetArgument(0x2a, 1), actor.GetArgument(0x18, 2), 0, Float(0x00), Float(0x08), 0, actor.GetArgument(0x1c, 2),
+            30, 5, 25, Float(0x24));
     }
 
     /// <summary>The frames an enemy stares at the player it has just seen (the Found state's count, 14).</summary>
@@ -3413,9 +3614,19 @@ public sealed class FieldMapState
         // The retail's map units count their frames thirty times a second, as its field does.
         bool tick = _physicsFrames / 2 != _unitTick;
         _unitTick = _physicsFrames / 2;
+        // A hidden object comes out where its container stood once the container is broken (MAP_updateUnitHide).
         foreach (var (_, actor) in _loaded)
         {
-            if (!actor.Breakable || actor.Gone) continue;
+            if (actor.HiddenIn is not { Broken: true } container) continue;
+            actor.HiddenIn = null;
+            actor.Position = container.Position;
+            actor.Visible = true;
+            if (actor.GetArgument(PartsSlot, 2) == CrateParts && actor.ModelId is > 0 and < MapUnitLimit && _mapPartPlaces.ContainsKey(actor.ModelId))
+                SetStageVisible(actor.ModelId, true);
+        }
+        foreach (var (_, actor) in _loaded)
+        {
+            if (!actor.Breakable || actor.Gone || actor.HiddenIn != null) continue;
             int flag = actor.GetArgument(BrokenSlot, 1);
             int parts = actor.GetArgument(PartsSlot, 2);
             if (parts == TrapParts)
@@ -3501,6 +3712,38 @@ public sealed class FieldMapState
 
     /// <summary>The frames a hit enemy stands in its damage (Enemy_Damage_Explosion), and the stun a burn adds (+0x4e).</summary>
     private const int EnemyDamageFrames = 30, EnemyBurnFrames = 300;
+
+    /// <summary>
+    /// The steps an electric hit stands an enemy in its damage (the state setter's case 12: 90, where a burn and a seal
+    /// stand 30), and how long an electric hit slows it and a seal holds it after (+0x50 grows by 300, +0x52 is set to 300).
+    /// </summary>
+    private const int EnemyElectricDamageFrames = 90, EnemyLingerFrames = 300;
+
+    /// <summary>
+    /// An enemy's damage is over (Enemy_Damage_*, Enemy_Stiff): its hit flag goes, so a trap can hit it again; a burn's
+    /// flag and effect go with its stun. A burnt or stunned enemy walks back where it stood (state 2), a sealed one
+    /// stands (state 1), and one hit by a burst alone hunts the player at once (state 6).
+    /// </summary>
+    private void EndDamage(FieldActor actor)
+    {
+        int hits = actor.Hits;
+        actor.Hits &= ~(EnemyHit | EnemyBurnt);
+        if ((hits & EnemyBurnt) != 0 && (actor.Hits & (EnemyElectric | EnemySealed)) == 0) ClearUnitEffects(actor);
+        SetEnemyState(actor, (hits & (EnemyBurnt | EnemyElectric)) != 0 ? EnemyState.Threat
+            : (hits & EnemySealed) != 0 ? EnemyState.Pause : EnemyState.Chase);
+    }
+
+    /// <summary>
+    /// Counts down how long an electric hit slows an enemy and a seal holds it (ACT_updateEnemy, every step): when one
+    /// runs out its flag goes, and with the last of them the hit's effect on it.
+    /// </summary>
+    private void WearOffHits(FieldActor actor)
+    {
+        bool ended = false;
+        if (actor.ElectricFrames > 0 && --actor.ElectricFrames == 0) { actor.Hits &= ~EnemyElectric; ended = true; }
+        if (actor.SealFrames > 0 && --actor.SealFrames == 0) { actor.Hits &= ~EnemySealed; ended = true; }
+        if (ended && (actor.Hits & (EnemyBurnt | EnemyElectric | EnemySealed)) == 0) ClearUnitEffects(actor);
+    }
 
     /// <summary>The kind of the trap set-up's own records begin at: models 0x7001 to 0x7004 the first four, the rest the fifth.</summary>
     private const int TrapKinds = 127, OtherTrapKind = TrapKinds + 4;
@@ -3612,7 +3855,10 @@ public sealed class FieldMapState
                 : (trap.Hits & 0x4000000) != 0 ? EnemySealed
                 : 0;
             enemy.Hits |= EnemyHit | hit;
-            enemy.Held = EnemyDamageFrames + (hit == EnemyBurnt ? EnemyBurnFrames : 0);
+            enemy.Held = hit == EnemyElectric ? EnemyElectricDamageFrames : EnemyDamageFrames + (hit == EnemyBurnt ? EnemyBurnFrames : 0);
+            if (hit == EnemyElectric) enemy.ElectricFrames += EnemyLingerFrames;
+            if (hit == EnemySealed) enemy.SealFrames = EnemyLingerFrames;
+            if (hit is EnemyElectric or EnemySealed) PlayEnemyMotion(enemy, hit == EnemyElectric ? EnemyElectricMotion : EnemySealedMotion, true);
             StrikeEnemy(enemy, hit);
         }
     }
@@ -3761,9 +4007,9 @@ public sealed class FieldMapState
             Vector2? pos = location / 2f;
             // A window with a size of its own (the battle's messages) keeps it.
             // The retail's own window ends at 616 across, not as far in from the right as it starts from the left.
-            Vector2? size = window.Width > 0 && window.Height > 0 ? new Vector2(window.Width, window.Height) / 2f : new Vector2(
-                location == DefaultWindowLocation ? (DefaultWindowRight - location.X) / 2f : MathF.Max(RetailScreen.X / 2f - pos.Value.X * 2f, 120f),
-                MathF.Max(RetailScreen.Y / 2f - pos.Value.Y - 8f, 40f));
+            // A field window is the retail's one box wherever the script moves it (TWIN_init2).
+            Vector2? size = window.Width > 0 && window.Height > 0 ? new Vector2(window.Width, window.Height) / 2f
+                : new Vector2((DefaultWindowRight - DefaultWindowLocation.X) / 2f, RetailScreen.Y / 2f - DefaultWindowLocation.Y / 2f - 8f);
             var markerSize = size.Value;
             Vector2? marker = window.Waiting ? new Vector2(markerSize.X - 10f, markerSize.Y - 8f) : null;
             // A blank first line is the retail's own (place 210's "Virtual Tutorial" stands on the second line); only the end is trimmed.
@@ -3827,11 +4073,10 @@ public sealed class FieldMapState
     private readonly List<PortableScreenQuad> _menuQuads = new();
 
     /// <summary>
-    /// Where the menu's box stands from the place the script gives the menu, in the 640-by-448 frame, and how far
-    /// its letters and its arrow stand in from the box's left, in the 512-by-448 frame (place 230's "Yes, understood",
-    /// longplay 1153 s: the box from 77, 77 of the 640-by-448 frame for a menu at 48, 64).
+    /// How far the menu's box stands in from the menu's place, in the 512-by-448 frame: TMENU_drawDefault draws the box
+    /// 16 right and down of it (place 10's dive seat menu, longplay 3188 s, from 247, 97).
     /// </summary>
-    private static readonly System.Numerics.Vector2 MenuBoxOffset = new(29f, 13f);
+    private const float MenuBoxInset = 16f;
     private const float MenuTextIn = 22f, MenuArrowIn = 6f, MenuTextDown = 2f, MenuArrowDown = 6f, MenuRightMargin = 38f, MenuBottomMargin = 6f;
 
     /// <summary>
@@ -3844,10 +4089,11 @@ public sealed class FieldMapState
         _menuQuads.Clear();
         var screen = new RetailMenuScreen(_menuQuads, _windowPictures, _catalog.SystemFont);
         float pitch = WindowLineHeight * 2f;
-        float left = (menu.X + MenuBoxOffset.X) * 0.8f, top = menu.Y + MenuBoxOffset.Y;
         float widest = 0f;
         foreach (string item in menu.Items) widest = MathF.Max(widest, screen.TextWidth(item));
         float width = MenuTextIn + widest + MenuRightMargin, height = menu.Items.Count * pitch + MenuBottomMargin;
+        FollowOwner(menu, width, height);
+        float left = menu.X + MenuBoxInset, top = menu.Y + MenuBoxInset;
         _portableField.SetDialogueBox(MenuChannel, new PortableDialogueBox("", new Vector2(left / 1.6f, top / 2f), new Vector2(width / 1.6f, height / 2f),
             ShowPortrait: false, Wrap: false, Fill: WindowFill, DisplayBlend: true, Lines: WindowLines));
         for (int row = 0; row < menu.Items.Count; row++)
@@ -3876,6 +4122,14 @@ public sealed class FieldMapState
 
     /// <summary>The script's ticks that have fallen due and not yet run.</summary>
     private int _scriptTicks;
+
+    /// <summary>
+    /// How much of the last place's picture still shows over the new one, of <see cref="DissolveOpaque"/>: taskMapChange
+    /// draws the picture the place change kept with this fixed alpha, from 128 down by 4 a pass of the field's loop
+    /// (30 a second), so it is gone in about a second (longplay 3199 s).
+    /// </summary>
+    private int _dissolve;
+    private const int DissolveOpaque = 0x80, DissolveStep = 4;
 
     /// <summary>The letters that have fallen due to be typed and not yet shown.</summary>
     private int _windowSteps;
@@ -4283,7 +4537,37 @@ public sealed class FieldMapState
         }
         if (bestPeer == null) return false;
         Window ??= new FieldWindow();
-        return script.InvokeHandler(bestMethod, bestPeer, Window);
+        if (!script.InvokeHandler(bestMethod, bestPeer, Window)) return false;
+        // createTalkTask makes the character talked to the windows' owner until the talk ends (talktoObserver).
+        _talkOwner = (bestPeer, bestMethod);
+        return true;
+    }
+
+    /// <summary>The character the player is talking to and its talk handler: the windows' owner (XTK_setWindowOwner).</summary>
+    private (object Peer, string Method)? _talkOwner;
+
+    /// <summary>
+    /// Stands a menu the script gave no place beside the character the player is talking to, as TW_setPos does each
+    /// frame: the point 1.6 m above the character on the 512-by-448 frame, the box above it by its height and 16 more,
+    /// and to its side toward the middle of the screen by half its width and 16, both 40 further for each metre the
+    /// camera is nearer than 2.5; then kept 8 inside the frame's left, right and top and no lower than 224. Place 10's
+    /// dive seat researcher (longplay 3188 s) has his Yes/No to his upper right.
+    /// </summary>
+    private void FollowOwner(FieldMenu menu, float width, float height)
+    {
+        if (!menu.Follows || _talkOwner is not { } owner || _portableField == null || Script is not { } script) return;
+        if (!script.Running(owner.Method)) { _talkOwner = null; return; }
+        if (!_cast.TryGetValue(owner.Peer, out var actor)) return;
+        var head = actor.Position + new Vector3(0f, 1.6f, 0f);
+        if (BattleScreen(head) is not { } point) return;
+        float near = _portableField.GetCameraView() is { } view ? 2.5f - MathF.Min(Vector3.Distance(head, view.Position), 2.5f) : 0f;
+        float side = point.X > 256f ? -1f : 1f;
+        float x = point.X - width / 2f + side * (width / 2f + 16f + 40f * near);
+        float y = point.Y - height - 16f - 40f * near;
+        x = Math.Clamp(x, 8f, 504f - width);
+        if (y < 8f) { x -= (y - 8f) * side * 0.5f; y = 8f; x = Math.Clamp(x, 8f, 504f - width); }
+        menu.X = x;
+        menu.Y = MathF.Min(y, 224f);
     }
 
     /// <summary>
@@ -4467,6 +4751,12 @@ public sealed class FieldMapState
         // The physics clock is the retail's sixty frames a second: the script ticks on every other one, and the
         // window types a letter on each.
         if (++_physicsFrames % 2 == 0) _scriptTicks = Math.Min(_scriptTicks + 1, 2);
+        if (_dissolve > 0 && _physicsFrames % 2 == 0 && _portableField != null)
+        {
+            _dissolve -= DissolveStep;
+            if (_dissolve > 0) _portableField.SetScreenHold(_dissolve / (float)DissolveOpaque);
+            else _portableField.StopScreenHold();
+        }
         _windowSteps = Math.Min(_windowSteps + 1, 4);
         if (_playerId < 0 || OverlayOpen) return;
         if (_physicsFrames % 2 == 0) { StepLadder(); CheckEventPoints(); }
@@ -4529,7 +4819,9 @@ public sealed class FieldMapState
             }
             if (!HasControl || !actor.Visible || actor.TalkHandler.Length > 0 || _postBattleGrace > 0) continue;
             Vector3 pos = WorldPosition(actor);
-            if (MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
+            var along = new Vector2(pos.X - origin.X, pos.Z - origin.Z);
+            if ((MathF.Abs(pos.Y - origin.Y) < EncounterHeight && Vector3.Distance(pos, origin) <= EnemyRadius(actor) + ActorRadius + EncounterReach)
+                || along.Length() < actor.TentacleReach)
             {
                 int bonus = ((actor.Hits & EnemyBurnt) != 0 ? 2 : 0) | ((actor.Hits & EnemyElectric) != 0 ? 1 : 0) | ((actor.Hits & EnemySealed) != 0 ? 4 : 0);
                 PendingBattle = new BattleTrigger(group, mode, actor, bonus);
@@ -4622,7 +4914,9 @@ public sealed class FieldMapState
         _faceLinks.Add((bodyId, faceId));
         modelBindings.Add((faceId, face));
         var held = catalog.Actor(face);
-        _actorBounds[faceId] = held.Bounds;
+        // A face fades its highlights by its body's radius (nmlModelCalcSpecularClip: a model whose name holds "_face"
+        // takes the radius of the model drawn before it), about its own centre.
+        _actorBounds[faceId] = _actorBounds.TryGetValue(bodyId, out var body) ? held.Bounds with { W = body.W } : held.Bounds;
         string prefix = $"actor/{face}/";
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
@@ -4767,7 +5061,11 @@ public sealed class FieldMapState
         if (!_actorNodes.TryGetValue(actor, out var nodeId) || !_rigs.TryGetValue(nodeId, out var rig)) return;
         if (!_actorPacks.TryGetValue(actor.MotionPack, out var pack))
             _actorPacks[actor.MotionPack] = pack = _catalog.MotionPack(actor.MotionPack) is { } bytes ? new RetailMotion.Pack(bytes) : null;
-        if (pack is not { Count: > 0 } || pack.Motions[0] is not { } curve || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        // A motion made for another skeleton plays on any body it has joints for, as the cutscenes' do (see
+        // SceneStageState): place 10's researchers stand in work and sit_m_k_e, made on ALLEN and VEC_M, and the
+        // longplay (3188 s) has the dive seat's one bent over its console.
+        if (pack is not { Count: > 0 } || pack.Motions[0] is not { } curve
+            || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count < rig.Body) return;
         rig.Play(curve, -1, -1, 1f, true);
         SyncRig(nodeId, rig);
     }
@@ -4785,7 +5083,7 @@ public sealed class FieldMapState
         int entry = (actor.Motion - 1) & 0xff;
         if (entry < 0 || entry >= _motions.Count) return;
         var curve = _motions.Motions[entry];
-        if (curve == null || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton)) return;
+        if (curve == null || !RetailJoint.SkeletonMatches(curve.Name, rig.Skeleton) && curve.Joints.Count < rig.Body) return;
         rig.Play(curve, start, end, speed > 0f ? speed : 1f, actor.Loops);
         SyncRig(nodeId, rig);
     }
@@ -4855,13 +5153,13 @@ public sealed class FieldMapState
             {
                 _portableField.ClearEffectBillboards(effect.GroupId);
                 ShowScreenEffect(effect);
-                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId);
+                effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId, ActorLight());
                 continue;
             }
             if (effect.Owner is { } owner)
             {
                 effect.Sim.Shown = owner.Visible && !owner.Gone;
-                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId); continue; }
+                if (!effect.Sim.Shown) { _portableField.ClearEffectBillboards(effect.GroupId); ShowScreenEffect(effect); effect.Sim.ShowModels(_portableField, System.Numerics.Matrix4x4.Identity, EffectModel, effect.GroupId, ActorLight()); continue; }
             }
             // An owned effect's anchor already carries it to its unit.
             var world = effect.Owner != null ? System.Numerics.Matrix4x4.Identity
@@ -4870,7 +5168,7 @@ public sealed class FieldMapState
             effect.Sim.FillPortableBillboards(world, _billboardScratch, _portableField.GetCameraView());
             _portableField.SetEffectBillboards(effect.GroupId, _billboardScratch, _loadImage!);
             ShowScreenEffect(effect);
-            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId);
+            effect.Sim.ShowModels(_portableField, world, EffectModel, effect.GroupId, ActorLight());
         }
         if (_effectFrame % 2 != 0 && (_effectLit.Count > 0 || _battleEffects.Count > 0)) LightBattleUnits();
     }
@@ -4993,6 +5291,7 @@ public sealed class FieldMapState
         _cameraFovMove = null;
         _scriptedCamera = false;
         _lights.Clear();
+        _lights[StudioLight] = LightSet.StudioDefault();
         ResetGlobalPointLights();
         _fogs.Clear();
         _cameras.Clear();
@@ -5067,6 +5366,7 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.getEntrance()I"] = (_, call) => call.Int = _entrance,
             // The stage script decides when the player has the control of its own actor.
             ["xeno/util/Runtime.setPlayerControl(Z)V"] = (_, call) => SetPlayerControl(call.Ints[0] != 0),
+            ["xeno/Chr.setPlayer()V"] = (scene, call) => { if (call.This is ScriptObject player) scene.Player = player; },
             // Map visibility: negative hides/shows the whole map, non-negative toggles a map surface group (0x3051f8).
             ["xeno/Stage.setVisible(IZ)V"] = (_, call) => SetStageVisible(call.Ints[0], call.Ints[1] != 0),
             // The field's window: the message it shows, the key it waits for and the signal the player gives it.
@@ -5083,18 +5383,17 @@ public sealed class FieldMapState
             // The signal the player gave to the window: the retail's own getter takes it away as it reads it.
             ["xeno/util/Window.getSignal()I"] = (_, call) => call.Int = WindowOf(call)?.TakeSignal() ?? 0,
             ["xeno/util/Window.signal(I)V"] = (_, call) => WindowOf(call)?.GiveSignal(call.Ints[0]),
+            // The retail moves the window in its 512-by-448 frame; the field's windows are placed in the 640-by-448 one.
             ["xeno/util/Window.setLocation(II)V"] = (_, call) =>
             {
                 if (WindowOf(call) is not { } window) return;
-                window.X = call.Ints[0];
-                window.Y = call.Ints[1];
+                window.X = DefaultWindowLocation.X + (call.Ints[0] - RetailWindowLocation.X) * RetailScreen.X / 512f;
+                window.Y = DefaultWindowLocation.Y + (call.Ints[1] - RetailWindowLocation.Y);
             },
-            ["xeno/util/Window.setSize(II)V"] = (_, call) =>
-            {
-                if (WindowOf(call) is not { } window) return;
-                window.Width = call.Ints[0];
-                window.Height = call.Ints[1];
-            },
+            // Window.setSize (0x2f8948) stores the lines and columns, but TWIN_init2 (0x25db30), which it calls, lays a
+            // field window out again at the field's own 42 columns of 3 lines in a 460-by-80 box: the scripts' setSize(4, 45)
+            // changes nothing the player sees.
+            ["xeno/util/Window.setSize(II)V"] = static (_, _) => { },
             // The field's menu: the choices it offers and the one the player made.
             ["xeno/util/Menu.create()Lxeno/util/Menu;"] = (_, call) =>
             {
@@ -5110,6 +5409,7 @@ public sealed class FieldMapState
                 if (call.This is not FieldMenu menu) return;
                 menu.X = call.Ints[0];
                 menu.Y = call.Ints[1];
+                menu.Follows = false;
             },
             // The retail's menu shows and hides itself by itself: its own setter does nothing.
             ["xeno/util/Menu.setVisible(Z)V"] = (_, call) => { if (Menu is { } menu) menu.Visible = call.Ints[0] != 0; },
@@ -5501,22 +5801,14 @@ public sealed class FieldMapState
     private void ApplyLighting()
     {
         if (_portableField == null) return;
-        if (!_lights.TryGetValue(StudioLight, out var lights))
+        if (!_lights.TryGetValue(StudioLight, out var lights)) _lights[StudioLight] = lights = LightSet.StudioDefault();
+        if (lights.Lit[0]) _portableField.SetAmbientLight(ToRgba32(Tint(lights.Colours[0])));
+        for (int light = 1; light < 4; light++)
         {
-            _portableField.SetAmbientLight(ToRgba32(new Vector4(0.65f, 0.65f, 0.7f, 1f)));
-            _portableField.PrepareDirectionalLight("light1");
-            _portableField.SetDirectionalLight("light1", ToRgba32(new Vector4(0.85f, 0.85f, 0.9f, 1f)), new Vector3(0.4f, -0.8f, 0.4f));
-        }
-        else
-        {
-            if (lights.Lit[0]) _portableField.SetAmbientLight(ToRgba32(Tint(lights.Colours[0])));
-            for (int light = 1; light < 4; light++)
-            {
-                if (!lights.Lit[light]) continue;
-                string id = $"light{light}";
-                _portableField.PrepareDirectionalLight(id);
-                _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
-            }
+            if (!lights.Lit[light]) continue;
+            string id = $"light{light}";
+            _portableField.PrepareDirectionalLight(id);
+            _portableField.SetDirectionalLight(id, ToRgba32(Tint(lights.Colours[light])), lights.Directions[light]);
         }
         // The actors are lit per vertex in the values the screen shows, as the retail's renderer lights them; the
         // engine's lights above still light the map's lit blocks.
@@ -5526,13 +5818,11 @@ public sealed class FieldMapState
 
     /// <summary>
     /// A light set as the actors' vertex light: its ambient light and its three lights, as the stage's colour tints them;
-    /// the studio's own, when the stage script set none, is a grey ambient light and one light from above.
+    /// a set the stage script never named is the studio's defaults (<see cref="LightSet.StudioDefault"/>).
     /// </summary>
     private PortableVertexLight VertexLight(int set)
     {
-        if (!_lights.TryGetValue(set, out var lights))
-            return new PortableVertexLight(new Vector3(0.65f, 0.65f, 0.7f), new[] { new Vector3(0.4f, -0.8f, 0.4f), Vector3.Zero, Vector3.Zero },
-                new[] { new Vector3(0.85f, 0.85f, 0.9f), Vector3.Zero, Vector3.Zero }, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true);
+        if (!_lights.TryGetValue(set, out var lights)) lights = LightSet.StudioDefault();
         var directions = new Vector3[3];
         var colours = new Vector3[3];
         for (int light = 1; light < 4; light++)
@@ -5762,7 +6052,26 @@ public sealed class FieldMapState
             if (actor.Model.Length == 0) continue;
             _actors.Add(new Actor(actor.Model, position, DegToRad(turn.Y)));
         }
+        // A crate or trap whose byte at 5 names another object hides it until it breaks (SetHideObject, from
+        // InitMapKoware and InitMapTrap): the hidden object is put out of sight, its effects and, for a crate, its part of
+        // the map with it. Place 260's red crate hides the item box this way.
+        foreach (var (_, container) in _loaded)
+        {
+            if (!container.Breakable || container.GetArgument(PartsSlot, 2) is not (CrateParts or TrapParts)) continue;
+            if ((sbyte)container.GetArgument(HiddenSlot, 1) is not (>= 0 and var serial)) continue;
+            foreach (var (_, hidden) in _loaded)
+            {
+                if (hidden.Serial != serial || ReferenceEquals(hidden, container)) continue;
+                hidden.HiddenIn = container;
+                hidden.Visible = false;
+                if (hidden.GetArgument(PartsSlot, 2) == CrateParts && hidden.ModelId is > 0 and < MapUnitLimit && _mapPartPlaces.ContainsKey(hidden.ModelId))
+                    SetStageVisible(hidden.ModelId, false);
+            }
+        }
     }
+
+    /// <summary>The byte of a crate or trap naming the object it hides until it breaks.</summary>
+    private const int HiddenSlot = 5;
 
     /// <summary>
     /// The actor a native addresses, as the script's own object holds it: the state the script gives the actor.

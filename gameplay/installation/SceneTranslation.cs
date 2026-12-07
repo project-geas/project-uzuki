@@ -110,6 +110,7 @@ public sealed class SceneTranslation
             string resume = Next();
             Invoke(frame, false, name, step, "()V", receiver, Array.Empty<Value>(), resume, null);
             if (!flow.Open) flow.Begin(resume);
+            if (step == "<init>") Cast(flow, frame, main, receiver, Next);
         }
         flow.End("complete");
         _pending.Add((flow, Scene));
@@ -226,6 +227,49 @@ public sealed class SceneTranslation
         // method run beside each other.
         _threads.Add((owner, method));
         return _threads.Count;
+    }
+
+    /// <summary>
+    /// The scene's cast, made as the retail's runtime makes it once the scene is constructed and before its own
+    /// <c>init</c>. SCENE_instance (0x25a210) goes through the scene class's own instance fields: each whose class is a
+    /// <c>xeno/Chr</c> or <c>xeno/Unit</c> and declares <c>init()V</c> gets a new object of that class, constructed with the
+    /// scene (its <c>(Lscene;)V</c> constructor, when it has one), then its <c>init()</c> runs and the field holds it; the
+    /// object's own fields of the scene's class are given the scene. A place's script (STAGE_instance, 0x25ae30) does the
+    /// same for <c>xeno/Chr</c> fields alone, and runs only their <c>init()</c>. SCE01003B1's Allen, Shion, KOS-MOS and
+    /// operator are made this way; nothing in the script makes them.
+    /// </summary>
+    private void Cast(Flow flow, Frame frame, JavaClass main, Value scene, Func<string> next)
+    {
+        bool stage = IsSubclass(main.Name, "xeno/Stage");
+        foreach (var field in main.Fields)
+        {
+            if (field.IsStatic || TypeOf(field.Descriptor) is not { Length: > 0 } type || !_classes.ContainsKey(type)) continue;
+            if (!IsSubclass(type, "xeno/Chr") && (stage || !IsSubclass(type, "xeno/Unit"))) continue;
+            if (Resolve(type, "init", "()V") is not { Method.Code: not null }) continue;
+            LayoutOf(type);
+            int made = flow.Local('A');
+            flow.Effect(new JsonObject { ["set"] = "local", ["slot"] = made, ["k"] = "A", ["v"] = new JsonObject { ["new"] = type } });
+            var value = new Value(Local(made, 'A'), 'A', type);
+            string outer = $"(L{main.Name};)V";
+            if (!stage && Resolve(type, "<init>", outer) is { Method.Code: not null })
+            {
+                string constructed = next();
+                Invoke(frame, false, type, "<init>", outer, value, new[] { scene }, constructed, null);
+                if (!flow.Open) flow.Begin(constructed);
+            }
+            string ready = next();
+            Invoke(frame, false, type, "init", "()V", value, Array.Empty<Value>(), ready, null);
+            if (!flow.Open) flow.Begin(ready);
+            var (kind, slot) = Field(main.Name, field.Name, false);
+            flow.Effect(new JsonObject { ["set"] = "field", ["slot"] = slot, ["k"] = kind.ToString(), ["of"] = scene.Expression.DeepClone(), ["v"] = value.Expression.DeepClone() });
+            if (_classes.TryGetValue(type, out var madeClass))
+                foreach (var back in madeClass.Fields)
+                    if (!back.IsStatic && TypeOf(back.Descriptor) == main.Name)
+                    {
+                        var (backKind, backSlot) = Field(type, back.Name, false);
+                        flow.Effect(new JsonObject { ["set"] = "field", ["slot"] = backSlot, ["k"] = backKind.ToString(), ["of"] = value.Expression.DeepClone(), ["v"] = scene.Expression.DeepClone() });
+                    }
+        }
     }
 
     // ---- Classes ----

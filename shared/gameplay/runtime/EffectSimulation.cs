@@ -127,10 +127,14 @@ public sealed class EffectSimulation
                 _lines.Add(new Running(this, line, line.Parent >= 0 && line.Parent < slot.Lines.Count ? slot.Lines[line.Parent] : null));
             }
         }
-        for (int i = _lines.Count - 1; i >= 0; i--)
-            if (!_lines[i].Tick(_sprites)) _lines.RemoveAt(i);
-        // The lines run in the order they started, so the first light to reach a unit is the earliest line's.
-        _lights.Reverse();
+        // The lines run in the order they started (sefExecScheduler), so a line's parent makes its particles before the
+        // line looks for them: kos_bw01's bursts on the unit F·GSHOT reaches hang off a parent whose particles live one
+        // step, and stepped the other way round they found none (longplay 1463 s), and the first light to reach a unit
+        // is the earliest line's.
+        var ended = new List<Running>();
+        foreach (var running in _lines)
+            if (!running.Tick(_sprites)) ended.Add(running);
+        foreach (var running in ended) _lines.Remove(running);
     }
 
     /// <summary>
@@ -217,12 +221,19 @@ public sealed class EffectSimulation
     /// blend, made the first time, and stands where the particle is, scaled along each axis and turned about each by its
     /// line's tracks in the order the rotation track names (svRotMatrixScale), in the effect's own frame; it is drawn in
     /// the particle's colour and alpha (svDrawModel). Actors no particle wears this frame are hidden.
+    /// svDrawModel lights every particle's model with the studio's light (xglStudioGetLight2's matrices, which SGsInitEnv
+    /// copies), whatever its blend: the add/subtract matrix 0x40d530 is the same copy as 0x40d4f0 and nothing else
+    /// writes it: the particle's colour, in 128ths, takes the place of the light matrix's fourth row, which scales what the
+    /// lights cast on it, so its directional lights are that much brighter and its ambient is left as the studio's. Its
+    /// faces turned from the lights stay as dark as the ambient: Blaster's glyph rings are dark bands with lit edges
+    /// (longplay 1202.4 s), not a flat tint of their picture.
     /// </summary>
     /// <param name="field">The scene the actors stand in.</param>
     /// <param name="worldTransform">The effect's own frame in the scene.</param>
     /// <param name="model">The scene's model of an actor asset in a blend, loaded the first time; -1 when there is none.</param>
     /// <param name="group">The name the effect's actors are named after, unique to it.</param>
-    public void ShowModels(IPortableFieldPresentation field, Matrix4x4 worldTransform, Func<string, string, int> model, string group)
+    /// <param name="studio">The studio's light that lights particles' models, or none to draw them in their colour.</param>
+    public void ShowModels(IPortableFieldPresentation field, Matrix4x4 worldTransform, Func<string, string, int> model, string group, PortableVertexLight? studio = null)
     {
         var worn = new Dictionary<string, int>(StringComparer.Ordinal);
         var turnWorld = worldTransform with { M41 = 0f, M42 = 0f, M43 = 0f };
@@ -246,7 +257,13 @@ public sealed class EffectSimulation
             var (x, y, z) = (Matrix4x4.CreateRotationX(particle.TurnDegrees.X * Degree), Matrix4x4.CreateRotationY(particle.TurnDegrees.Y * Degree), Matrix4x4.CreateRotationZ(particle.TurnDegrees.Z * Degree));
             var turn = particle.Order switch { 0x2000 => x * y * z, 0x4000 => y * z * x, _ => y * x * z };
             field.SetActorBasisTransform(actor, Vector3.Transform(particle.LocalPosition, worldTransform), Matrix4x4.CreateScale(particle.Scale) * turn * particle.Frame * turnWorld);
-            field.SetActorColour(actor, particle.Colour);
+            if (studio != null)
+            {
+                var shade = new Vector3(particle.Colour.X, particle.Colour.Y, particle.Colour.Z);
+                field.SetActorVertexLight(actor, studio with { Colours = studio.Colours.Select(colour => colour * shade).ToArray() });
+                field.SetActorColour(actor, new Vector4(1f, 1f, 1f, particle.Colour.W));
+            }
+            else field.SetActorColour(actor, particle.Colour);
             field.SetActorVisible(actor, true);
         }
         foreach (var (key, pool) in _modelActors)

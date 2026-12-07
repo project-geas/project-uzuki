@@ -292,6 +292,27 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// What A.G.W.S. unit <paramref name="unit"/>'s frame and engine add to it as it is made from its pilot: its default
+    /// equipment names the frame at halfword 0x1a and the engine at 0x1c (dataPlUnitInit copies them to the unit's 0x58
+    /// and 0x56). A frame (dataFrmGet, the table's word 18, 16 bytes each) adds its halfword 8 to HP, 0x0a to vitality,
+    /// 0x0c to ether defence and its byte 0x0e to agility; an engine (dataEngGet, word 19, 12 bytes each) its halfword 8
+    /// to strength. The VX's frame adds 4 ether defence and nothing else.
+    /// </summary>
+    public (int Hp, int Vitality, int EtherDefence, int Agility, int Strength) AgwsParts(int unit)
+    {
+        int at = Section(17) + (unit - 1) * 32;
+        if (unit < 1 || Section(17) <= 0 || at + 32 > _data.Length) return default;
+        int frame = BitConverter.ToInt16(_data, at + 0x1a), engine = BitConverter.ToInt16(_data, at + 0x1c);
+        int frames = Section(18) + (frame - 1) * 16, engines = Section(19) + (engine - 1) * 12;
+        (int hp, int vitality, int ether, int agility, int strength) = (0, 0, 0, 0, 0);
+        if (frame > 0 && Section(18) > 0 && frames + 16 <= _data.Length)
+            (hp, vitality, ether, agility) = (BitConverter.ToUInt16(_data, frames + 8), BitConverter.ToUInt16(_data, frames + 0x0a),
+                BitConverter.ToUInt16(_data, frames + 0x0c), _data[frames + 0x0e]);
+        if (engine > 0 && Section(19) > 0 && engines + 12 <= _data.Length) strength = BitConverter.ToUInt16(_data, engines + 8);
+        return (hp, vitality, ether, agility, strength);
+    }
+
+    /// <summary>
     /// The technique an A.G.W.S. unit's weapon in slot <paramref name="slot"/> plays (keyCmd2tid): the weapon its default
     /// equipment holds there (6 bytes a slot, which dataPlUnitInit copies to the unit's 0x5e), and that weapon's
     /// technique at <paramref name="offset"/> of its record (0x14, or 0x16 for a key repeated); 0 when it has none.
@@ -365,6 +386,16 @@ public sealed class RetailUnitTable
         int at = _techniques + (technique - 1) * TechniqueSize;
         if (technique < 1 || at + TechniqueSize > _techniqueEnd) return 0;
         return _data[at + 0x11] switch { 0 => 4, 1 => 6, 2 => 10, _ => 0 };
+    }
+
+    /// <summary>Whether <paramref name="character"/> wears accessory <paramref name="accessory"/> in any of its three slots (calcAccEquChk).</summary>
+    public bool Wears(int character, int accessory)
+    {
+        int at = Section(17) + (character - 1) * 32;
+        if (character < 1 || Section(17) <= 0 || at + 32 > _data.Length) return false;
+        for (int slot = 0; slot < 3; slot++)
+            if (BitConverter.ToInt16(_data, at + 0x12 + 2 * slot) == accessory) return true;
+        return false;
     }
 
     public (int Attack, int Defence, int EtherDefence) Equipment(int character)
@@ -455,6 +486,17 @@ public sealed class RetailUnitTable
     }
 
     /// <summary>
+    /// A field of technique <paramref name="technique"/>'s record (dataTecGet, as TECPARA_GET reads it): an unsigned
+    /// byte or a signed halfword at <paramref name="offset"/>, or 0 for a technique the table does not hold.
+    /// </summary>
+    public int TechniqueField(int technique, int offset, int size)
+    {
+        int at = _techniques + (technique - 1) * TechniqueSize;
+        if (technique < 1 || at + TechniqueSize > _techniqueEnd || offset + size > TechniqueSize) return 0;
+        return size == 1 ? _data[at + offset] : BitConverter.ToInt16(_data, at + offset);
+    }
+
+    /// <summary>
     /// Character <paramref name="character"/>'s default weapon slot <paramref name="slot"/> (dataDefEquipGet, 6 bytes a
     /// slot): its weapon (halfword 0) and the attribute set on it (halfword 4), which the battle copies to calcUP's 0x5e
     /// and 0x6a.
@@ -464,6 +506,23 @@ public sealed class RetailUnitTable
         int at = Section(17) + (character - 1) * 32 + 6 * slot;
         if (character < 1 || slot is < 0 or > 2 || Section(17) <= 0 || at + 6 > _data.Length) return (0, 0);
         return (BitConverter.ToInt16(_data, at), BitConverter.ToInt16(_data, at + 4));
+    }
+
+    /// <summary>
+    /// The attack character <paramref name="character"/>'s weapon slot <paramref name="slot"/> adds to its strength
+    /// (calcWpnAtkGet): none for no slot (an enemy's command names −1) or an empty one; a weapon that carries an attribute
+    /// (calcAttWpnChk: its record's byte 0x10) strikes with the attribute's attack (dataAttGet's halfword 0, none when the
+    /// slot sets no attribute), any other with its own record's halfword 0. KOS-MOS's F·GSHOT (weapon 18, attack 0) takes
+    /// attribute 16's 12, so at level 2 it does 98 and more, as the longplay's 101 (1463.3 s).
+    /// </summary>
+    public int WeaponAttack(int character, int slot)
+    {
+        var (weapon, attribute) = WeaponSlot(character, slot);
+        int record = Section(7) + (weapon - 1) * 32;
+        if (weapon < 1 || Section(7) <= 0 || record + 32 > _data.Length) return 0;
+        if (_data[record + 0x10] == 0) return BitConverter.ToInt16(_data, record);
+        int at = Section(10) + (attribute - 1) * 14;
+        return attribute < 1 || Section(10) <= 0 || at + 14 > Section(11) ? 0 : BitConverter.ToInt16(_data, at);
     }
 
     /// <summary>

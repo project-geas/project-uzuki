@@ -318,6 +318,16 @@ public partial class FieldContracts : Node
             if (testWindow.TakeSignal() != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException("FieldWindow did not signal confirm key after Press.");
             GD.Print("FIELD_CONTRACTS_OK: FieldWindow preserves speaker labels and waitkey signals");
+            // A cleared window keeps its speaker until the script gives another label, as ST0010's MWS pages show "Allen"
+            // on the page after his first clear() (longplay 3112 s); an empty label() ends the speaker's turn.
+            var turns = new FieldWindow();
+            turns.Print(new[] { "/[label(Allen)]", "By the way, Chief.", "/[waitkey(1)]/[clear()]", "It's just dummy data.", "/[waitkey(64)]/[clear()]", "/[label()]", "Narration.", "/[waitkey(64)]" });
+            turns.Press(FieldWindow.ConfirmKey);
+            string second = turns.Speaker;
+            turns.Press(FieldWindow.ConfirmKey);
+            if (second != "Allen" || turns.Speaker != "" || turns.Text != "Narration.")
+                throw new InvalidOperationException($"A cleared window should keep its speaker until label() changes it: second page '{second}', third '{turns.Speaker}' '{turns.Text}'.");
+            GD.Print("FIELD_CONTRACTS_OK: a cleared window keeps its speaker until the script labels another");
             // The retail's colour codes (MIF2_color) stay with the letters they colour, at the start of a line too, and
             // the layout gives those letters the colour in the GS's scale (0x80 the letters' own).
             var colourWindow = new FieldWindow();
