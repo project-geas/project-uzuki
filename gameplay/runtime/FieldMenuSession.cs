@@ -476,7 +476,7 @@ public sealed class FieldMenuSession
                     EvsReturnRequested?.Invoke(ret.Place);
                     return;
                 }
-                _status = $"U.M.N.: {_state.MailIds.Count} E-Mails | {_state.EtherTecIds.Count} Ether Techs | EVS: None";
+                _status = $"U.M.N.: {_state.MailBox.Count} E-Mails | {_state.EtherTecIds.Count} Ether Techs | EVS: None";
                 RefreshMenu();
                 break;
             case "save":

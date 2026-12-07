@@ -377,15 +377,53 @@ public sealed class GameState
 
     public void SetBattleParty(int id) => BattleParty = id;
 
-    /// <summary>Mail messages executed (<c>Runtime.mailExec</c>/<c>mailFlag</c>).</summary>
-    private readonly HashSet<int> _mailFlags = new();
+    /// <summary>How many mails the retail numbers: the mailbox keeps their ids as signed bytes.</summary>
+    public const int MailCount = 128;
+
+    /// <summary>Each mail's state byte (<c>UmnMailDataGet</c>): bit 0 arrived, bit 1 read, bits 4–5 its reply.</summary>
+    private readonly byte[] _mailStates = new byte[MailCount];
+
+    /// <summary>Each mail's attachment byte: 0 none, the 0x80 bit set once it is taken.</summary>
+    private readonly byte[] _mailAttachments = new byte[MailCount];
+
+    /// <summary>The mailbox, the mails in the order they arrived (<c>UmnMailBoxSet</c>).</summary>
+    private readonly List<int> _mailBox = new();
 
     /// <summary>Ether / tech skills unlocked (<c>Runtime.etherTecSet</c>).</summary>
     private readonly HashSet<int> _etherTecs = new();
 
-    public void ExecMail(int id) => _mailFlags.Add(id);
-    public bool HasMail(int id) => _mailFlags.Contains(id);
-    public IReadOnlyCollection<int> MailIds => _mailFlags;
+    /// <summary>The mailbox, in arrival order.</summary>
+    public IReadOnlyList<int> MailBox => _mailBox;
+
+    /// <summary>
+    /// Answers <c>Runtime.mailFlag</c>: the argument's top byte is the question and its low 24 bits the mail. 0 whether it
+    /// arrived, 1 whether it was read, 2 its attachment (0 none, 1 waiting, 2 taken), 3 its reply, 4 delivers it (sets it
+    /// arrived and files it in the mailbox), 5 counts the mailbox (mail 0: all, 1: those unread).
+    /// </summary>
+    public int MailFlag(int argument)
+    {
+        int question = argument >> 24, id = argument & 0xffffff;
+        if (question == 5)
+            return id switch
+            {
+                0 => _mailBox.Count,
+                1 => _mailBox.Count(mail => (_mailStates[mail] & 2) == 0),
+                _ => 0,
+            };
+        if (id >= MailCount) return 0;
+        switch (question)
+        {
+            case 0: return _mailStates[id] & 1;
+            case 1: return (_mailStates[id] >> 1) & 1;
+            case 2: return _mailAttachments[id] == 0 ? 0 : (_mailAttachments[id] & 0x80) == 0 ? 1 : 2;
+            case 3: return (_mailStates[id] & 0x30) >> 4;
+            case 4:
+                _mailStates[id] |= 1;
+                if (_mailBox.Count < MailCount) _mailBox.Add(id);
+                return 0;
+            default: return 0;
+        }
+    }
     public void UnlockEtherTec(int id) => _etherTecs.Add(id);
     public bool HasEtherTec(int id) => _etherTecs.Contains(id);
     public IReadOnlyCollection<int> EtherTecIds => _etherTecs;
@@ -471,7 +509,9 @@ public sealed class GameState
         Array.Clear(_party);
         Array.Clear(_registers);
         _items.Clear();
-        _mailFlags.Clear();
+        Array.Clear(_mailStates);
+        Array.Clear(_mailAttachments);
+        _mailBox.Clear();
         _etherTecs.Clear();
         _vitals.Clear();
         _location = 0;
@@ -570,8 +610,8 @@ public sealed class GameState
             items.Add(new JsonObject { ["kind"] = kind, ["id"] = id, ["count"] = count });
         var registers = new JsonArray();
         foreach (int value in _registers) registers.Add(value);
-        var mails = new JsonArray();
-        foreach (int id in _mailFlags) mails.Add(id);
+        var mailBox = new JsonArray();
+        foreach (int id in _mailBox) mailBox.Add(id);
         var ethers = new JsonArray();
         foreach (int id in _etherTecs) ethers.Add(id);
         var vitals = new JsonArray();
@@ -618,7 +658,9 @@ public sealed class GameState
             ["party"] = Convert.ToBase64String(_party),
             ["registers"] = registers,
             ["items"] = items,
-            ["mail_flags"] = mails,
+            ["mail_states"] = Convert.ToBase64String(_mailStates),
+            ["mail_attachments"] = Convert.ToBase64String(_mailAttachments),
+            ["mail_box"] = mailBox,
             ["ether_tecs"] = ethers,
             ["vitals"] = vitals,
             ["header"] = new JsonObject
@@ -677,8 +719,12 @@ public sealed class GameState
         if (document["items"] is JsonArray savedItems)
             foreach (var entry in savedItems)
                 AddItem((int)entry!["id"]!, (int)entry["count"]!, entry["kind"] is JsonValue kind ? (int)kind : ItemKind);
-        if (document["mail_flags"] is JsonArray savedMails)
-            foreach (var id in savedMails) _mailFlags.Add((int)id!);
+        if (document["mail_states"] is JsonValue savedStates)
+            Convert.FromBase64String((string)savedStates!).AsSpan(0, MailCount).CopyTo(_mailStates);
+        if (document["mail_attachments"] is JsonValue savedAttachments)
+            Convert.FromBase64String((string)savedAttachments!).AsSpan(0, MailCount).CopyTo(_mailAttachments);
+        if (document["mail_box"] is JsonArray savedBox)
+            foreach (var id in savedBox) _mailBox.Add((int)id!);
         if (document["ether_tecs"] is JsonArray savedEthers)
             foreach (var id in savedEthers) _etherTecs.Add((int)id!);
         if (document["vitals"] is JsonArray savedVitals)
