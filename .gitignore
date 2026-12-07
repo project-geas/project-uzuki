@@ -27,3 +27,6 @@ dist/
 
 __pycache__/
 *.pyc
+
+# Godot writes this beside the vendored SDK on import; the SDK does not carry it.
+addons/wol_engine/native/spatial.gdextension.uid
