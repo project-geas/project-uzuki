@@ -2596,7 +2596,7 @@ public sealed class FieldMapState
                 continue;
             }
             // After its state's step it turns toward where it aims (ACT_updateEnemy).
-            if (_physicsFrames % 2 == 0) { StepEnemy(actor, playerPos); TurnEnemy(actor); }
+            if (_physicsFrames % 2 == 0) { StepEnemy(actor, playerPos); TurnEnemy(actor); KeepEnemySounds(actor); }
         }
         if (_physicsFrames % 2 == 0) WarnOfHunt();
     }
@@ -2830,6 +2830,25 @@ public sealed class FieldMapState
         if (wav.Length == 0) return;
         float share = 1f / MathF.Max(1f, distance * distance / EnemyHearingWhole);
         _audio.PlayWav(channel, wav, 20f * MathF.Log10(share));
+    }
+
+    /// <summary>
+    /// Each step of an enemy (ACT_updateEnemy) holds its walking sound (2) while it walks its route and its running sound
+    /// (4) while it chases, and stops each in any other state: xglSoundEffectPosID's SsdSetPlayEffectParam sets a playing
+    /// sound where the enemy now stands and plays it again when it has ended, so these sound on for as long as the
+    /// state lasts, out past 6 m stopped and back within it heard again. (The host cannot move a playing sound's volume,
+    /// so a held sound keeps the volume it started at until it plays again.)
+    /// </summary>
+    private void KeepEnemySounds(FieldActor actor)
+    {
+        if (_audio == null) return;
+        foreach (var (state, number) in new[] { (EnemyState.Route, 2), (EnemyState.Chase, 4) })
+        {
+            string channel = EnemySoundChannel(actor, number);
+            if (actor.EnemyState != state) _audio.Stop(channel);
+            else if ((actor.Position - _listener).Length() > EnemyHearing) _audio.Stop(channel);
+            else if (!_audio.IsPlaying(channel)) PlayEnemySound(actor, number);
+        }
     }
 
     /// <summary>How far an enemy's sound carries (6 m) and the square of how far it carries whole (13).</summary>
