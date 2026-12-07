@@ -520,6 +520,9 @@ public sealed class FieldMapState
         Func<string, RasterImage> loadImage,
         Func<IAudioHost>? audioProvider = null)
     {
+        // A field's script that jumps to another field leaves its picture to dissolve into the next (MapChangeFadeSet,
+        // which command_loadmap calls unless an event scene has just ended); a jump to an event does not.
+        bool dissolve = Jump is { Event: false };
         _loadImage = loadImage;
         _windowGiven.Clear();
         _menuGiven.Clear();
@@ -688,6 +691,8 @@ public sealed class FieldMapState
             throw new InvalidOperationException($"The engine refused the map {found.Map}.");
         if (actorModels.Count > 0 && !_portableField.LoadModels(actorModels, textures))
             throw new InvalidOperationException($"The engine refused the actors of {found.Map}.");
+        // The display still shows the last place: the new one is drawn under a copy of it.
+        _dissolve = dissolve && _portableField.SetScreenHold(1f) ? DissolveOpaque : 0;
         foreach (var obj in dynamicActors)
         {
             if (!_portableField.AddActor(obj.Id, obj.ModelIndex, obj.Position)) continue;
@@ -4118,6 +4123,14 @@ public sealed class FieldMapState
     /// <summary>The script's ticks that have fallen due and not yet run.</summary>
     private int _scriptTicks;
 
+    /// <summary>
+    /// How much of the last place's picture still shows over the new one, of <see cref="DissolveOpaque"/>: taskMapChange
+    /// draws the picture the place change kept with this fixed alpha, from 128 down by 4 a pass of the field's loop
+    /// (30 a second), so it is gone in about a second (longplay 3199 s).
+    /// </summary>
+    private int _dissolve;
+    private const int DissolveOpaque = 0x80, DissolveStep = 4;
+
     /// <summary>The letters that have fallen due to be typed and not yet shown.</summary>
     private int _windowSteps;
 
@@ -4738,6 +4751,12 @@ public sealed class FieldMapState
         // The physics clock is the retail's sixty frames a second: the script ticks on every other one, and the
         // window types a letter on each.
         if (++_physicsFrames % 2 == 0) _scriptTicks = Math.Min(_scriptTicks + 1, 2);
+        if (_dissolve > 0 && _physicsFrames % 2 == 0 && _portableField != null)
+        {
+            _dissolve -= DissolveStep;
+            if (_dissolve > 0) _portableField.SetScreenHold(_dissolve / (float)DissolveOpaque);
+            else _portableField.StopScreenHold();
+        }
         _windowSteps = Math.Min(_windowSteps + 1, 4);
         if (_playerId < 0 || OverlayOpen) return;
         if (_physicsFrames % 2 == 0) { StepLadder(); CheckEventPoints(); }
