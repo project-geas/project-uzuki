@@ -108,7 +108,7 @@ public partial class StateContracts : Node
             if (state.Gold != 1000) throw new InvalidOperationException($"A new game's purse should hold 1000, not {state.Gold}.");
             state.AddGold(1250);
             state.AddItem(10, 3);
-            state.ExecMail(7);
+            state.MailFlag(0x04000007);
             state.UnlockEtherTec(12);
             var shion = state.Vitals(1);
             // Without the disc's experience table the points come but the level stays.
@@ -126,7 +126,7 @@ public partial class StateContracts : Node
                 var restoredShion = restored.Vitals(1);
                 if (point.Place != 210 || point.Entrance != 2 || restored.Flag(42, 1) != 1 || restored.Register(5) != 77
                     || restored.Location != 210 || restored.PartyMembers[0].Character != 1 || restored.Gold != 2250
-                    || !restored.HasItem(10, 3) || restored.ItemCount(10) != 3 || !restored.HasMail(7) || !restored.HasEtherTec(12)
+                    || !restored.HasItem(10, 3) || restored.ItemCount(10) != 3 || restored.MailFlag(7) != 1 || restored.MailFlag(0x05000000) != 1 || restored.MailFlag(0x05000001) != 1 || !restored.HasEtherTec(12)
                     || restoredShion.Exp != 150 || restoredShion.TechRank != 2 || restoredShion.WeaponBonus != 8 || restoredShion.ArmorBonus != 6)
                     throw new InvalidOperationException("Loaded game state did not match saved state.");
             }

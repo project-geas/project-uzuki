@@ -3156,6 +3156,9 @@ public sealed class FieldMapState
 
     private void StopSoundEffect(int id) => _audio?.Stop($"sfx{id}");
 
+    /// <summary>The system sound a delivered mail plays (<c>Runtime.mailFlag</c> question 4).</summary>
+    private const int MailSound = 0x24;
+
     /// <summary>The kind of object the retail's Driller crane is (<c>ST0140</c>, <c>ST0160</c>: <c>PartsSlot = 20</c>).</summary>
     private const int DrillParts = 20;
     private const int DrillCommandSlot = 50, DrillStateSlot = 60, DrillMovesSlot = 64, DrillTimerSlot = 92;
@@ -5662,8 +5665,14 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.charAllRecovery()V"] = (_, _) => State.RecoverAll(),
             ["xeno/util/Runtime.battleChangeParty(I)V"] = (_, call) => State.SetBattleParty(call.Ints[0]),
             ["xeno/util/Runtime.etherTecSet(I)V"] = (_, call) => State.UnlockEtherTec(call.Ints[0]),
-            ["xeno/util/Runtime.mailExec(I)V"] = (_, call) => State.ExecMail(call.Ints[0]),
-            ["xeno/util/Runtime.mailFlag(I)I"] = (_, call) => call.Int = State.HasMail(call.Ints[0]) ? 1 : 0,
+            // mailExec opens the U.M.N. on its mail screen (UmnMailMain); that screen is not made yet.
+            ["xeno/util/Runtime.mailExec(I)V"] = (_, _) => { },
+            ["xeno/util/Runtime.mailFlag(I)I"] = (_, call) =>
+            {
+                call.Int = State.MailFlag(call.Ints[0]);
+                // A delivered mail announces itself with the system's mail sound (and a weak rumble).
+                if (call.Ints[0] >> 24 == 4) PlaySoundEffect(MailSound, 127);
+            },
             // The game's own registers: the retail keeps thirty-two of them, and a script reads and writes them by
             // their number.
             ["xeno/util/Runtime.setRegister(II)V"] = (_, call) => State.SetRegister(call.Ints[0], call.Ints[1]),
