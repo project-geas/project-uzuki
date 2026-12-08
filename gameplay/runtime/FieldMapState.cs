@@ -1486,7 +1486,11 @@ public sealed class FieldMapState
     /// <summary>Whether the U.M.N. covers the whole screen, the field's actors out of sight, and the frames until it does.</summary>
     private bool _umnCovered, _umnPlayerShown;
     private const int UmnStillFrames = 64;
-    private const string UmnModel = "robo/etc/ukn_g", UmnMotions = "ukn_g", UmnLightSet = "umn";
+    /// <summary>
+    /// The U.M.N.'s Procurator: the menus' model 0x2201, which MenuFileNameGet names ukunS (the one in its headset; the
+    /// field's ukn_g has none), moving in ukn_g's motions.
+    /// </summary>
+    private const string UmnModel = "robo/etc/ukunS", UmnMotions = "ukn_g", UmnLightSet = "umn";
     private static readonly Vector3 UmnLightAmbient = new(0.3f);
     private static readonly Vector3[] UmnLightColours = { new(0.55f), new(0.35f), new(0.55f) };
     private static readonly Vector3[] UmnLightDirections = { new(0.171f, 0.023f, -0.985f), new(0.688f, 0.643f, 0.336f), new(-0.156f, 0.022f, 0.988f) };
