@@ -1556,8 +1556,8 @@ public sealed class FieldMenuSession
         screen.Quad("", 0, 44, 256, 26, UmnCount);
         screen.Text($"Num {RetailMenuScreen.Pad(Math.Min(_folderCursor + 1, count), 2)}/{RetailMenuScreen.Pad(count, 2)}", 158, 47, white, edged: true);
         int top = Math.Clamp(_folderCursor - (FolderRows - 1), 0, Math.Max(0, count - FolderRows));
-        // The rows are windows 440 by 54 from 32, 96 (tskUmnMailFolder), sliding in from 528.
-        screen.Offset = new Vector2(RetailMenuScreen.Slid(FolderSlide, steps), 0f);
+        // The rows are windows from 32, 96, 64 apart (tskUmnMailFolder), each sliding in from the left, from −448.
+        screen.Offset = new Vector2(-RetailMenuScreen.Slid(FolderSlide, steps), 0f);
         for (int row = 0; row < FolderRows && top + row < count; row++)
         {
             int id = state.MailBox[count - 1 - (top + row)];
@@ -1580,7 +1580,7 @@ public sealed class FieldMenuSession
             screen.Text(state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.", 20, 391 + rise, white, edged: true);
     }
 
-    private const int FolderRows = 4, FolderSlide = 528 - 32;
+    private const int FolderRows = 4, FolderSlide = 32 + 448;
 
     /// <summary>The mail page's half sizes once open, and as it starts to open (tskUmnMailDisp).</summary>
     private const int PageHalfWidth = 240, PageHalfHeight = 147, PageOpening = 6;
