@@ -1338,6 +1338,9 @@ public sealed class FieldMapState
             _umnPlayerShown = _portableField.HasActor(player) && _portableField.ActorVisible(player);
             if (_umnPlayerShown) _portableField.SetActorVisible(player, false);
             ApplyActors();
+            // The place's own map too: it lies under the U.M.N.'s cube, and the ground about the camera is nearer than the
+            // cube's depth, so it would show through it (the retail's cube alone is under the U.M.N., longplay 3497 s).
+            ApplyStageVisibility();
             // The field's effects too: their pieces are drawn again as the field steps on once the U.M.N. closes.
             foreach (var effect in _effects.Values)
             {
@@ -1498,6 +1501,7 @@ public sealed class FieldMapState
             _umnCovered = false;
             if (_umnPlayerShown) _portableField.SetActorVisible(_playerId.ToString(), true);
             ApplyActors();
+            ApplyStageVisibility();
         }
     }
 
@@ -6169,7 +6173,8 @@ public sealed class FieldMapState
     private void ApplyStageVisibility()
     {
         if (_portableField == null) return;
-        _portableField.SetActorVisible("0", _mapVisible);
+        // The map is out of sight while the U.M.N. covers the screen, as the retail draws no field under it.
+        _portableField.SetActorVisible("0", _mapVisible && !_umnCovered);
         foreach (var (group, surfaces) in _mapGroups)
         {
             bool visible = !_hiddenMapGroups.Contains(group);
