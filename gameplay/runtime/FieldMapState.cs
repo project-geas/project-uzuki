@@ -1358,12 +1358,13 @@ public sealed class FieldMapState
     private bool PlaceUmnActor(string id, System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView)
     {
         // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P): where its
-        // first joint stands in the model as it is first drawn (tskMenuModelTaskMain copies it once), on its upright axis;
-        // and the place is the retail's, y down.
+        // first joint stands in the model as it is first drawn (tskMenuModelTaskMain copies it once): the Procurator's
+        // hangs beside its body, so it stands aside and nearer as it turns and shrinks; and the place is the retail's, y
+        // down.
         var turned = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size);
         if (!_umnNavels.TryGetValue(id, out var navel))
         {
-            navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? new Vector3(0f, rig.WorldPose(0).Origin.Y, 0f) : Vector3.Zero;
+            navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? rig.WorldPose(0).Origin : Vector3.Zero;
             _umnNavels[id] = navel;
         }
         var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y })) * view;
