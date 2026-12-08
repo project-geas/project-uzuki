@@ -519,6 +519,12 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>A mail as the U.M.N. shows it: its subject, its sender, its text in the retail printer's codes and the colour its page tile is drawn in (0xRRGGBB, 0x80 the texel as it is).</summary>
     public sealed record UmnMail(int Id, string Subject, string Sender, byte[] Text, int TileColour);
 
+    /// <summary>The pages of the Procurator's talk <paramref name="talk"/>, each with its speaker (UKUN or SHION), or null when it is not installed.</summary>
+    public IReadOnlyList<(string Speaker, string Text)>? UmnTalk(int talk) => InstalledPath($"umn_talk_{talk}") is { } path
+        ? File.ReadAllLines(path, System.Text.Encoding.Latin1).Select(line => line.Split('\t', 2)).Where(parts => parts.Length == 2)
+            .Select(parts => (parts[0], parts[1].Replace(RetailInstallation.UmnTalkNewline, '\n'))).ToList()
+        : null;
+
     /// <summary>Mail <paramref name="id"/>, or null when the installation has no such mail.</summary>
     public UmnMail? Mail(int id)
     {

@@ -395,10 +395,21 @@ public sealed class GameState
     /// <summary>The mailbox, in arrival order.</summary>
     public IReadOnlyList<int> MailBox => _mailBox;
 
+    /// <summary>Whether mail <paramref name="id"/> has been read (its state's bit 1).</summary>
+    public bool MailRead(int id) => id >= 0 && id < MailCount && (_mailStates[id] & 2) != 0;
+
     /// <summary>Marks a mail read, as opening it on the U.M.N. does (its state's bit 1, mailFlag's question 1).</summary>
     public void ReadMail(int id)
     {
         if (id >= 0 && id < MailCount) _mailStates[id] |= 2;
+    }
+
+    /// <summary>Whether the Procurator's talk about a mail has been had (its state's bit 2, UmnMailEventCheck), and marks it had.</summary>
+    public bool MailTalked(int id) => id >= 0 && id < MailCount && (_mailStates[id] & 4) != 0;
+
+    public void TalkedMail(int id)
+    {
+        if (id >= 0 && id < MailCount) _mailStates[id] |= 4;
     }
 
     /// <summary>

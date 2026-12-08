@@ -137,11 +137,88 @@ public sealed class FieldMenuSession
     private RetailCatalog.UmnMail? _mail;
     private int _mailTop;
 
+    /// <summary>Whether the U.M.N. shows its mail folder's list in place of a mail, and the list's cursor (0 the newest).</summary>
+    private bool _folder;
+    private int _folderCursor;
+
     /// <summary>Whether the U.M.N.'s mail screen is open.</summary>
     public bool MailOpen => MenuOpen && _mail != null;
 
     /// <summary>The frames since the U.M.N.'s mail screen opened.</summary>
-    public int MailFrames => _frame;
+    /// <summary>The frames since the mail screen last opened: the U.M.N. opening, or the talk handing back to the mail.</summary>
+    public int MailFrames => _frame - _mailFrom;
+
+    private int _mailFrom;
+
+    /// <summary>The installation's Procurator talks by number, for the talks a mail leads to.</summary>
+    public Func<int, IReadOnlyList<(string Speaker, string Text)>?>? Talks { get; set; }
+
+    /// <summary>
+    /// The mails that lead to a talk once read (UmnMailEventCheck's table at 0xa10ca8): the talk is the mail's place here
+    /// plus one, had once (the mail's state bit 2).
+    /// </summary>
+    private static readonly int[] TalkMails = { 0, 9, 6, 5, 17, 22, 29, 41, 44, 57, 58, 59, 60, 61, 67, 68, 71, 77 };
+
+    /// <summary>The talk's pages while it runs, the page in view, and how many of its letters are typed (a letter a frame).</summary>
+    private IReadOnlyList<(string Speaker, string Text)>? _talk;
+    private int _talkPage, _talkTyped;
+
+    /// <summary>Whether the Procurator's talk is running.</summary>
+    public bool Talking => MailOpen && _talk != null;
+
+    /// <summary>
+    /// The U.M.N.'s camera (the studio's camera 0): its eye and its turn about x, y and z, the view seen through it
+    /// (xglCameraViewTravel: Trans(eye) · RotY · RotX · RotZ, inverted) and its field (0.9159 rad, UmnBgCubeInit). The
+    /// mail screen looks from 4 back with no turn; the talk's places it beside the Procurator (UmnProcuratorManzai, the
+    /// eye and turn at 0xa121e0 and 0xa121d0).
+    /// </summary>
+    private Vector3 _umnEye = MailEye, _umnTurn;
+    private static readonly Vector3 MailEye = new(0f, 0f, 4f), TalkEye = new(-1.165374f, 1.183991f, 0.2238139f), TalkTurn = new(-0.1309001f, -2.1264544f, -0.05585036f);
+    public const float UmnField = 0.9159079f;
+
+    public System.Numerics.Matrix4x4 UmnView
+    {
+        get
+        {
+            var placed = System.Numerics.Matrix4x4.CreateRotationZ(_umnTurn.Z) * System.Numerics.Matrix4x4.CreateRotationX(_umnTurn.X)
+                * System.Numerics.Matrix4x4.CreateRotationY(_umnTurn.Y) * System.Numerics.Matrix4x4.CreateTranslation(_umnEye);
+            return System.Numerics.Matrix4x4.Invert(placed, out var view) ? view : System.Numerics.Matrix4x4.Identity;
+        }
+    }
+
+    /// <summary>
+    /// The Procurator's place, turn about y and size in the U.M.N. (its MenuModel's actor +0xc0, +0xd4 and +0xe0). The
+    /// mail screen steps it each frame toward (1, −0.3) and a turn of −π/4 (UmnProcuratorMail: 0.02 across, 0.01 down
+    /// and round); the talk toward (1.5, 0) at half its size (UmnProcuratorManzai: 0.02 across, 0.01 up, round and smaller).
+    /// </summary>
+    public Vector3 RabbitAt { get; private set; }
+    public float RabbitTurn { get; private set; }
+    public float RabbitSize { get; private set; } = 1f;
+
+    /// <summary>
+    /// How opaque Shion stands in the talk, and her place, turn and size: 2.5 ahead of the Procurator along its turn,
+    /// turned a quarter round from it, at half size (UmnProcuratorManzai2: 0xa12160, 0xa12170).
+    /// </summary>
+    public float ShionShown { get; private set; }
+    public Vector3 ShionAt => RabbitAt + Vector3.Transform(new Vector3(0f, 0f, 2.5f), Matrix4x4.CreateRotationY(RabbitTurn));
+    public float ShionTurn => MathF.PI / 2f - RabbitTurn;
+    public const float ShionSize = 0.5f;
+
+    private void StepRabbit()
+    {
+        var at = RabbitAt;
+        if (_talk == null) at = new Vector3(Math.Min(1f, at.X + 0.02f), Math.Max(-0.3f, at.Y - 0.01f), at.Z);
+        else at = new Vector3(Math.Min(1.5f, at.X + 0.02f), Math.Min(0f, at.Y + 0.01f), at.Z);
+        RabbitAt = at;
+        RabbitTurn = Math.Max(-MathF.PI / 4f, RabbitTurn - 0.01f);
+        // It grows to its full size on the mail screen from nothing (its actor's size starts cleared), and from half after
+        // the talk.
+        RabbitSize = _talk != null ? Math.Max(0.5f, RabbitSize - 0.01f) : Math.Min(1f, RabbitSize + 0.01f);
+        // Shion stands beside it in the talk once it has reached its place (UmnProcuratorManzai2: 0.2 more opaque each
+        // frame once the Procurator's state is 2 or more).
+        bool placed = _talk != null && RabbitAt.X >= 1.5f && RabbitAt.Y >= 0f && RabbitSize <= 0.5f && RabbitTurn <= -MathF.PI / 4f;
+        ShionShown = placed ? Math.Min(1f, ShionShown + 0.2f) : _talk != null ? ShionShown : 0f;
+    }
 
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
     public int[] SaveFaces { get; set; } = Array.Empty<int>();
@@ -233,7 +310,15 @@ public sealed class FieldMenuSession
         OpenMenu(state, placeId, mapName);
         _mail = mail;
         _mailTop = 0;
+        _folder = false;
         _umnCube = null;
+        _talk = null;
+        _umnEye = MailEye;
+        _umnTurn = Vector3.Zero;
+        RabbitAt = Vector3.Zero;
+        RabbitTurn = 0f;
+        RabbitSize = 0f;
+        _mailFrom = 0;
         state.ReadMail(mail.Id);
     }
 
@@ -577,6 +662,11 @@ public sealed class FieldMenuSession
     /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
     public void MoveCursor(int step)
     {
+        if (_folder && _state != null)
+        {
+            _folderCursor = Math.Clamp(_folderCursor + step, 0, Math.Max(0, _state.MailBox.Count - 1));
+            return;
+        }
         if (_mail != null)
         {
             _mailTop = Math.Clamp(_mailTop + step, 0, Math.Max(0, MailLines(_mail).Count - MailRows));
@@ -634,6 +724,33 @@ public sealed class FieldMenuSession
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
+        // The talk turns its page on the circle once the page is typed (UmnManzaiControl); after its last it is over.
+        if (_talk != null && _mail != null)
+        {
+            if (_talkTyped < Letters(_talk[_talkPage].Text)) return;
+            if (++_talkPage < _talk.Count) { _talkTyped = 0; return; }
+            // After its last page the U.M.N. goes back to the mail (UmnProcuratorMail again): the camera to the mail's
+            // place, the Procurator fading in again as it grows back to its size, and the page opening at its top.
+            _talk = null;
+            _umnEye = MailEye;
+            _umnTurn = Vector3.Zero;
+            _mailTop = 0;
+            _mailFrom = _frame;
+            return;
+        }
+        // The folder's circle opens the mail under its cursor, and marks it read.
+        if (_folder && _state != null)
+        {
+            if (_folderCursor < _state.MailBox.Count && Mails?.Invoke(_state.MailBox[^(_folderCursor + 1)]) is { } chosen)
+            {
+                _mail = chosen;
+                _mailTop = 0;
+                _folder = false;
+                _mailFrom = _frame;
+                _state.ReadMail(chosen.Id);
+            }
+            return;
+        }
         if (MenuOpen && _save != SaveStep.None)
         {
             switch (_save)
@@ -837,7 +954,35 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
-        if (_mail != null) { CloseMenu(); return; }
+        if (_mail != null)
+        {
+            if (_talk != null) return;
+            // The folder's cross leaves the U.M.N.
+            if (_folder) { CloseMenu(); return; }
+            // Leaving a mail that leads to a talk not yet had starts the talk (UmnMail on the cross: UmnMailEventCheck,
+            // the state's bit 2, UmnManzaiInit), and the U.M.N.'s camera goes to the talk's place.
+            int talk = Array.IndexOf(TalkMails, _mail.Id) + 1;
+            if (talk > 0 && _state != null && !_state.MailTalked(_mail.Id) && Talks?.Invoke(talk) is { Count: > 0 } pages)
+            {
+                _state.TalkedMail(_mail.Id);
+                _talk = pages;
+                _talkPage = 0;
+                _talkTyped = 0;
+                _umnEye = TalkEye;
+                _umnTurn = TalkTurn;
+                return;
+            }
+            // Otherwise the cross goes back to the folder's list, its cursor on the mail left (longplay 3622 s).
+            if (_state != null)
+            {
+                _folder = true;
+                _folderCursor = Math.Max(0, _state.MailBox.Count - 1 - LastIndexOf(_state.MailBox, _mail.Id));
+                _mailFrom = _frame;
+                return;
+            }
+            CloseMenu();
+            return;
+        }
         if (_save is SaveStep.Card) { CloseMenu(); return; }
         if (_save is SaveStep.Files or SaveStep.Done) { _save = SaveStep.Card; _saveIn = _frame; return; }
         if (_save is SaveStep.Confirm) { _save = SaveStep.Files; return; }
@@ -894,14 +1039,20 @@ public sealed class FieldMenuSession
         IReadOnlyList<PortableScreenPolygon>? cubes = null;
         if (_mail != null)
         {
-            string tile = $"umn_mail_tile_{_mail.Id}";
-            if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
-            MailWindows(screen, _mail, tile);
+            StepRabbit();
+            if (_talk != null) TalkWindows(screen, frame);
+            else if (_folder && _state != null) FolderWindows(screen, _state, (frame - _mailFrom) / 2);
+            else
+            {
+                string tile = $"umn_mail_tile_{_mail.Id}";
+                if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
+                MailWindows(screen, _mail, tile, (frame - _mailFrom) / 2);
+            }
             // The U.M.N. stands inside its turning cube in place of the menus' background, over the field's still.
             if (UmnCubeSurfaces != null)
             {
                 _umnCube ??= new RetailUmnCube(UmnCubeSurfaces, _pictures, installed, loadImage, Random.Shared);
-                _umnCube.Show(field, frame, near * 2f);
+                _umnCube.Show(field, frame, near * 2f, UmnView, UmnField);
             }
         }
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
@@ -1132,12 +1283,60 @@ public sealed class FieldMenuSession
     /// saving's bar; the files, three at a time, 112 apart, each its number, its leader's band, its picture, its place's
     /// two lines, its time and money and its members' faces; the question in its Select window; the help.
     /// </summary>
+    /// <summary>
+    /// The talk's window (tskUmnManzaiWin): the Procurator's along the top at (0, 16), Shion's along the foot at (48, 352),
+    /// each 464 by 80 and shaded darker toward its far side (the longplay's 3452 and 3458 s), the page typed a letter a
+    /// frame in the font from (22, 23) or (50, 359), its lines 24 apart, and the marker after it once it is written.
+    /// </summary>
+    private void TalkWindows(RetailMenuScreen screen, int frame)
+    {
+        if (_talk == null) return;
+        var (speaker, page) = _talk[_talkPage];
+        bool shion = speaker == "SHION";
+        float left = shion ? 48 : 0, top = shion ? 352 : 16;
+        const int Strips = 29;
+        for (int strip = 0; strip < Strips; strip++)
+        {
+            float share = (strip + 0.5f) / Strips;
+            screen.Quad("", left + 16 * strip, top, 16, 80, new Vector4(0f, 0f, 0f, shion ? 1f - 0.7f * share : 0.3f + 0.7f * share));
+        }
+        int letters = Letters(page);
+        _talkTyped = Math.Min(letters, _talkTyped + 1);
+        var end = screen.Text(Typed(page, _talkTyped), shion ? 50 : 22, shion ? 355 : 19, edged: true, width: 512, pitch: 24);
+        if (_talkTyped >= letters) screen.Quad($"menu_marker_{frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, Vector4.One);
+    }
+
+    /// <summary>How many letters a page types: its characters but its colour tags and line ends.</summary>
+    private static int Letters(string page) => Typed(page, int.MaxValue).Length - Tags(page);
+
+    private static int Tags(string page)
+    {
+        int length = 0;
+        for (int at = page.IndexOf("/[", StringComparison.Ordinal); at >= 0; at = page.IndexOf("/[", at + 2, StringComparison.Ordinal))
+            if (page.IndexOf(']', at) is int close and >= 0) length += close - at + 1;
+        return length + page.Count(c => c == '\n');
+    }
+
+    /// <summary>The first <paramref name="letters"/> letters of a page, with every colour tag and line end before them.</summary>
+    private static string Typed(string page, int letters)
+    {
+        int at = 0, typed = 0;
+        while (at < page.Length && typed < letters)
+        {
+            if (page[at] == '/' && at + 1 < page.Length && page[at + 1] == '[' && page.IndexOf(']', at) is int close and >= 0) { at = close + 1; continue; }
+            if (page[at] != '\n') typed++;
+            at++;
+        }
+        return page[..at];
+    }
+
     /// <summary>How many of a mail's lines its page shows at once, their pitch, and the pitch of its letters.</summary>
     private const int MailRows = 11, MailLinePitch = 24, MailLetterPitch = 10;
 
     /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the title bar's and the header's grey, the page's edge.</summary>
     private static readonly Vector4 UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
-        UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f);
+        UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f),
+        UmnCount = new(40 / 255f, 50 / 255f, 80 / 255f, 0.5f), UmnFootEdge = new(109 / 255f, 93 / 255f, 113 / 255f, 1f);
 
     /// <summary>A mail's page: its lines after the subject and sender lines and the blank line under them, each a byte range.</summary>
     private static List<(int From, int To)> MailLines(RetailCatalog.UmnMail mail)
@@ -1156,17 +1355,27 @@ public sealed class FieldMenuSession
     /// the page in the mail's own tile with its text on a fixed pitch, and the square's Topic Search and the shoulder
     /// buttons' shields along the foot.
     /// </summary>
-    private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile)
+    private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile, int steps)
     {
         var white = Vector4.One;
-        screen.Quad("", 0, 8, 254, 32, UmnBar);
-        screen.Text("Mail/Read", 15, 12, white, edged: true);
-        float reply = 273;
-        screen.Quad("menu_button_0", reply, 22, 22, 24, white);
-        reply = screen.Text(":Reply", reply + 22, 24, white, edged: true).X + 8;
+        // The path's bar slides in from the left, from 272 out of the screen to 16 (tskUmnMailPas, MoveSlide by 3 at
+        // 30 Hz), and its names in from the right, each from 288 to its place: "Mail" at 16, "/Read" after it.
+        screen.Quad("", RetailMenuScreen.Slid(-PathSlide, steps), 8, 254, 32, UmnBar);
+        int mailShift = RetailMenuScreen.Slid(PathNamesFrom - 15, steps);
+        float mailEnd = screen.Text("Mail", 15 + mailShift, 12, white, edged: true).X - mailShift;
+        screen.Text("/Read", mailEnd + RetailMenuScreen.Slid(PathNamesFrom - (int)mailEnd, steps), 12, white, edged: true);
+        // The buttons' line is the retail's message 0x0c 40 40 40, circle, ":Reply  ", 0x0c 80 80 80, cross, ":Back": the
+        // reply is always shown at half colour.
+        // It slides in from the right, from 528 to 272 (tskUmnMailExWin).
+        float reply = 273 + RetailMenuScreen.Slid(ButtonsSlide, steps);
+        var half = new Vector4(0.5f, 0.5f, 0.5f, 1f);
+        screen.Quad("menu_button_0", reply, 22, 22, 24, half);
+        reply = screen.Text(":Reply", reply + 22, 24, half, edged: true).X + 8;
         screen.Quad("menu_button_3", reply, 22, 22, 24, white);
         screen.Text(":Back", reply + 22, 24, white, edged: true);
-        // The header: the mail's state, its subject's and its sender's marks and lines, and the square at its end.
+        // The header: the mail's state, its subject's and its sender's marks and lines, and the square at its end. It
+        // slides in from the right, from 528 to 16 (tskUmnMailMenu).
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(HeaderSlide, steps), 0f);
         screen.Quad("", 16, 49, 439, 50, UmnHeader);
         screen.Quad("menu_arrow_0", 16, 66, 16, 16, white);
         screen.Quad("umn_sprite_10", 36, 51, 38, 48, white);
@@ -1175,8 +1384,15 @@ public sealed class FieldMenuSession
         screen.Text(mail.Subject, 94, 51, white, edged: true);
         screen.Text(mail.Sender, 94, 75, white, edged: true);
         screen.Quad("", 419, 62, 16, 16, UmnSquare);
+        screen.Offset = Vector2.Zero;
         // The page: the mail's tile, its edge and its lines from the first in view.
         const float Left = 16, Top = 112, Width = 478, Height = 291;
+        // It opens from a 12-by-12 box at its centre (tskUmnMailDisp: half sizes from 6 toward 240 by 147, MoveSlide by
+        // 3 each 30 Hz step), showing as much of itself as it has grown: its lines stand where they will, cut by its edges.
+        float halfWidth = PageHalfWidth - RetailMenuScreen.Slid(PageHalfWidth - PageOpening, steps);
+        float halfHeight = PageHalfHeight - RetailMenuScreen.Slid(PageHalfHeight - PageOpening, steps);
+        float shownLeft = Left + PageHalfWidth - halfWidth, shownTop = Top + PageHalfHeight - halfHeight;
+        screen.Clip = new Vector4(shownLeft, shownTop, Math.Min(2f * halfWidth, Width), Math.Min(2f * halfHeight, Height));
         // The tile is drawn in the mail's own colour (0x80 the texel as it is; the mails take 0x40).
         var tint = new Vector4((mail.TileColour >> 16 & 0xff) / 128f, (mail.TileColour >> 8 & 0xff) / 128f, (mail.TileColour & 0xff) / 128f, 1f);
         for (float y = Top; y < Top + Height; y += 48)
@@ -1185,8 +1401,8 @@ public sealed class FieldMenuSession
                 float w = Math.Min(48, Left + Width - x), h = Math.Min(48, Top + Height - y);
                 screen.Quad(tile, x, y, w, h, tint, new Vector4(0f, 0f, w / 48f, h / 48f));
             }
-        screen.Quad("", Left, Top, Width, 2, UmnEdge);
-        screen.Quad("", Left, Top, 2, Height, UmnEdge);
+        screen.Quad("", shownLeft, shownTop, Width, 2, UmnEdge);
+        screen.Quad("", shownLeft, shownTop, 2, Height, UmnEdge);
         var lines = MailLines(mail);
         var colour = white;
         for (int line = 0; line < lines.Count && line < _mailTop + MailRows; line++)
@@ -1194,14 +1410,79 @@ public sealed class FieldMenuSession
             var (from, to) = lines[line];
             float y = Top + 26 + (line - _mailTop) * MailLinePitch;
             colour = line < _mailTop ? screen.CodedLine(mail.Text, from, to, 0, 0, MailLetterPitch, colour, draw: false)
-                : screen.CodedLine(mail.Text, from, to, Left + 2, y, MailLetterPitch, colour);
+                : screen.CodedLine(mail.Text, from, to, Left + 1, y, MailLetterPitch, colour);
         }
-        // The foot: the square's Topic Search and the shoulder buttons' shields.
-        screen.Quad("menu_button_1", 66, 410, 22, 24, white);
-        screen.Text(":Topic Search", 88, 412, white, edged: true);
+        // The page's scroll cursors (eCursolSet kinds 1 and 2: sprite table 0's entries 1 and 2, each in four frames a
+        // step at 7.5 a second) 17 in from its right edge (tskUmnMailDisp: the page's 480 less 17): the one aimed up 4
+        // below its top once the page has scrolled, the one aimed down at its foot while lines lie below (longplay 3436
+        // and 3447 s).
+        string step = $"{_frame / 8 % 4}";
+        if (_mailTop > 0) screen.Quad("menu_up_" + step, Left + 480 - 17, Top + 4, 16, 16, white);
+        if (_mailTop + MailRows < lines.Count) screen.Quad("menu_marker_" + step, Left + 480 - 17, Top + Height - 15, 16, 16, white);
+        screen.Clip = null;
+        // The foot: the square's Topic Search and the shoulder buttons' shields, rising from below the screen (tskUmnMailInfo:
+        // its window from 480 to 386, MoveSlide by 3 at 30 Hz).
+        float rise = RetailMenuScreen.Slid(FootRise, steps);
+        screen.Quad("menu_button_1", 66, 410 + rise, 22, 24, white);
+        screen.Text(":Topic Search", 88, 412 + rise, white, edged: true);
         // The shields stand L2, L1, R1, R2 (sprites 17, 16, 18, 19).
-        foreach (var (shield, at) in new[] { (17, 0), (16, 1), (18, 2), (19, 3) }) screen.Quad($"umn_sprite_{shield}", 256 + 26 * at, 409, 22, 26, white);
+        foreach (var (shield, at) in new[] { (17, 0), (16, 1), (18, 2), (19, 3) }) screen.Quad($"umn_sprite_{shield}", 256 + 26 * at, 409 + rise, 22, 26, white);
     }
+
+    private static int LastIndexOf(IReadOnlyList<int> list, int value)
+    {
+        for (int index = list.Count - 1; index >= 0; index--) if (list[index] == value) return index;
+        return -1;
+    }
+
+    /// <summary>
+    /// The mail folder's list (tskUmnMailFolder): the mails newest first, four rows 64 apart, each a mail's header as the
+    /// mail screen shows it with its state's icon (the read mail's pages, an unread one's arrow), the cursor at the left
+    /// of its row, the count above and the chosen mail's state at the foot (longplay 3624 s). The bars' shades are the
+    /// longplay's.
+    /// </summary>
+    private void FolderWindows(RetailMenuScreen screen, GameState state, int steps)
+    {
+        var white = Vector4.One;
+        screen.Quad("", RetailMenuScreen.Slid(-PathSlide, steps), 8, 254, 32, UmnBar);
+        int nameShift = RetailMenuScreen.Slid(PathNamesFrom - 15, steps);
+        float mailEnd = screen.Text("Mail", 15 + nameShift, 12, white, edged: true).X - nameShift;
+        screen.Text("/Folder", mailEnd + RetailMenuScreen.Slid(PathNamesFrom - (int)mailEnd, steps), 12, white, edged: true);
+        int count = state.MailBox.Count;
+        screen.Quad("", 0, 44, 256, 26, UmnCount);
+        screen.Text($"Num {RetailMenuScreen.Pad(Math.Min(_folderCursor + 1, count), 2)}/{RetailMenuScreen.Pad(count, 2)}", 158, 47, white, edged: true);
+        int top = Math.Clamp(_folderCursor - (FolderRows - 1), 0, Math.Max(0, count - FolderRows));
+        // The rows are windows 440 by 54 from 32, 96 (tskUmnMailFolder), sliding in from 528.
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(FolderSlide, steps), 0f);
+        for (int row = 0; row < FolderRows && top + row < count; row++)
+        {
+            int id = state.MailBox[count - 1 - (top + row)];
+            if (Mails?.Invoke(id) is not { } mail) continue;
+            float dy = 48 + 64 * row;
+            screen.Quad("", 32, 49 + dy, 439, 50, UmnHeader);
+            screen.Quad(state.MailRead(id) ? "umn_sprite_10" : "umn_sprite_8", 52, 51 + dy, 38, 48, white);
+            screen.Quad("umn_sprite_5", 91, 52 + dy, 20, 24, white);
+            screen.Quad("umn_sprite_4", 91, 75 + dy, 20, 24, white);
+            screen.Text(mail.Subject, 110, 51 + dy, white, edged: true);
+            screen.Text(mail.Sender, 110, 75 + dy, white, edged: true);
+            screen.Quad("", 435, 62 + dy, 16, 16, UmnSquare);
+            if (top + row == _folderCursor) screen.Quad("menu_arrow_0", 16 - screen.Offset.X, 66 + dy, 16, 16, white);
+        }
+        screen.Offset = Vector2.Zero;
+        float rise = RetailMenuScreen.Slid(FootRise, steps);
+        screen.Quad("", 0, 384 + rise, 512, 2, UmnFootEdge);
+        screen.Quad("", 0, 386 + rise, 512, 50, UmnHeader);
+        if (_folderCursor < count)
+            screen.Text(state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.", 20, 391 + rise, white, edged: true);
+    }
+
+    private const int FolderRows = 4, FolderSlide = 528 - 32;
+
+    /// <summary>The mail page's half sizes once open, and as it starts to open (tskUmnMailDisp).</summary>
+    private const int PageHalfWidth = 240, PageHalfHeight = 147, PageOpening = 6;
+
+    /// <summary>How far the path's bar slides in, where its names slide in from, how far the foot rises, and how far the header and the buttons' line slide in.</summary>
+    private const int PathSlide = 256, PathNamesFrom = 288, FootRise = 480 - 386, HeaderSlide = 512, ButtonsSlide = 256;
 
     private void SaveWindows(RetailMenuScreen screen, RetailCatalog.SaveMenuText text)
     {

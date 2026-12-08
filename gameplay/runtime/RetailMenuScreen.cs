@@ -27,6 +27,7 @@ public sealed class RetailMenuScreen
         for (int face = 0; face < 10; face++) yield return $"menu_save_face_{face}";
         for (int frame = 0; frame < 8; frame++) yield return $"menu_arrow_{frame}";
         for (int frame = 0; frame < 4; frame++) yield return $"menu_marker_{frame}";
+        for (int frame = 0; frame < 4; frame++) yield return $"menu_up_{frame}";
         yield return "menu_leader";
         yield return "menu_tab_l1";
         yield return "menu_tab_r1";
@@ -63,7 +64,19 @@ public sealed class RetailMenuScreen
             if (c is 0x0d or 0x19 or 0x1e) { i++; continue; }
             if (c == 0x15 && i + 1 < to) { i += 1 + text[i + 1]; continue; }
             if (c < 0x20) continue;
+            // The mails' own marks, '@*' before a block and '@(' and '@)' about a topic's word, take no room.
+            if (c == '@' && i + 1 < to && text[i + 1] is (byte)'*' or (byte)'(' or (byte)')') { i++; continue; }
             bool wide = c >= 0x80 && i + 1 < to;
+            int code = wide ? c << 8 | text[i + 1] : c;
+            // The heavy box pieces (━ ┃ ┏ ┓ ┛ ┗, EUC 0xa8ac..0xa8b1) are not in the font, whose row 0xa8 holds circled
+            // numbers: the mails' heading frames are drawn as rules through the cell's middle, joining cell to cell.
+            if (code is >= 0xa8ac and <= 0xa8b1)
+            {
+                i++;
+                if (draw) BoxPiece(code, at, y, 2 * pitch, colour);
+                at += 2 * pitch;
+                continue;
+            }
             int glyph = wide ? _font.GlyphOfCode(c << 8 | text[++i]) : _font.GlyphOf((char)c);
             float cell = wide ? 2 * pitch : pitch;
             if (glyph >= 0 && draw)
@@ -75,6 +88,19 @@ public sealed class RetailMenuScreen
             at += cell;
         }
         return colour;
+    }
+
+    /// <summary>A heavy box piece in a cell <paramref name="width"/> wide at (<paramref name="x"/>, <paramref name="y"/>), its rules 2 thick.</summary>
+    private void BoxPiece(int code, float x, float y, float width, Vector4 colour)
+    {
+        const float Thick = 2f, Height = 24f;
+        float cx = x + width / 2f - Thick / 2f, cy = y + Height / 2f - Thick / 2f;
+        bool left = code is 0xa8ac or 0xa8af or 0xa8b0, right = code is 0xa8ac or 0xa8ae or 0xa8b1;
+        bool up = code is 0xa8ad or 0xa8b0 or 0xa8b1, down = code is 0xa8ad or 0xa8ae or 0xa8af;
+        if (left) Quad("", x, cy, cx + Thick - x, Thick, colour);
+        if (right) Quad("", cx, cy, x + width - cx, Thick, colour);
+        if (up) Quad("", cx, y, Thick, cy + Thick - y, colour);
+        if (down) Quad("", cx, cy, Thick, y + Height - cy, colour);
     }
 
     /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>
@@ -111,6 +137,12 @@ public sealed class RetailMenuScreen
     /// <summary>How far the windows drawn now stand from their places (a window sliding in).</summary>
     public Vector2 Offset { get; set; }
 
+    /// <summary>
+    /// The part of the screen the windows drawn now show through, as left, top, width and height (a window opening, which
+    /// shows only as much of itself as it has grown); null for the whole screen.
+    /// </summary>
+    public Vector4? Clip { get; set; }
+
     /// <summary>The picture of a character's portrait (result_face_n) by the character's number, or -1 for none.</summary>
     public static int Face(int character) => character switch { 3 => 0, 2 => 1, _ => -1 };
 
@@ -131,8 +163,22 @@ public sealed class RetailMenuScreen
 
     public static string Pad(int value, int digits) => Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1).ToString(new string('0', digits), System.Globalization.CultureInfo.InvariantCulture);
 
-    public void Quad(string picture, float x, float y, float width, float height, Vector4 tint, Vector4? uv = null, string blend = "mix") =>
-        Quads.Add(new PortableScreenQuad(picture, new Vector2((x + Offset.X) * Across, (y + Offset.Y) * Down), new Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
+    public void Quad(string picture, float x, float y, float width, float height, Vector4 tint, Vector4? uv = null, string blend = "mix")
+    {
+        x += Offset.X;
+        y += Offset.Y;
+        if (Clip is { } clip && width > 0f && height > 0f)
+        {
+            // Trimmed to the clip, the picture's part trimmed with it.
+            float left = Math.Max(x, clip.X), top = Math.Max(y, clip.Y);
+            float right = Math.Min(x + width, clip.X + clip.Z), bottom = Math.Min(y + height, clip.Y + clip.W);
+            if (right <= left || bottom <= top) return;
+            var part = uv ?? new Vector4(0f, 0f, 1f, 1f);
+            uv = new Vector4(part.X + part.Z * (left - x) / width, part.Y + part.W * (top - y) / height, part.Z * (right - left) / width, part.W * (bottom - top) / height);
+            (x, y, width, height) = (left, top, right - left, bottom - top);
+        }
+        Quads.Add(new PortableScreenQuad(picture, new Vector2(x * Across, y * Down), new Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
+    }
 
     /// <summary>
     /// A window's striped fill, light or dark, in the result screen's shade or <paramref name="tint"/>; cropped, not
