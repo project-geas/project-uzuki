@@ -238,18 +238,27 @@ public sealed class FieldMenuSession
 
     private void StepPanels()
     {
-        if (_talk == null || ShionShown < 1f) { RabbitPanel = ShionPanel = null; return; }
+        if (_talk == null || (ShionShown < 1f && !_talkClosing)) { RabbitPanel = ShionPanel = null; return; }
         RabbitPanel ??= (RabbitPanelLeft, RabbitPanelTop, RabbitPanelLeft, RabbitPanelTop);
         ShionPanel ??= (ShionPanelRight, ShionPanelBottom, ShionPanelRight, ShionPanelBottom);
         if (_frame % 2 != 0) return;
-        bool shion = _talk[_talkPage].Speaker == "SHION";
         var rabbit = RabbitPanel.Value;
+        var her = ShionPanel.Value;
+        if (_talkClosing)
+        {
+            // Shutting, each window's free corner goes back to its held one; the talk ends once both are shut.
+            RabbitPanel = rabbit with { Right = Toward(rabbit.Right, RabbitPanelLeft), Bottom = Toward(rabbit.Bottom, RabbitPanelTop) };
+            ShionPanel = her with { Left = Toward(her.Left, ShionPanelRight), Top = Toward(her.Top, ShionPanelBottom) };
+            if (RabbitPanel.Value.Right == RabbitPanelLeft && RabbitPanel.Value.Bottom == RabbitPanelTop
+                && ShionPanel.Value.Left == ShionPanelRight && ShionPanel.Value.Top == ShionPanelBottom) EndTalk();
+            return;
+        }
+        bool shion = _talk[_talkPage].Speaker == "SHION";
         RabbitPanel = rabbit with
         {
             Right = Toward(rabbit.Right, RabbitPanelLeft + (shion ? 128 : 224)),
             Bottom = Toward(rabbit.Bottom, RabbitPanelTop + (shion ? 144 : 272)),
         };
-        var her = ShionPanel.Value;
         ShionPanel = her with
         {
             Left = Toward(her.Left, ShionPanelRight - (shion ? 224 : 128)),
@@ -379,6 +388,8 @@ public sealed class FieldMenuSession
         _folder = false;
         _umnCube = null;
         _talk = null;
+        _talkClosing = false;
+        RabbitPanel = ShionPanel = null;
         _umnEye = MailEye;
         _umnTurn = Vector3.Zero;
         RabbitAt = Vector3.Zero;
@@ -787,21 +798,35 @@ public sealed class FieldMenuSession
         _status = "";
     }
 
+    /// <summary>Whether the talk's last page is done and its close-ups are shutting.</summary>
+    private bool _talkClosing;
+
+    /// <summary>
+    /// Ends the talk: the U.M.N. goes back to the mail (UmnProcuratorMail again): the camera to the mail's place, the
+    /// Procurator fading in again as it grows back to its size, and the page opening at its top.
+    /// </summary>
+    private void EndTalk()
+    {
+        _talk = null;
+        _talkClosing = false;
+        _umnEye = MailEye;
+        _umnTurn = Vector3.Zero;
+        _mailTop = 0;
+        _mailFrom = _frame;
+        RabbitPanel = ShionPanel = null;
+    }
+
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
         // The talk turns its page on the circle once the page is typed (UmnManzaiControl); after its last it is over.
         if (_talk != null && _mail != null)
         {
-            if (_talkTyped < Letters(_talk[_talkPage].Text)) return;
-            if (++_talkPage < _talk.Count) { _talkTyped = 0; return; }
-            // After its last page the U.M.N. goes back to the mail (UmnProcuratorMail again): the camera to the mail's
-            // place, the Procurator fading in again as it grows back to its size, and the page opening at its top.
-            _talk = null;
-            _umnEye = MailEye;
-            _umnTurn = Vector3.Zero;
-            _mailTop = 0;
-            _mailFrom = _frame;
+            if (_talkClosing || _talkTyped < Letters(_talk[_talkPage].Text)) return;
+            if (_talkPage + 1 < _talk.Count) { _talkPage++; _talkTyped = 0; return; }
+            // After its last page the close-ups shut (their state 10) before the talk is over.
+            _talkClosing = true;
+            if (RabbitPanel == null) EndTalk();
             return;
         }
         // The folder's circle opens the mail under its cursor, and marks it read.
@@ -1368,6 +1393,8 @@ public sealed class FieldMenuSession
             foreach (var (name, panel) in new[] { (RabbitPanelView, RabbitPanel), (ShionPanelView, ShionPanel) })
                 if (panel is { } at && at.Right > at.Left && at.Bottom > at.Top)
                     screen.Quad(name, at.Left, at.Top, at.Right - at.Left, at.Bottom - at.Top, Vector4.One);
+        // The window goes with the last page.
+        if (_talkClosing) return;
         var (speaker, page) = _talk[_talkPage];
         bool shion = speaker == "SHION";
         float left = shion ? 48 : 0, top = shion ? 352 : 16;
