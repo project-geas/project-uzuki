@@ -279,7 +279,7 @@ public sealed class FieldMenuSession
     /// (xglCameraTravelInit's field), its picture centred on its window and cut to it.
     /// </summary>
     public System.Numerics.Matrix4x4 RabbitPanelCamera => PanelCamera(RabbitAt, RabbitTurn, new Vector3(0.04f, 1f, 2.25f), 0f);
-    public System.Numerics.Matrix4x4 ShionPanelCamera => PanelCamera(ShionAt + new Vector3(0f, -ShionNavel * (1f - ShionSize), 0f), ShionTurn, new Vector3(0f, 0.88f, 0.5f), -0.3f);
+    public System.Numerics.Matrix4x4 ShionPanelCamera => PanelCamera(ShionAt + new Vector3(0f, ShionNavel * (1f - ShionSize), 0f), ShionTurn, new Vector3(0f, 0.88f, 0.5f), -0.3f);
 
     /// <summary>
     /// Shion's close-up camera stands from her body's root (her actor's position, which MenuModelNavelMove sets as she
@@ -294,7 +294,7 @@ public sealed class FieldMenuSession
     {
         var turned = System.Numerics.Matrix4x4.CreateRotationY(turn);
         return System.Numerics.Matrix4x4.CreateRotationX(lean) * turned
-            * System.Numerics.Matrix4x4.CreateTranslation((at with { Y = -at.Y }) + Vector3.Transform(offset, turned));
+            * System.Numerics.Matrix4x4.CreateTranslation(at + Vector3.Transform(offset, turned));
     }
 
     /// <summary>The view through a close-up's camera.</summary>

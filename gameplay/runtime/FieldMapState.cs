@@ -1363,8 +1363,8 @@ public sealed class FieldMapState
     {
         // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P): where its
         // first joint stands in the model as it is first drawn (tskMenuModelTaskMain copies it once): the Procurator's
-        // hangs beside its body, so it stands aside and nearer as it turns and shrinks; and the place is the retail's, y
-        // down.
+        // hangs beside its body, so it stands aside and nearer as it turns and shrinks; and the place is the retail's,
+        // whose y is up (the U.M.N.'s own lights point up, and its talk camera stands above the models).
         var turned = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size);
         if (!_umnNavels.TryGetValue(id, out var navel))
         {
@@ -1374,7 +1374,7 @@ public sealed class FieldMapState
         // Its navel stays where the model was first drawn, at the place plus its own navel, so the model turns and
         // grows about it and its root stands at P − R·S·P from the place (MenuModelNavelMove). The matrices are
         // row-vector, as the engine reads them: the model is turned first, then set at the place, then seen.
-        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y }))
+        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + at)
             * view;
         float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
         var seen = placed.Translation with { Z = placed.Translation.Z * wider };
