@@ -516,6 +516,19 @@ public sealed class RetailCatalog : IDisposable
 
     private byte[]? _itemBoxes;
 
+    /// <summary>A mail as the U.M.N. shows it: its subject, its sender and its text in the retail printer's codes.</summary>
+    public sealed record UmnMail(int Id, string Subject, string Sender, byte[] Text);
+
+    /// <summary>Mail <paramref name="id"/>, or null when the installation has no such mail.</summary>
+    public UmnMail? Mail(int id)
+    {
+        if (InstalledPath("umn_mails") is not { } list || InstalledPath($"umn_mail_{id}") is not { } text) return null;
+        foreach (string line in File.ReadLines(list, System.Text.Encoding.Latin1))
+            if (line.Split('\t') is { Length: >= 3 } parts && parts[0] == id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                return new UmnMail(id, parts[1], parts[2], File.ReadAllBytes(text));
+        return null;
+    }
+
     /// <summary>The two lines a save shows for the place it was made in, by the place's map ("MC_VOK25"), or null.</summary>
     public (string First, string Second)? SavePlace(string map)
     {

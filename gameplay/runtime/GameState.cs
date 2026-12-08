@@ -395,6 +395,12 @@ public sealed class GameState
     /// <summary>The mailbox, in arrival order.</summary>
     public IReadOnlyList<int> MailBox => _mailBox;
 
+    /// <summary>Marks a mail read, as opening it on the U.M.N. does (its state's bit 1, mailFlag's question 1).</summary>
+    public void ReadMail(int id)
+    {
+        if (id >= 0 && id < MailCount) _mailStates[id] |= 2;
+    }
+
     /// <summary>
     /// Answers <c>Runtime.mailFlag</c>: the argument's top byte is the question and its low 24 bits the mail. 0 whether it
     /// arrived, 1 whether it was read, 2 its attachment (0 none, 1 waiting, 2 taken), 3 its reply, 4 delivers it (sets it

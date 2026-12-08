@@ -126,6 +126,16 @@ public sealed class FieldMenuSession
     /// <summary>The Save screen's words.</summary>
     public RetailCatalog.SaveMenuText? SaveMenu { get; set; }
 
+    /// <summary>The installation's mails by number, for the U.M.N.'s mail screen.</summary>
+    public Func<int, RetailCatalog.UmnMail?>? Mails { get; set; }
+
+    /// <summary>The mail the U.M.N.'s mail screen shows, or null when it is not open, and its first line in view.</summary>
+    private RetailCatalog.UmnMail? _mail;
+    private int _mailTop;
+
+    /// <summary>Whether the U.M.N.'s mail screen is open.</summary>
+    public bool MailOpen => MenuOpen && _mail != null;
+
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
     public int[] SaveFaces { get; set; } = Array.Empty<int>();
 
@@ -196,6 +206,7 @@ public sealed class FieldMenuSession
         _tech = TechStep.None;
         _chars = false;
         _save = SaveStep.None;
+        _mail = null;
         RefreshMenu();
     }
 
@@ -206,6 +217,16 @@ public sealed class FieldMenuSession
         _save = SaveStep.Card;
         _saveCard = 0;
         _saveIn = 0;
+    }
+
+    /// <summary>Opens the U.M.N. on its mail screen with the newest mail in the box, as the script's mailExec does.</summary>
+    public void OpenMail(GameState state, int placeId, string mapName = "")
+    {
+        if (state.MailBox.Count == 0 || Mails?.Invoke(state.MailBox[^1]) is not { } mail) return;
+        OpenMenu(state, placeId, mapName);
+        _mail = mail;
+        _mailTop = 0;
+        state.ReadMail(mail.Id);
     }
 
     /// <summary>The saved files in the slots, in order, then a new file in the first free slot while one is left.</summary>
@@ -548,6 +569,11 @@ public sealed class FieldMenuSession
     /// <summary>Moves the cursor <paramref name="step"/> entries, round the list.</summary>
     public void MoveCursor(int step)
     {
+        if (_mail != null)
+        {
+            _mailTop = Math.Clamp(_mailTop + step, 0, Math.Max(0, MailLines(_mail).Count - MailRows));
+            return;
+        }
         if (_save != SaveStep.None)
         {
             // The card list skips the second card, which the game never uses; the question flips between its answers.
@@ -803,6 +829,7 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
+        if (_mail != null) { CloseMenu(); return; }
         if (_save is SaveStep.Card) { CloseMenu(); return; }
         if (_save is SaveStep.Files or SaveStep.Done) { _save = SaveStep.Card; _saveIn = _frame; return; }
         if (_save is SaveStep.Confirm) { _save = SaveStep.Files; return; }
@@ -857,7 +884,13 @@ public sealed class FieldMenuSession
         int frame = _frame++;
         _backdrop ??= new RetailMenuBackdrop(Random.Shared);
         IReadOnlyList<PortableScreenPolygon>? cubes = null;
-        if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
+        if (_mail != null)
+        {
+            string tile = $"umn_mail_tile_{_mail.Id}";
+            if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
+            MailWindows(screen, _mail, tile);
+        }
+        else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
         else if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
         else if (_tech != TechStep.None && TechMenu != null) TechWindows(screen, TechMenu);
         else if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
@@ -1083,6 +1116,76 @@ public sealed class FieldMenuSession
     /// saving's bar; the files, three at a time, 112 apart, each its number, its leader's band, its picture, its place's
     /// two lines, its time and money and its members' faces; the question in its Select window; the help.
     /// </summary>
+    /// <summary>How many of a mail's lines its page shows at once, their pitch, and the pitch of its letters.</summary>
+    private const int MailRows = 11, MailLinePitch = 24, MailLetterPitch = 10;
+
+    /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the backdrop's blue, the title bar's and the header's grey, the page's edge.</summary>
+    private static readonly Vector4 UmnBlue = new(7 / 255f, 63 / 255f, 124 / 255f, 1f), UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
+        UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f);
+
+    /// <summary>A mail's page: its lines after the subject and sender lines and the blank line under them, each a byte range.</summary>
+    private static List<(int From, int To)> MailLines(RetailCatalog.UmnMail mail)
+    {
+        var lines = new List<(int From, int To)>();
+        int start = 0;
+        for (int at = 0; at <= mail.Text.Length; at++)
+            if (at == mail.Text.Length || mail.Text[at] == 0x0a) { lines.Add((start, at)); start = at + 1; }
+        int body = lines.FindIndex(line => line.To == line.From);
+        return body < 0 ? lines : lines.GetRange(body + 1, lines.Count - body - 1);
+    }
+
+    /// <summary>
+    /// The U.M.N.'s Mail/Read screen as the longplay shows it (3436 to 3446 s): the title bar with "Mail/Read" over the
+    /// backdrop, the circle's Reply and the cross's Back, the header with the mail's state, its subject and its sender,
+    /// the page in the mail's own tile with its text on a fixed pitch, and the square's Topic Search and the shoulder
+    /// buttons' shields along the foot.
+    /// </summary>
+    private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile)
+    {
+        var white = Vector4.One;
+        screen.Quad("", 0, 0, 512, 448, UmnBlue);
+        screen.Quad("", 0, 8, 254, 32, UmnBar);
+        screen.Text("Mail/Read", 15, 12, white, edged: true);
+        float reply = 273;
+        screen.Quad("menu_button_0", reply, 22, 22, 24, white);
+        reply = screen.Text(":Reply", reply + 22, 24, white, edged: true).X + 8;
+        screen.Quad("menu_button_3", reply, 22, 22, 24, white);
+        screen.Text(":Back", reply + 22, 24, white, edged: true);
+        // The header: the mail's state, its subject's and its sender's marks and lines, and the square at its end.
+        screen.Quad("", 16, 49, 439, 50, UmnHeader);
+        screen.Quad("menu_arrow_0", 16, 66, 16, 16, white);
+        screen.Quad("umn_sprite_10", 36, 51, 38, 48, white);
+        screen.Quad("umn_sprite_5", 75, 52, 20, 24, white);
+        screen.Quad("umn_sprite_4", 75, 75, 20, 24, white);
+        screen.Text(mail.Subject, 94, 51, white, edged: true);
+        screen.Text(mail.Sender, 94, 75, white, edged: true);
+        screen.Quad("", 419, 62, 16, 16, UmnSquare);
+        // The page: the mail's tile, its edge and its lines from the first in view.
+        const float Left = 16, Top = 112, Width = 478, Height = 291;
+        for (float y = Top; y < Top + Height; y += 48)
+            for (float x = Left; x < Left + Width; x += 48)
+            {
+                float w = Math.Min(48, Left + Width - x), h = Math.Min(48, Top + Height - y);
+                screen.Quad(tile, x, y, w, h, white, new Vector4(0f, 0f, w / 48f, h / 48f));
+            }
+        screen.Quad("", Left, Top, Width, 2, UmnEdge);
+        screen.Quad("", Left, Top, 2, Height, UmnEdge);
+        var lines = MailLines(mail);
+        var colour = white;
+        for (int line = 0; line < lines.Count && line < _mailTop + MailRows; line++)
+        {
+            var (from, to) = lines[line];
+            float y = Top + 26 + (line - _mailTop) * MailLinePitch;
+            colour = line < _mailTop ? screen.CodedLine(mail.Text, from, to, 0, 0, MailLetterPitch, colour, draw: false)
+                : screen.CodedLine(mail.Text, from, to, Left + 2, y, MailLetterPitch, colour);
+        }
+        // The foot: the square's Topic Search and the shoulder buttons' shields.
+        screen.Quad("menu_button_1", 66, 410, 22, 24, white);
+        screen.Text(":Topic Search", 88, 412, white, edged: true);
+        // The shields stand L2, L1, R1, R2 (sprites 17, 16, 18, 19).
+        foreach (var (shield, at) in new[] { (17, 0), (16, 1), (18, 2), (19, 3) }) screen.Quad($"umn_sprite_{shield}", 256 + 26 * at, 409, 22, 26, white);
+    }
+
     private void SaveWindows(RetailMenuScreen screen, RetailCatalog.SaveMenuText text)
     {
         var white = Vector4.One;

@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 128;
+    public const int Schema = 129;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -510,6 +510,28 @@ public sealed class RetailInstallation
                 {
                     _host.SavePng(picture, Path.Combine(stage, name + ".png"));
                     files[name] = name + ".png";
+                }
+                // The U.M.N.'s pictures and mails.
+                foreach (var (name, picture) in UmnPictures(new RetailSheet(data.Read(UmnSheet), _host.Graphics), _host.Graphics, executable))
+                {
+                    _host.SavePng(picture, Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
+                {
+                    var mails = new List<string>();
+                    foreach (var (id, subject, sender) in UmnMailHeaders(data.Read(UmnMailHeaderList)))
+                    {
+                        if (UmnMailParts(data.Read(UmnMailFile(id))) is not { } parts || parts.Tile.Length == 0) continue;
+                        var (text, tile) = parts;
+                        File.WriteAllBytes(Path.Combine(stage, $"umn_mail_{id}.bin"), text);
+                        files[$"umn_mail_{id}"] = $"umn_mail_{id}.bin";
+                        if (!_host.ConvertJpegToPng(tile, UmnMailTileSize, UmnMailTileSize, Path.Combine(stage, $"umn_mail_tile_{id}.png")))
+                            throw new InvalidDataException("A mail's page tile does not match the retail disc.");
+                        files[$"umn_mail_tile_{id}"] = $"umn_mail_tile_{id}.png";
+                        mails.Add(string.Join('\t', id, subject, sender));
+                    }
+                    File.WriteAllLines(Path.Combine(stage, "umn_mails.txt"), mails, System.Text.Encoding.Latin1);
+                    files["umn_mails"] = "umn_mails.txt";
                 }
                 // The help panel's grid, from the menus' second sheet: the executable's sprite tables (0x36cd18) cut it at 0, 208,
                 // 384 by 48, with the grey palette (CBP 0xfdb00, the sheet's byte 0x36c00).
@@ -1486,6 +1508,79 @@ public sealed class RetailInstallation
 
     /// <summary>The menus' second sheet, of window parts.</summary>
     public const string MenuPartsSheet = "endou/menu02.xtx";
+
+    /// <summary>The U.M.N.'s sheet, which <c>FontTexChange</c> uploads where the menus' sheet lies while the U.M.N. is open.</summary>
+    public const string UmnSheet = "endou/umn/umn00.xtx";
+
+    /// <summary>The U.M.N.'s mail headers, a record a mail.</summary>
+    public const string UmnMailHeaderList = "umn/header.lst";
+
+    /// <summary>How many pictures sprite table 0x14 (0x36cb50) cuts from the U.M.N.'s sheet, and the size of the tile a mail's page is filled with.</summary>
+    public const int UmnSprites = 20, UmnMailTileSize = 48;
+
+    /// <summary>A mail's file: <c>umn\NNNN.uml</c> by its number.</summary>
+    public static string UmnMailFile(int id) => $"umn/{id:D4}.uml";
+
+    /// <summary>
+    /// The U.M.N.'s pictures, as sprite table 0x14 (0x36cb50) cuts them: the sheet's 8-bit texels 1024 by 256 in a buffer 16
+    /// wide (the menus' block) in the light palette (CBP 0xfde00, the sheet's byte 0x37800). Each entry is four halfwords,
+    /// x, y, width and height: the four cards (Mail, Database, EVS, Plugin), the header's icons, the mail's states, the
+    /// title bar and the shoulder buttons' shields.
+    /// </summary>
+    public static IEnumerable<(string Name, RasterImage Picture)> UmnPictures(RetailSheet sheet, IPs2GraphicsLayout layout, RetailExecutable executable)
+    {
+        const int Width = 1024, Height = 256;
+        var all = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x37800) ?? throw new InvalidDataException("The U.M.N.'s sheet does not match the retail disc.");
+        // The shoulder buttons' shields (entries 16 to 19) show gold on the U.M.N. (longplay 3436 s): the grey palette's
+        // colours (CBP 0xfdb00, the sheet's byte 0x36c00), not the light one the table names.
+        var grey = sheet.DecodePsmt8(layout, 0, 16, Width, Height, 0x36c00) ?? throw new InvalidDataException("The U.M.N.'s sheet does not match the retail disc.");
+        byte[] table = executable.Data(0x36cb50, UmnSprites * 8);
+        for (int entry = 0; entry < UmnSprites; entry++)
+        {
+            int x = BitConverter.ToInt16(table, entry * 8), y = BitConverter.ToInt16(table, entry * 8 + 2);
+            int width = BitConverter.ToInt16(table, entry * 8 + 4), height = BitConverter.ToInt16(table, entry * 8 + 6);
+            if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > Width || y + height > Height)
+                throw new InvalidDataException("The U.M.N.'s sprite table does not match the retail executable.");
+            var pixels = new byte[width * height * 4];
+            for (int row = 0; row < height; row++)
+                Buffer.BlockCopy((entry >= 16 ? grey : all).Pixels, ((y + row) * Width + x) * 4, pixels, row * width * 4, width * 4);
+            yield return ($"umn_sprite_{entry}", new RasterImage(width, height, RasterFormat.Rgba8, pixels));
+        }
+    }
+
+    /// <summary>
+    /// The mails <c>umn\header.lst</c> lists: each record is its size, then the mail's number, its <c>UML</c> header and, from
+    /// 0x64, "Subject: " (behind the printer's draw-style code 0x0d 2) and "Sender: ", each ending in a zero.
+    /// </summary>
+    public static IEnumerable<(int Id, string Subject, string Sender)> UmnMailHeaders(byte[] list)
+    {
+        for (int at = 0; at + 4 <= list.Length;)
+        {
+            int size = BitConverter.ToInt32(list, at);
+            if (size <= 0x64 || at + 4 + size > list.Length) break;
+            int id = BitConverter.ToInt32(list, at + 4);
+            string[] lines = System.Text.Encoding.Latin1.GetString(list, at + 4 + 0x64, size - 0x64).Split('\0');
+            static string After(string line, string label) => line.StartsWith(label, StringComparison.Ordinal) ? line[label.Length..].TrimStart('\r', '\x02') : line;
+            if (lines.Length >= 2) yield return (id, After(lines[0], "Subject: "), After(lines[1], "Sender: "));
+            at += 4 + size;
+        }
+    }
+
+    /// <summary>
+    /// A mail's text and its picture: a <c>UML</c> file holds a 0x60-byte header (the text's length at 0x20), the text in the
+    /// printer's codes, and after it the 48-by-48 JPEG tile its page is filled with (the dark green dot grid). The text is null when the file is not a mail.
+    /// </summary>
+    public static (byte[] Text, byte[] Tile)? UmnMailParts(byte[] file)
+    {
+        if (file.Length < 0x60 || file[0] != 'U' || file[1] != 'M' || file[2] != 'L') return null;
+        int length = BitConverter.ToInt32(file, 0x20);
+        if (length <= 0 || 0x60 + length > file.Length) return null;
+        byte[] text = file[0x60..(0x60 + length)];
+        int jpeg = -1;
+        for (int at = 0x60 + length; at + 1 < file.Length; at++)
+            if (file[at] == 0xff && file[at + 1] == 0xd8) { jpeg = at; break; }
+        return (text, jpeg < 0 ? Array.Empty<byte>() : file[jpeg..]);
+    }
 
     /// <summary>
     /// The pictures of the battle's result screen (tskSeisanStatus), cut from the menus' sheet as the menus draw it. The

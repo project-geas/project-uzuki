@@ -28,8 +28,12 @@ public sealed class RetailFontMetrics
     /// <summary>The glyph of the full-width white triangle, '△', or -1 when the font has none.</summary>
     private readonly int _triangle;
 
-    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width, int times = -1, int triangle = -1)
+    /// <summary>The two-byte codes of the full-width glyphs after the proportional ones, the first at glyph 256.</summary>
+    private readonly int[] _fullWidth;
+
+    public RetailFontMetrics(int cellWidth, int cellHeight, int columns, int[] ascii, int[] left, int[] width, int times = -1, int triangle = -1, int[]? fullWidth = null)
     {
+        _fullWidth = fullWidth ?? Array.Empty<int>();
         _times = times;
         _triangle = triangle;
         CellWidth = cellWidth;
@@ -50,7 +54,8 @@ public sealed class RetailFontMetrics
             ReadArray(metrics["left"]!.AsArray()),
             ReadArray(metrics["width"]!.AsArray()),
             metrics["times"] is { } times ? (int)times : -1,
-            metrics["triangle"] is { } triangle ? (int)triangle : -1);
+            metrics["triangle"] is { } triangle ? (int)triangle : -1,
+            metrics["full_width"] is JsonArray fullWidth ? ReadArray(fullWidth) : null);
     }
 
     private static int[] ReadArray(JsonArray array)
@@ -61,6 +66,14 @@ public sealed class RetailFontMetrics
     }
 
     public int GlyphOf(char ch) => ch == '\u00d7' ? _times : ch == '\u25b3' ? _triangle : ch >= 0x20 && ch - 0x20 < _ascii.Length ? _ascii[ch - 0x20] : -1;
+
+    /// <summary>The glyph of a full-width two-byte code (0xa2a3), or -1 when the atlas does not keep it.</summary>
+    public int GlyphOfCode(int code)
+    {
+        int at = Array.IndexOf(_fullWidth, code);
+        // The full-width glyphs follow one another from the times sign, the first of them.
+        return at < 0 || _times < 0 ? -1 : _times + at;
+    }
 
     public int MeasureChar(char ch)
     {

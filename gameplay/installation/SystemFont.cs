@@ -145,8 +145,15 @@ public sealed class SystemFont
     public const int Triangle = 0xa2a4;
 
     /// <summary>
-    /// Exports all 256 proportional glyphs, and after them the full-width times sign as glyph 256 and the triangle as
-    /// glyph 257, each a whole cell wide, as a 640 × 216 RGBA8 atlas (white face with 2-bit alpha) and their retail
+    /// The full-width glyphs the atlas keeps after the proportional ones, in order: the times sign, the triangle, and the
+    /// U.M.N. mails' black square (0xa2a3), down triangle (0xa2a6) and the box-drawing pieces their headings are framed
+    /// with (0xa8ac to 0xa8b1).
+    /// </summary>
+    public static readonly int[] FullWidthCodes = { TimesSign, Triangle, 0xa2a3, 0xa2a6, 0xa8ac, 0xa8ad, 0xa8ae, 0xa8af, 0xa8b0, 0xa8b1 };
+
+    /// <summary>
+    /// Exports all 256 proportional glyphs, and after them the full-width glyphs of <see cref="FullWidthCodes"/> (the
+    /// times sign as glyph 256, the triangle as glyph 257, then the mails' signs), each a whole cell wide, as a 640 × 216 RGBA8 atlas (white face with 2-bit alpha) and their retail
     /// metrics (ASCII 0x20..0x7f mapping from <c>SLUS_204.69</c>, left offsets and pixel widths, and the two signs' glyphs).
     /// </summary>
     public (RasterImage Atlas, System.Text.Json.Nodes.JsonObject Metrics) ExportProportional(RetailExecutable executable)
@@ -163,7 +170,7 @@ public sealed class SystemFont
             ascii.Add(ProportionalIndex(euc, a3Offsets));
         }
 
-        int count = ProportionalCount + 2;
+        int count = ProportionalCount + FullWidthCodes.Length;
         int rows = (count + ProportionalColumns - 1) / ProportionalColumns;
         int atlasW = ProportionalColumns * CellWidth, atlasH = rows * CellHeight;
         var rgba = new byte[atlasW * atlasH * 4];
@@ -175,7 +182,7 @@ public sealed class SystemFont
             var (left, width) = index < ProportionalCount ? ProportionalMetrics(index) : (0, CellWidth);
             lefts.Add(left);
             widths.Add(width);
-            byte[] pixels = index < ProportionalCount ? ProportionalGlyph(index) : Glyph(index == ProportionalCount ? TimesSign : Triangle);
+            byte[] pixels = index < ProportionalCount ? ProportionalGlyph(index) : Glyph(FullWidthCodes[index - ProportionalCount]);
             int cellX = (index % ProportionalColumns) * CellWidth;
             int cellY = (index / ProportionalColumns) * CellHeight;
             for (int y = 0; y < CellHeight; y++)
@@ -201,6 +208,7 @@ public sealed class SystemFont
             ["width"] = widths,
             ["times"] = ProportionalCount,
             ["triangle"] = ProportionalCount + 1,
+            ["full_width"] = new System.Text.Json.Nodes.JsonArray(System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(FullWidthCodes, code => (System.Text.Json.Nodes.JsonNode?)code))),
         };
         return (atlas, metrics);
     }
