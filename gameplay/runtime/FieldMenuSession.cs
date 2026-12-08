@@ -218,7 +218,73 @@ public sealed class FieldMenuSession
         // frame once the Procurator's state is 2 or more).
         bool placed = _talk != null && RabbitAt.X >= 1.5f && RabbitAt.Y >= 0f && RabbitSize <= 0.5f && RabbitTurn <= -MathF.PI / 4f;
         ShionShown = placed ? Math.Min(1f, ShionShown + 0.2f) : _talk != null ? ShionShown : 0f;
+        StepPanels();
     }
+
+    /// <summary>
+    /// The talk's close-ups (UmnProcuratorManzai2's sub-windows, MenuModelSubWindowSet): once Shion is wholly shown,
+    /// each model is seen again through a camera of its own in a window of its own, the Procurator's held by its top
+    /// left at (80, 64) and Shion's by its bottom right at (432, 368). Each opens from nothing there; whoever speaks
+    /// has the larger, the Procurator's 224 by 272 or Shion's 224 by 240, and the other 128 by 144; the free corner
+    /// slides by MoveSlide with 3 every second frame (a 30 Hz step).
+    /// </summary>
+    public (int Left, int Top, int Right, int Bottom)? RabbitPanel { get; private set; }
+    public (int Left, int Top, int Right, int Bottom)? ShionPanel { get; private set; }
+
+    /// <summary>Whether the panels' views were shown on the last frame, so their pictures can be drawn.</summary>
+    public bool PanelsShown { get; set; }
+
+    private const int RabbitPanelLeft = 80, RabbitPanelTop = 64, ShionPanelRight = 432, ShionPanelBottom = 368;
+
+    private void StepPanels()
+    {
+        if (_talk == null || ShionShown < 1f) { RabbitPanel = ShionPanel = null; return; }
+        RabbitPanel ??= (RabbitPanelLeft, RabbitPanelTop, RabbitPanelLeft, RabbitPanelTop);
+        ShionPanel ??= (ShionPanelRight, ShionPanelBottom, ShionPanelRight, ShionPanelBottom);
+        if (_frame % 2 != 0) return;
+        bool shion = _talk[_talkPage].Speaker == "SHION";
+        var rabbit = RabbitPanel.Value;
+        RabbitPanel = rabbit with
+        {
+            Right = Toward(rabbit.Right, RabbitPanelLeft + (shion ? 128 : 224)),
+            Bottom = Toward(rabbit.Bottom, RabbitPanelTop + (shion ? 144 : 272)),
+        };
+        var her = ShionPanel.Value;
+        ShionPanel = her with
+        {
+            Left = Toward(her.Left, ShionPanelRight - (shion ? 224 : 128)),
+            Top = Toward(her.Top, ShionPanelBottom - (shion ? 240 : 144)),
+        };
+        static int Toward(int at, int to) => to + RetailMenuScreen.Slid(at - to, 1);
+    }
+
+    /// <summary>
+    /// The close-ups' cameras in the U.M.N.'s space (y up, as the models stand): each at its model's place and turn,
+    /// moved by the turned offset (the Procurator's 0.04, 1, 2.25 at 0xa121f0; Shion's 0, 0.88, 0.5 at 0xa12180), so it
+    /// faces the model; Shion's leans 0.3 down and stands from her root. Each sees 0.6981 rad (40°) across the screen's height
+    /// (xglCameraTravelInit's field), its picture centred on its window and cut to it.
+    /// </summary>
+    public System.Numerics.Matrix4x4 RabbitPanelCamera => PanelCamera(RabbitAt, RabbitTurn, new Vector3(0.04f, 1f, 2.25f), 0f);
+    public System.Numerics.Matrix4x4 ShionPanelCamera => PanelCamera(ShionAt + new Vector3(0f, -ShionNavel * (1f - ShionSize), 0f), ShionTurn, new Vector3(0f, 0.88f, 0.5f), -0.3f);
+
+    /// <summary>
+    /// Shion's close-up camera stands from her body's root (her actor's position, which MenuModelNavelMove sets as she
+    /// grows about her navel), not from her place as the Procurator's does: her navel is her first joint's height at
+    /// rest.
+    /// </summary>
+    private const float ShionNavel = 1.035f;
+    public const float PanelField = 0.6981317f;
+    public const string RabbitPanelView = "umn_panel_rabbit", ShionPanelView = "umn_panel_shion";
+
+    private static System.Numerics.Matrix4x4 PanelCamera(Vector3 at, float turn, Vector3 offset, float lean)
+    {
+        var turned = System.Numerics.Matrix4x4.CreateRotationY(turn);
+        return System.Numerics.Matrix4x4.CreateRotationX(lean) * turned * System.Numerics.Matrix4x4.CreateTranslation((at with { Y = -at.Y }) + Vector3.Transform(offset, turned));
+    }
+
+    /// <summary>The view through a close-up's camera.</summary>
+    public static System.Numerics.Matrix4x4 PanelView(System.Numerics.Matrix4x4 camera) =>
+        System.Numerics.Matrix4x4.Invert(camera, out var view) ? view : System.Numerics.Matrix4x4.Identity;
 
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
     public int[] SaveFaces { get; set; } = Array.Empty<int>();
@@ -1052,7 +1118,13 @@ public sealed class FieldMenuSession
             if (UmnCubeSurfaces != null)
             {
                 _umnCube ??= new RetailUmnCube(UmnCubeSurfaces, _pictures, installed, loadImage, Random.Shared);
-                _umnCube.Show(field, frame, near * 2f, UmnView, UmnField);
+                var sights = new List<RetailUmnCube.Sight> { new(UmnView, UmnField, new Vector2(256f, 224f), null, near * 2f) };
+                // Each close-up sees the cube from its own camera, in front of the models the U.M.N.'s camera shows.
+                foreach (var (camera, panel) in new[] { (RabbitPanelCamera, RabbitPanel), (ShionPanelCamera, ShionPanel) })
+                    if (PanelsShown && panel is { } at && at.Right > at.Left && at.Bottom > at.Top)
+                        sights.Add(new(PanelView(camera), PanelField, new Vector2((at.Left + at.Right) / 2f, (at.Top + at.Bottom) / 2f),
+                            new Vector4(at.Left, at.Top, at.Right, at.Bottom), near * 1.15f));
+                _umnCube.Show(field, frame, sights);
             }
         }
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
@@ -1291,6 +1363,11 @@ public sealed class FieldMenuSession
     private void TalkWindows(RetailMenuScreen screen, int frame)
     {
         if (_talk == null) return;
+        // The close-ups' models, over their cube (drawn with the U.M.N.'s), under the talk's window.
+        if (PanelsShown)
+            foreach (var (name, panel) in new[] { (RabbitPanelView, RabbitPanel), (ShionPanelView, ShionPanel) })
+                if (panel is { } at && at.Right > at.Left && at.Bottom > at.Top)
+                    screen.Quad(name, at.Left, at.Top, at.Right - at.Left, at.Bottom - at.Top, Vector4.One);
         var (speaker, page) = _talk[_talkPage];
         bool shion = speaker == "SHION";
         float left = shion ? 48 : 0, top = shion ? 352 : 16;

@@ -1355,10 +1355,15 @@ public sealed class FieldMapState
     /// </summary>
     private bool PlaceUmnActor(string id, System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView)
     {
-        // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P), the navel
-        // on its upright axis at the height of its first joint at rest; and the place is the retail's, y down.
+        // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P): where its
+        // first joint stands in the model as it is first drawn (tskMenuModelTaskMain copies it once), on its upright axis;
+        // and the place is the retail's, y down.
         var turned = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size);
-        var navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? new Vector3(0f, rig.Rest(0).Origin.Y, 0f) : Vector3.Zero;
+        if (!_umnNavels.TryGetValue(id, out var navel))
+        {
+            navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? new Vector3(0f, rig.WorldPose(0).Origin.Y, 0f) : Vector3.Zero;
+            _umnNavels[id] = navel;
+        }
         var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y })) * view;
         float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
         var seen = placed.Translation with { Z = placed.Translation.Z * wider };
@@ -1368,7 +1373,43 @@ public sealed class FieldMapState
         _portableField!.SetActorBasisTransform(id, seen * shrink, frame);
         // Its face follows it in the camera's frame.
         _cameraFrames[id] = frame with { M41 = seen.X * shrink, M42 = seen.Y * shrink, M43 = seen.Z * shrink };
+        _umnPlaced[id] = (placed.Translation, seen, shrink);
         return true;
+    }
+
+    /// <summary>
+    /// Where each U.M.N. actor was last held: its place in the U.M.N.'s view, where it is drawn in the camera's frame
+    /// (as far again as the field's view is narrower) and how far it is shrunk toward the eye.
+    /// </summary>
+    private readonly Dictionary<string, (Vector3 Place, Vector3 Seen, float Shrink)> _umnPlaced = new();
+
+    /// <summary>Each U.M.N. actor's navel, taken as it is first drawn.</summary>
+    private readonly Dictionary<string, Vector3> _umnNavels = new();
+
+    /// <summary>
+    /// Shows a talk close-up <paramref name="name"/>: the Procurator, or Shion with her face, seen through
+    /// <paramref name="camera"/> (its frame in the U.M.N.'s space) as <paramref name="pixels"/> with
+    /// <paramref name="fovDegrees"/> across their height. The camera is held as its model is, about the model's place in
+    /// the U.M.N.'s view, so it sees the model as drawn.
+    /// </summary>
+    public bool ShowUmnPanel(string name, bool shion, System.Numerics.Matrix4x4 umnView, System.Numerics.Matrix4x4 camera, float fovDegrees, System.Numerics.Vector2 pixels)
+    {
+        if (_portableField == null || (shion ? _umnShion : _umnModel) is not { } id || !_umnPlaced.TryGetValue(id, out var held)
+            || _portableField.GetCameraView() is not { } eye || !_portableField.ActorVisible(id)) return false;
+        var seen = camera * umnView;
+        Vector3 Drawn(Vector3 at) => held.Seen * held.Shrink + (at - held.Place) * held.Shrink;
+        var from = Drawn(seen.Translation);
+        var ahead = Vector3.Normalize(-new Vector3(seen.M31, seen.M32, seen.M33));
+        var up = Vector3.Normalize(new Vector3(seen.M21, seen.M22, seen.M23));
+        var actors = _faceLinks.Where(link => link.Item1 == id).Select(link => link.Item2).Prepend(id).ToList();
+        return _portableField.ShowCameraView(name, actors, Vector3.Transform(from, eye.WorldMatrix), Vector3.Transform(from + ahead * held.Shrink, eye.WorldMatrix),
+            Vector3.TransformNormal(up, eye.WorldMatrix), fovDegrees, 0.01f * held.Shrink, 100f * held.Shrink, pixels);
+    }
+
+    /// <summary>Takes the talk's close-ups away.</summary>
+    public void HideUmnPanels(params string[] names)
+    {
+        foreach (string name in names) _portableField?.HideCameraView(name);
     }
 
     /// <summary>
@@ -1410,6 +1451,8 @@ public sealed class FieldMapState
         foreach (string actor in leaving)
         {
             _rigs.Remove(actor);
+            _umnNavels.Remove(actor);
+            _umnPlaced.Remove(actor);
             _portableField.RemoveActor(actor);
             _battleActors.Remove(actor);
         }
@@ -1424,6 +1467,8 @@ public sealed class FieldMapState
         HideUmnShion();
         if (_umnModel is not { } id || _portableField == null) return;
         _rigs.Remove(id);
+        _umnNavels.Remove(id);
+        _umnPlaced.Remove(id);
         _portableField.RemoveActor(id);
         _battleActors.Remove(id);
         _portableField.SetVertexLight(null, UmnLightSet);
