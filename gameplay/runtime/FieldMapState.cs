@@ -1355,8 +1355,11 @@ public sealed class FieldMapState
     /// </summary>
     private bool PlaceUmnActor(string id, System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView)
     {
-        // The place is the retail's, y down.
-        var placed = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size) * System.Numerics.Matrix4x4.CreateTranslation(at with { Y = -at.Y }) * view;
+        // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P), the navel
+        // on its upright axis at the height of its first joint at rest; and the place is the retail's, y down.
+        var turned = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size);
+        var navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? new Vector3(0f, rig.Rest(0).Origin.Y, 0f) : Vector3.Zero;
+        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y })) * view;
         float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
         var seen = placed.Translation with { Z = placed.Translation.Z * wider };
         if (seen.Z >= -0.01f || size <= 0.001f) return false;
