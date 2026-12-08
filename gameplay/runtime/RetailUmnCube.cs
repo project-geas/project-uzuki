@@ -14,6 +14,11 @@ namespace Wol.Games.Saga.Runtime;
 /// turn about each axis (xglFRand) and turns 0.001 radians further about each every frame, turned about x, then y, then
 /// z. It is lit by an ambient light of 1 and three parallel lights of 0.8 (the table at 0xa11e60: the ambient at
 /// 0xa11e60, the three colours at 0xa11e80, 0xa11e90 and 0xa11ea0, the directions at 0xa11eb0, 0xa11ec0 and 0xa11ed0).
+/// The directions are taken as the table holds them, (1, 1, 0.5), (-1, 1, 0) and (0, 1, -1), and not made unit vectors:
+/// the actors' own table holds unit vectors, which the renderer makes unit itself, while this one is written out as the
+/// lights are meant to weigh. The longplay's backdrop measures at the weight these give: its blue field stands at
+/// (13, 59, 110), which is the cube's own picture (3, 31, 58) at the light of about 1.9, where unit vectors would leave
+/// it at 1.55 and the field at (4, 46, 86).
 /// <para>
 /// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
 /// a fan from the screen's centre to its corners and fades out: the centre's alpha starts at 0x80 and loses 8 a frame,
@@ -28,8 +33,7 @@ public sealed class RetailUmnCube
     /// <summary>How far ahead of the eye a corner must lie to be drawn: the cube's sides pass beside the eye and are cut there.</summary>
     private const float Nearest = 0.05f;
 
-
-    private static readonly Vector3[] Lights = { Vector3.Normalize(new(1f, 1f, 0.5f)), Vector3.Normalize(new(-1f, 1f, 0f)), Vector3.Normalize(new(0f, 1f, -1f)) };
+    private static readonly Vector3[] Lights = { new(1f, 1f, 0.5f), new(-1f, 1f, 0f), new(0f, 1f, -1f) };
 
     private readonly RetailMenuFormation.Surface[] _surfaces;
     private readonly Dictionary<string, RasterImage> _pictures = new(StringComparer.Ordinal);
