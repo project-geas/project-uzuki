@@ -1171,7 +1171,9 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{model}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, lightSet: lightSet) }, textures)) return null;
+        // The U.M.N.'s models are drawn from both sides: the Procurator's headset letters face back from behind its head
+        // and show beside its ears (longplay 3470 s).
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: lightSet != UmnLightSet, lightSet: lightSet) }, textures)) return null;
         string id = "battle" + _battleActors.Count;
         if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) return null;
         _battleActors.Add(id);
