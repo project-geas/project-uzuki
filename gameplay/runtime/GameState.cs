@@ -401,6 +401,14 @@ public sealed class GameState
         if (id >= 0 && id < MailCount) _mailStates[id] |= 2;
     }
 
+    /// <summary>Whether the Procurator's talk about a mail has been had (its state's bit 2, UmnMailEventCheck), and marks it had.</summary>
+    public bool MailTalked(int id) => id >= 0 && id < MailCount && (_mailStates[id] & 4) != 0;
+
+    public void TalkedMail(int id)
+    {
+        if (id >= 0 && id < MailCount) _mailStates[id] |= 4;
+    }
+
     /// <summary>
     /// Answers <c>Runtime.mailFlag</c>: the argument's top byte is the question and its low 24 bits the mail. 0 whether it
     /// arrived, 1 whether it was read, 2 its attachment (0 none, 1 waiting, 2 taken), 3 its reply, 4 delivers it (sets it

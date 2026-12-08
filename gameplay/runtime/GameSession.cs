@@ -138,6 +138,7 @@ public sealed class GameSession : IDisposable
         FieldMenu.CharsMenu = _catalog.CharsMenu();
         FieldMenu.SaveMenu = _catalog.SaveMenu();
         FieldMenu.Mails = _catalog.Mail;
+        FieldMenu.Talks = _catalog.UmnTalk;
         FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
@@ -250,7 +251,7 @@ public sealed class GameSession : IDisposable
             if (shown > 0 && _catalog.BattleModels() is { } models && shown < models.Length) _field.ShowMenuModel(shown, models[shown], MemberWeapons(shown), FieldMenu.ModelFrames);
             else _field.HideMenuModel();
             // The U.M.N.'s Procurator stands behind its mail screen.
-            if (FieldMenu.MailOpen) _field.ShowUmnModel(FieldMenu.MailFrames);
+            if (FieldMenu.MailOpen) _field.ShowUmnModel(FieldMenu.UmnView, FieldMenu.RabbitAt, FieldMenu.RabbitTurn, FieldMenu.RabbitSize, FieldMenuSession.UmnField, FieldMenu.MailFrames);
             else _field.HideUmnModel();
         }
         if (_movie is not { } movie || _paused) return;

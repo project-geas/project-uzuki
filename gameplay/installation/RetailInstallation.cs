@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 131;
+    public const int Schema = 132;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -532,6 +532,14 @@ public sealed class RetailInstallation
                     }
                     File.WriteAllLines(Path.Combine(stage, "umn_mails.txt"), mails, System.Text.Encoding.Latin1);
                     files["umn_mails"] = "umn_mails.txt";
+                    // The Procurator's talks a mail leads to (UmnEventTextMake): a page a line, its speaker before it.
+                    for (int talk = 0; talk < UmnTalks; talk++)
+                    {
+                        if (!data.Contains(UmnTalkFile(talk))) continue;
+                        var pages = UmnTalkPages(data.Read(UmnTalkFile(talk))).Select(page => page.Speaker + "\t" + page.Text.Replace('\n', UmnTalkNewline)).ToList();
+                        File.WriteAllLines(Path.Combine(stage, $"umn_talk_{talk}.txt"), pages, System.Text.Encoding.Latin1);
+                        files[$"umn_talk_{talk}"] = $"umn_talk_{talk}.txt";
+                    }
                 }
                 // The help panel's grid, from the menus' second sheet: the executable's sprite tables (0x36cd18) cut it at 0, 208,
                 // 384 by 48, with the grey palette (CBP 0xfdb00, the sheet's byte 0x36c00).
@@ -1583,6 +1591,60 @@ public sealed class RetailInstallation
     /// The mails <c>umn\header.lst</c> lists: each record is its size, then the mail's number, its <c>UML</c> header and, from
     /// 0x64, "Subject: " (behind the printer's draw-style code 0x0d 2) and "Sender: ", each ending in a zero.
     /// </summary>
+    /// <summary>How many talks the U.M.N. holds (umn\\eventNN.txt), the file of one, and what stands for a new line in an installed page.</summary>
+    public const int UmnTalks = 19;
+    public const char UmnTalkNewline = '\u001e';
+    public static string UmnTalkFile(int talk) => $"umn/event{talk:D2}.txt";
+
+    /// <summary>
+    /// A talk's pages: the file holds <c>&lt;speech&gt;</c> blocks, each naming its speaker after <c>&lt;char&gt;</c>
+    /// (UKUN or SHION) and its message between <c>&lt;msg&gt;</c> and <c>&lt;/msg&gt;</c>, written with C's octal escapes
+    /// for the printer's codes. A message's pages end at 0x1f, the button wait. Colours (0x0c and three bytes, 0x80 the
+    /// letters' own) become the layout's colour tags; the other codes and their operands (0x0d, 0x19 and 0x1e take one,
+    /// 0x15 its count) are dropped.
+    /// </summary>
+    public static IEnumerable<(string Speaker, string Text)> UmnTalkPages(byte[] file)
+    {
+        string text = System.Text.Encoding.Latin1.GetString(file);
+        for (int at = text.IndexOf("<speech>", StringComparison.Ordinal); at >= 0; at = text.IndexOf("<speech>", at + 1, StringComparison.Ordinal))
+        {
+            int end = text.IndexOf("</speech>", at, StringComparison.Ordinal);
+            if (end < 0) yield break;
+            string block = text[at..end];
+            int named = block.IndexOf("<char>", StringComparison.Ordinal), from = block.IndexOf("<msg>", StringComparison.Ordinal), to = block.IndexOf("</msg>", StringComparison.Ordinal);
+            if (named < 0 || from < 0 || to < from) continue;
+            string speaker = block[(named + 6)..].Split('\n')[0].Trim();
+            var bytes = new List<byte>();
+            string message = block[(from + 5)..to];
+            for (int i = 0; i < message.Length; i++)
+            {
+                if (message[i] == '\\' && i + 1 < message.Length && message[i + 1] is >= '0' and <= '7')
+                {
+                    int value = 0, digits = 0;
+                    while (digits < 3 && i + 1 < message.Length && message[i + 1] is >= '0' and <= '7') { value = value * 8 + (message[++i] - '0'); digits++; }
+                    bytes.Add((byte)value);
+                }
+                else if (message[i] != '\r') bytes.Add((byte)message[i]);
+            }
+            var page = new System.Text.StringBuilder();
+            for (int i = 0; i < bytes.Count; i++)
+            {
+                byte c = bytes[i];
+                if (c == 0x1f)
+                {
+                    if (page.ToString().Trim('\n') is { Length: > 0 } written) yield return (speaker, written);
+                    page.Clear();
+                }
+                else if (c == 0x0c && i + 3 < bytes.Count) { page.Append($"/[color 0x{bytes[i + 1]:x2}{bytes[i + 2]:x2}{bytes[i + 3]:x2}]"); i += 3; }
+                else if (c == 0x0b) page.Append("/[color 0x808080]");
+                else if (c is 0x0d or 0x19 or 0x1e) i++;
+                else if (c == 0x15 && i + 1 < bytes.Count) i += 1 + bytes[i + 1];
+                else if (c == '\n' || c >= 0x20) page.Append((char)c);
+            }
+            if (page.ToString().Trim('\n') is { Length: > 0 } last) yield return (speaker, last);
+        }
+    }
+
     public static IEnumerable<(int Id, string Subject, string Sender)> UmnMailHeaders(byte[] list)
     {
         for (int at = 0; at + 4 <= list.Length;)

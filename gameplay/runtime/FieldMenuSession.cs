@@ -143,6 +143,61 @@ public sealed class FieldMenuSession
     /// <summary>The frames since the U.M.N.'s mail screen opened.</summary>
     public int MailFrames => _frame;
 
+    /// <summary>The installation's Procurator talks by number, for the talks a mail leads to.</summary>
+    public Func<int, IReadOnlyList<(string Speaker, string Text)>?>? Talks { get; set; }
+
+    /// <summary>
+    /// The mails that lead to a talk once read (UmnMailEventCheck's table at 0xa10ca8): the talk is the mail's place here
+    /// plus one, had once (the mail's state bit 2).
+    /// </summary>
+    private static readonly int[] TalkMails = { 0, 9, 6, 5, 17, 22, 29, 41, 44, 57, 58, 59, 60, 61, 67, 68, 71, 77 };
+
+    /// <summary>The talk's pages while it runs, the page in view, and how many of its letters are typed (a letter a frame).</summary>
+    private IReadOnlyList<(string Speaker, string Text)>? _talk;
+    private int _talkPage, _talkTyped;
+
+    /// <summary>Whether the Procurator's talk is running.</summary>
+    public bool Talking => MailOpen && _talk != null;
+
+    /// <summary>
+    /// The U.M.N.'s camera (the studio's camera 0): its eye and its turn about x, y and z, the view seen through it
+    /// (xglCameraViewTravel: Trans(eye) · RotY · RotX · RotZ, inverted) and its field (0.9159 rad, UmnBgCubeInit). The
+    /// mail screen looks from 4 back with no turn; the talk's places it beside the Procurator (UmnProcuratorManzai, the
+    /// eye and turn at 0xa121e0 and 0xa121d0).
+    /// </summary>
+    private Vector3 _umnEye = MailEye, _umnTurn;
+    private static readonly Vector3 MailEye = new(0f, 0f, 4f), TalkEye = new(-1.165374f, 1.183991f, 0.2238139f), TalkTurn = new(-0.1309001f, -2.1264544f, -0.05585036f);
+    public const float UmnField = 0.9159079f;
+
+    public System.Numerics.Matrix4x4 UmnView
+    {
+        get
+        {
+            var placed = System.Numerics.Matrix4x4.CreateRotationZ(_umnTurn.Z) * System.Numerics.Matrix4x4.CreateRotationX(_umnTurn.X)
+                * System.Numerics.Matrix4x4.CreateRotationY(_umnTurn.Y) * System.Numerics.Matrix4x4.CreateTranslation(_umnEye);
+            return System.Numerics.Matrix4x4.Invert(placed, out var view) ? view : System.Numerics.Matrix4x4.Identity;
+        }
+    }
+
+    /// <summary>
+    /// The Procurator's place, turn about y and size in the U.M.N. (its MenuModel's actor +0xc0, +0xd4 and +0xe0). The
+    /// mail screen steps it each frame toward (1, −0.3) and a turn of −π/4 (UmnProcuratorMail: 0.02 across, 0.01 down
+    /// and round); the talk toward (1.5, 0) at half its size (UmnProcuratorManzai: 0.02 across, 0.01 up, round and smaller).
+    /// </summary>
+    public Vector3 RabbitAt { get; private set; }
+    public float RabbitTurn { get; private set; }
+    public float RabbitSize { get; private set; } = 1f;
+
+    private void StepRabbit()
+    {
+        var at = RabbitAt;
+        if (_talk == null) at = new Vector3(Math.Min(1f, at.X + 0.02f), Math.Max(-0.3f, at.Y - 0.01f), at.Z);
+        else at = new Vector3(Math.Min(1.5f, at.X + 0.02f), Math.Min(0f, at.Y + 0.01f), at.Z);
+        RabbitAt = at;
+        RabbitTurn = Math.Max(-MathF.PI / 4f, RabbitTurn - 0.01f);
+        if (_talk != null) RabbitSize = Math.Max(0.5f, RabbitSize - 0.01f);
+    }
+
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
     public int[] SaveFaces { get; set; } = Array.Empty<int>();
 
@@ -234,6 +289,12 @@ public sealed class FieldMenuSession
         _mail = mail;
         _mailTop = 0;
         _umnCube = null;
+        _talk = null;
+        _umnEye = MailEye;
+        _umnTurn = Vector3.Zero;
+        RabbitAt = Vector3.Zero;
+        RabbitTurn = 0f;
+        RabbitSize = 1f;
         state.ReadMail(mail.Id);
     }
 
@@ -634,6 +695,14 @@ public sealed class FieldMenuSession
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
+        // The talk turns its page on the circle once the page is typed (UmnManzaiControl); after its last it is over.
+        if (_talk != null && _mail != null)
+        {
+            if (_talkTyped < Letters(_talk[_talkPage].Text)) return;
+            if (++_talkPage < _talk.Count) { _talkTyped = 0; return; }
+            CloseMenu();
+            return;
+        }
         if (MenuOpen && _save != SaveStep.None)
         {
             switch (_save)
@@ -837,7 +906,25 @@ public sealed class FieldMenuSession
     /// <summary>Steps back out of a list: the mini-games to the options, the options to the main menu, which closes.</summary>
     public void Back()
     {
-        if (_mail != null) { CloseMenu(); return; }
+        if (_mail != null)
+        {
+            if (_talk != null) return;
+            // Leaving a mail that leads to a talk not yet had starts the talk (UmnMail on the cross: UmnMailEventCheck,
+            // the state's bit 2, UmnManzaiInit), and the U.M.N.'s camera goes to the talk's place.
+            int talk = Array.IndexOf(TalkMails, _mail.Id) + 1;
+            if (talk > 0 && _state != null && !_state.MailTalked(_mail.Id) && Talks?.Invoke(talk) is { Count: > 0 } pages)
+            {
+                _state.TalkedMail(_mail.Id);
+                _talk = pages;
+                _talkPage = 0;
+                _talkTyped = 0;
+                _umnEye = TalkEye;
+                _umnTurn = TalkTurn;
+                return;
+            }
+            CloseMenu();
+            return;
+        }
         if (_save is SaveStep.Card) { CloseMenu(); return; }
         if (_save is SaveStep.Files or SaveStep.Done) { _save = SaveStep.Card; _saveIn = _frame; return; }
         if (_save is SaveStep.Confirm) { _save = SaveStep.Files; return; }
@@ -894,14 +981,19 @@ public sealed class FieldMenuSession
         IReadOnlyList<PortableScreenPolygon>? cubes = null;
         if (_mail != null)
         {
-            string tile = $"umn_mail_tile_{_mail.Id}";
-            if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
-            MailWindows(screen, _mail, tile);
+            StepRabbit();
+            if (_talk != null) TalkWindows(screen, frame);
+            else
+            {
+                string tile = $"umn_mail_tile_{_mail.Id}";
+                if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
+                MailWindows(screen, _mail, tile);
+            }
             // The U.M.N. stands inside its turning cube in place of the menus' background, over the field's still.
             if (UmnCubeSurfaces != null)
             {
                 _umnCube ??= new RetailUmnCube(UmnCubeSurfaces, _pictures, installed, loadImage, Random.Shared);
-                _umnCube.Show(field, frame, near * 2f);
+                _umnCube.Show(field, frame, near * 2f, UmnView, UmnField);
             }
         }
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
@@ -1132,6 +1224,53 @@ public sealed class FieldMenuSession
     /// saving's bar; the files, three at a time, 112 apart, each its number, its leader's band, its picture, its place's
     /// two lines, its time and money and its members' faces; the question in its Select window; the help.
     /// </summary>
+    /// <summary>
+    /// The talk's window (tskUmnManzaiWin): the Procurator's along the top at (0, 16), Shion's along the foot at (48, 352),
+    /// each 464 by 80 and shaded darker toward its far side (the longplay's 3452 and 3458 s), the page typed a letter a
+    /// frame in the font from (22, 23) or (50, 359), its lines 24 apart, and the marker after it once it is written.
+    /// </summary>
+    private void TalkWindows(RetailMenuScreen screen, int frame)
+    {
+        if (_talk == null) return;
+        var (speaker, page) = _talk[_talkPage];
+        bool shion = speaker == "SHION";
+        float left = shion ? 48 : 0, top = shion ? 352 : 16;
+        const int Strips = 29;
+        for (int strip = 0; strip < Strips; strip++)
+        {
+            float share = (strip + 0.5f) / Strips;
+            screen.Quad("", left + 16 * strip, top, 16, 80, new Vector4(0f, 0f, 0f, shion ? 1f - 0.7f * share : 0.3f + 0.7f * share));
+        }
+        int letters = Letters(page);
+        _talkTyped = Math.Min(letters, _talkTyped + 1);
+        var end = screen.Text(Typed(page, _talkTyped), shion ? 50 : 22, shion ? 355 : 19, edged: true, width: 512, pitch: 24);
+        if (_talkTyped >= letters) screen.Quad($"menu_marker_{frame / 8 % 4}", end.X + 8, end.Y + 8, 16, 16, Vector4.One);
+    }
+
+    /// <summary>How many letters a page types: its characters but its colour tags and line ends.</summary>
+    private static int Letters(string page) => Typed(page, int.MaxValue).Length - Tags(page);
+
+    private static int Tags(string page)
+    {
+        int length = 0;
+        for (int at = page.IndexOf("/[", StringComparison.Ordinal); at >= 0; at = page.IndexOf("/[", at + 2, StringComparison.Ordinal))
+            if (page.IndexOf(']', at) is int close and >= 0) length += close - at + 1;
+        return length + page.Count(c => c == '\n');
+    }
+
+    /// <summary>The first <paramref name="letters"/> letters of a page, with every colour tag and line end before them.</summary>
+    private static string Typed(string page, int letters)
+    {
+        int at = 0, typed = 0;
+        while (at < page.Length && typed < letters)
+        {
+            if (page[at] == '/' && at + 1 < page.Length && page[at + 1] == '[' && page.IndexOf(']', at) is int close and >= 0) { at = close + 1; continue; }
+            if (page[at] != '\n') typed++;
+            at++;
+        }
+        return page[..at];
+    }
+
     /// <summary>How many of a mail's lines its page shows at once, their pitch, and the pitch of its letters.</summary>
     private const int MailRows = 11, MailLinePitch = 24, MailLetterPitch = 10;
 

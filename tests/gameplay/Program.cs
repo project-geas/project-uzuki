@@ -206,8 +206,18 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 131 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
+    || RetailInstallation.Schema != 132 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
+
+// 7a. Verify the U.M.N.'s talk file reads as the retail's text maker reads it, on a made-up talk: each speech's speaker
+// after <char>, its message between <msg> and </msg> in C's octal escapes, cut into pages at the button wait (\37), its
+// colour code (\14 and three bytes) a colour tag and its other codes (\15 and one byte) dropped.
+{
+    byte[] talk = System.Text.Encoding.Latin1.GetBytes("<speech>01\n<char>UKUN\n<msg>\n\\15\\2So, \\14\\200\\100\\100RIOS\\14\\200\\200\\200.\nYes\\37Next\\37\n</msg>\n</speech>\n<speech>02\n<char>SHION\n<msg>Sure.\\37</msg>\n</speech>\n");
+    var pages = System.Linq.Enumerable.ToList(RetailInstallation.UmnTalkPages(talk));
+    if (pages.Count != 3 || pages[0] != ("UKUN", "So, /[color 0x804040]RIOS/[color 0x808080].\nYes") || pages[1] != ("UKUN", "Next") || pages[2] != ("SHION", "Sure."))
+        throw new InvalidOperationException("The U.M.N. talk pages did not read as the retail's: " + string.Join(" | ", pages));
+}
 
 // 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree
 // of the same shape as the longplay's Shion's: 1 evolving into 2 and 3, those into 4 to 7, and on to the leaves; each

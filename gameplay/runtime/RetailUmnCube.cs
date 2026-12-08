@@ -9,8 +9,8 @@ using Wol.Engine.World;
 namespace Wol.Games.Saga.Runtime;
 
 /// <summary>
-/// The U.M.N.'s backdrop (tskUmnBgCubeMain): the cube <c>endou/umn/cube.lex</c> grown 7.5 times about the screen's own
-/// camera, which stands inside it 4 units back from its centre with a field of 0.9159 radians. It starts at a random
+/// The U.M.N.'s backdrop (tskUmnBgCubeMain): the cube <c>endou/umn/cube.lex</c> grown 7.5 times about its centre, seen
+/// through the U.M.N.'s camera (4 units back from the centre on the mail screen, beside the Procurator in its talk). It starts at a random
 /// turn about each axis (xglFRand) and turns 0.001 radians further about each every frame, turned about x, then y, then
 /// z. It is lit by an ambient light of 1 and three parallel lights of 0.8 (the table at 0xa11e70).
 /// <para>
@@ -22,7 +22,7 @@ namespace Wol.Games.Saga.Runtime;
 /// </summary>
 public sealed class RetailUmnCube
 {
-    private const float Grown = 7.5f, Eye = 4f, Field = 0.9159079f, Turning = 0.001f, Ambient = 1f, Parallel = 0.8f;
+    private const float Grown = 7.5f, Turning = 0.001f, Ambient = 1f, Parallel = 0.8f;
 
     /// <summary>How far ahead of the eye a corner must lie to be drawn: the cube's sides pass beside the eye and are cut there.</summary>
     private const float Nearest = 0.05f;
@@ -54,7 +54,7 @@ public sealed class RetailUmnCube
     /// Shows the cube on <paramref name="field"/>'s screen <paramref name="frames"/> frames after the U.M.N. opened, its
     /// pieces farthest first at <paramref name="depth"/>; each call turns it a frame on.
     /// </summary>
-    public void Show(IPortableFieldPresentation field, int frames, float depth)
+    public void Show(IPortableFieldPresentation field, int frames, float depth, Matrix4x4 view, float fieldOfView)
     {
         _polygons.Clear();
         // The still's alpha after this frame's step at the fan's centre and at its corners, as shares of opaque.
@@ -62,7 +62,7 @@ public sealed class RetailUmnCube
         float corner = Math.Max(0, StillAlpha - CornerFade * (frames + 1)) / (float)StillAlpha;
         var turn = Matrix4x4.CreateRotationX(_turn.X) * Matrix4x4.CreateRotationY(_turn.Y) * Matrix4x4.CreateRotationZ(_turn.Z);
         _turn += new Vector3(Turning);
-        float focal = 224f / MathF.Tan(Field / 2f), across = focal * 512f / (448f * 4f / 3f);
+        float focal = 224f / MathF.Tan(fieldOfView / 2f), across = focal * 512f / (448f * 4f / 3f);
         var pieces = new List<(float Far, PortableScreenPolygon Polygon)>();
         var cut = new Corner[3];
         var kept = new List<Corner>(8);
@@ -71,15 +71,16 @@ public sealed class RetailUmnCube
             if (surface.Picture.Length > 0 && !_pictures.ContainsKey(surface.Picture)) continue;
             for (int first = 0; first + 2 < surface.Points.Length; first += 3)
             {
-                Corner At(int corner) => new(Vector3.Transform(surface.Points[corner], turn) * Grown, surface.Uvs.Length > corner ? surface.Uvs[corner] : Vector2.Zero,
+                // Each corner stands in the camera's view: x right, y up, −z ahead.
+                Corner At(int corner) => new(Vector3.Transform(Vector3.Transform(surface.Points[corner], turn) * Grown, view), surface.Uvs.Length > corner ? surface.Uvs[corner] : Vector2.Zero,
                     Lit(Vector3.TransformNormal(surface.Normals[corner], turn), surface.Diffuse));
                 Corner a = At(first), b = At(first + 1), c = At(first + 2);
                 // Only the cube's inner side shows: a face turned toward the eye is dropped, so the near walls let the
                 // far ones through (longplay 3431 s). The faces are small (an eighth of a side), so the screen's even
                 // mapping of their pictures stays close to the GS's perspective one.
                 var outward = Vector3.Cross(b.At - a.At, c.At - a.At);
-                if (Vector3.Dot(outward, Vector3.TransformNormal(surface.Normals[first], turn)) < 0f) outward = -outward;
-                if (Vector3.Dot(outward, new Vector3(0f, 0f, Eye) - a.At) > 0f) continue;
+                if (Vector3.Dot(outward, Vector3.TransformNormal(Vector3.TransformNormal(surface.Normals[first], turn), view)) < 0f) outward = -outward;
+                if (Vector3.Dot(outward, -a.At) > 0f) continue;
                 Piece(a, b, c);
 
                 void Piece(Corner p, Corner q, Corner r)
@@ -90,20 +91,20 @@ public sealed class RetailUmnCube
                     for (int k = 0; k < 3; k++)
                     {
                         Corner from = cut[k], to = cut[(k + 1) % 3];
-                        float awayFrom = Eye - from.At.Z, awayTo = Eye - to.At.Z;
+                        float awayFrom = -from.At.Z, awayTo = -to.At.Z;
                         if (awayFrom >= Nearest) kept.Add(from);
                         if ((awayFrom >= Nearest) != (awayTo >= Nearest)) kept.Add(Corner.Lerp(from, to, (awayFrom - Nearest) / (awayFrom - awayTo)));
                     }
                     for (int k = 1; k + 1 < kept.Count; k++)
                     {
                         Corner x = kept[0], y = kept[k], z = kept[k + 1];
-                        Vector2 Seen(Vector3 at) => new((256f + across * at.X / (Eye - at.Z)) * 320f / 512f, (224f - focal * at.Y / (Eye - at.Z)) / 2f);
+                        Vector2 Seen(Vector3 at) => new((256f + across * at.X / -at.Z) * 320f / 512f, (224f - focal * at.Y / -at.Z) / 2f);
                         var points = new[] { Seen(x.At), Seen(y.At), Seen(z.At) };
                         var colours = new[] { Shown(x.Colour, points[0]), Shown(y.Colour, points[1]), Shown(z.Colour, points[2]) };
                         var polygon = surface.Picture.Length > 0
                             ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth)
                             : new PortableScreenPolygon(points, colours, Depth: depth);
-                        pieces.Add((3f * Eye - x.At.Z - y.At.Z - z.At.Z, polygon));
+                        pieces.Add((-x.At.Z - y.At.Z - z.At.Z, polygon));
                     }
                 }
             }
