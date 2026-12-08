@@ -205,11 +205,13 @@ public sealed class RetailMenuScreen
     public static readonly Vector4 ShadeTopLeft = new(0.68f, 0.63f, 0.64f, 1f), ShadeBottomLeft = new(0.88f, 0.87f, 0.86f, 1f), ShadeRight = new(0.49f, 0.56f, 0.65f, 1f);
 
     /// <summary>
-    /// A window's light striped fill, shaded between its corners' tints (the menus' window shade when none are given),
-    /// in 16-texel cells that keep the stripes' pitch.
+    /// A window: with no tints, the menus' own (WindowDX: <see cref="PrintWindow"/>, its fill and shading as the retail
+    /// builds them); with tints, the light striped fill shaded between its corners' tints in 16-texel cells that keep the
+    /// stripes' pitch.
     /// </summary>
     public void Window(float x, float y, float width, float height, Vector4? topLeft = null, Vector4? topRight = null, Vector4? bottomLeft = null, Vector4? bottomRight = null)
     {
+        if (topLeft == null && topRight == null && bottomLeft == null && bottomRight == null) { PrintWindow(x, y, width, height); return; }
         var tl = topLeft ?? ShadeTopLeft;
         var tr = topRight ?? ShadeRight;
         var bl = bottomLeft ?? (topLeft ?? ShadeBottomLeft);
