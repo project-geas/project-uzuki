@@ -169,12 +169,16 @@ public sealed class FieldMenuSession
     /// <summary>
     /// The U.M.N.'s camera (the studio's camera 0): its eye and its turn about x, y and z, the view seen through it
     /// (xglCameraViewTravel: Trans(eye) · RotY · RotX · RotZ, inverted) and its field (0.9159 rad, UmnBgCubeInit). The
-    /// mail screen looks from 4 back with no turn; the talk's places it beside the Procurator (UmnProcuratorManzai, the
-    /// eye and turn at 0xa121e0 and 0xa121d0).
+    /// mail screen looks from 4 back with no turn (its eye at 0xa12230); the talk's places it beside the Procurator
+    /// (UmnProcuratorManzai, the eye and turn at 0xa121e0 and 0xa121d0).
     /// </summary>
     private Vector3 _umnEye = MailEye, _umnTurn;
     private static readonly Vector3 MailEye = new(0f, 0f, 4f), TalkEye = new(-1.165374f, 1.183991f, 0.2238139f), TalkTurn = new(-0.1309001f, -2.1264544f, -0.05585036f);
     public const float UmnField = 0.9159079f;
+
+    /// <summary>The U.M.N. camera's eye and turn, for the render harness to read.</summary>
+    public Vector3 UmnEye => _umnEye;
+    public Vector3 UmnTurn => _umnTurn;
 
     public System.Numerics.Matrix4x4 UmnView
     {
@@ -196,8 +200,9 @@ public sealed class FieldMenuSession
     public float RabbitSize { get; private set; } = 1f;
 
     /// <summary>
-    /// How opaque Shion stands in the talk, and her place, turn and size: 2.5 ahead of the Procurator along its turn,
-    /// turned a quarter round from it, at half size (UmnProcuratorManzai2: 0xa12160, 0xa12170).
+    /// How opaque Shion stands in the talk, and her place, turn and size: 2.5 ahead of the Procurator along its turn
+    /// (the offset at 0xa12160), turned about y by a half turn less the Procurator's own (UmnProcuratorManzai2 gives
+    /// her π/2 − its turn), at half size (the size at 0xa12170).
     /// </summary>
     public float ShionShown { get; private set; }
     public Vector3 ShionAt => RabbitAt + Vector3.Transform(new Vector3(0f, 0f, 2.5f), Matrix4x4.CreateRotationY(RabbitTurn));
@@ -218,7 +223,83 @@ public sealed class FieldMenuSession
         // frame once the Procurator's state is 2 or more).
         bool placed = _talk != null && RabbitAt.X >= 1.5f && RabbitAt.Y >= 0f && RabbitSize <= 0.5f && RabbitTurn <= -MathF.PI / 4f;
         ShionShown = placed ? Math.Min(1f, ShionShown + 0.2f) : _talk != null ? ShionShown : 0f;
+        StepPanels();
     }
+
+    /// <summary>
+    /// The talk's close-ups (UmnProcuratorManzai2's sub-windows, MenuModelSubWindowSet): once Shion is wholly shown,
+    /// each model is seen again through a camera of its own in a window of its own, the Procurator's held by its top
+    /// left at (80, 64) and Shion's by its bottom right at (432, 368). Each opens from nothing there; whoever speaks
+    /// has the larger, the Procurator's 224 by 272 or Shion's 224 by 240, and the other 128 by 144; the free corner
+    /// slides by MoveSlide with 3 every second frame (a 30 Hz step).
+    /// </summary>
+    public (int Left, int Top, int Right, int Bottom)? RabbitPanel { get; private set; }
+    public (int Left, int Top, int Right, int Bottom)? ShionPanel { get; private set; }
+
+    /// <summary>Whether the panels' views were shown on the last frame, so their pictures can be drawn.</summary>
+    public bool PanelsShown { get; set; }
+
+    private const int RabbitPanelLeft = 80, RabbitPanelTop = 64, ShionPanelRight = 432, ShionPanelBottom = 368;
+
+    private void StepPanels()
+    {
+        if (_talk == null || (ShionShown < 1f && !_talkClosing)) { RabbitPanel = ShionPanel = null; return; }
+        RabbitPanel ??= (RabbitPanelLeft, RabbitPanelTop, RabbitPanelLeft, RabbitPanelTop);
+        ShionPanel ??= (ShionPanelRight, ShionPanelBottom, ShionPanelRight, ShionPanelBottom);
+        if (_frame % 2 != 0) return;
+        var rabbit = RabbitPanel.Value;
+        var her = ShionPanel.Value;
+        if (_talkClosing)
+        {
+            // Shutting, each window's free corner goes back to its held one; the talk ends once both are shut.
+            RabbitPanel = rabbit with { Right = Toward(rabbit.Right, RabbitPanelLeft), Bottom = Toward(rabbit.Bottom, RabbitPanelTop) };
+            ShionPanel = her with { Left = Toward(her.Left, ShionPanelRight), Top = Toward(her.Top, ShionPanelBottom) };
+            if (RabbitPanel.Value.Right == RabbitPanelLeft && RabbitPanel.Value.Bottom == RabbitPanelTop
+                && ShionPanel.Value.Left == ShionPanelRight && ShionPanel.Value.Top == ShionPanelBottom) EndTalk();
+            return;
+        }
+        bool shion = _talk[_talkPage].Speaker == "SHION";
+        RabbitPanel = rabbit with
+        {
+            Right = Toward(rabbit.Right, RabbitPanelLeft + (shion ? 128 : 224)),
+            Bottom = Toward(rabbit.Bottom, RabbitPanelTop + (shion ? 144 : 272)),
+        };
+        ShionPanel = her with
+        {
+            Left = Toward(her.Left, ShionPanelRight - (shion ? 224 : 128)),
+            Top = Toward(her.Top, ShionPanelBottom - (shion ? 240 : 144)),
+        };
+        static int Toward(int at, int to) => to + RetailMenuScreen.Slid(at - to, 3);
+    }
+
+    /// <summary>
+    /// The close-ups' cameras in the U.M.N.'s space (y up, as the models stand): each at its model's place and turn,
+    /// moved by the turned offset (the Procurator's 0.04, 1, 2.25 at 0xa121f0; Shion's 0, 0.88, 0.5 at 0xa12180), so it
+    /// faces the model; Shion's leans 0.3 down and stands from her root. Each sees 0.6981 rad (40°) across the screen's height
+    /// (xglCameraTravelInit's field), its picture centred on its window and cut to it.
+    /// </summary>
+    public System.Numerics.Matrix4x4 RabbitPanelCamera => PanelCamera(RabbitAt, RabbitTurn, new Vector3(0.04f, 1f, 2.25f), 0f);
+    public System.Numerics.Matrix4x4 ShionPanelCamera => PanelCamera(ShionAt + new Vector3(0f, ShionNavel * (1f - ShionSize), 0f), ShionTurn, new Vector3(0f, 0.88f, 0.5f), -0.3f);
+
+    /// <summary>
+    /// Shion's close-up camera stands from her body's root (her actor's position, which MenuModelNavelMove sets as she
+    /// grows about her navel), not from her place as the Procurator's does: her navel is her first joint's height at
+    /// rest.
+    /// </summary>
+    private const float ShionNavel = 1.035f;
+    public const float PanelField = 0.6981317f;
+    public const string RabbitPanelView = "umn_panel_rabbit", ShionPanelView = "umn_panel_shion";
+
+    private static System.Numerics.Matrix4x4 PanelCamera(Vector3 at, float turn, Vector3 offset, float lean)
+    {
+        var turned = System.Numerics.Matrix4x4.CreateRotationY(turn);
+        return System.Numerics.Matrix4x4.CreateRotationX(lean) * turned
+            * System.Numerics.Matrix4x4.CreateTranslation(at + Vector3.Transform(offset, turned));
+    }
+
+    /// <summary>The view through a close-up's camera.</summary>
+    public static System.Numerics.Matrix4x4 PanelView(System.Numerics.Matrix4x4 camera) =>
+        System.Numerics.Matrix4x4.Invert(camera, out var view) ? view : System.Numerics.Matrix4x4.Identity;
 
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
     public int[] SaveFaces { get; set; } = Array.Empty<int>();
@@ -313,6 +394,8 @@ public sealed class FieldMenuSession
         _folder = false;
         _umnCube = null;
         _talk = null;
+        _talkClosing = false;
+        RabbitPanel = ShionPanel = null;
         _umnEye = MailEye;
         _umnTurn = Vector3.Zero;
         RabbitAt = Vector3.Zero;
@@ -721,21 +804,35 @@ public sealed class FieldMenuSession
         _status = "";
     }
 
+    /// <summary>Whether the talk's last page is done and its close-ups are shutting.</summary>
+    private bool _talkClosing;
+
+    /// <summary>
+    /// Ends the talk: the U.M.N. goes back to the mail (UmnProcuratorMail again): the camera to the mail's place, the
+    /// Procurator fading in again as it grows back to its size, and the page opening at its top.
+    /// </summary>
+    private void EndTalk()
+    {
+        _talk = null;
+        _talkClosing = false;
+        _umnEye = MailEye;
+        _umnTurn = Vector3.Zero;
+        _mailTop = 0;
+        _mailFrom = _frame;
+        RabbitPanel = ShionPanel = null;
+    }
+
     /// <summary>Chooses the entry under the cursor.</summary>
     public void Choose()
     {
         // The talk turns its page on the circle once the page is typed (UmnManzaiControl); after its last it is over.
         if (_talk != null && _mail != null)
         {
-            if (_talkTyped < Letters(_talk[_talkPage].Text)) return;
-            if (++_talkPage < _talk.Count) { _talkTyped = 0; return; }
-            // After its last page the U.M.N. goes back to the mail (UmnProcuratorMail again): the camera to the mail's
-            // place, the Procurator fading in again as it grows back to its size, and the page opening at its top.
-            _talk = null;
-            _umnEye = MailEye;
-            _umnTurn = Vector3.Zero;
-            _mailTop = 0;
-            _mailFrom = _frame;
+            if (_talkClosing || _talkTyped < Letters(_talk[_talkPage].Text)) return;
+            if (_talkPage + 1 < _talk.Count) { _talkPage++; _talkTyped = 0; return; }
+            // After its last page the close-ups shut (their state 10) before the talk is over.
+            _talkClosing = true;
+            if (RabbitPanel == null) EndTalk();
             return;
         }
         // The folder's circle opens the mail under its cursor, and marks it read.
@@ -1052,7 +1149,13 @@ public sealed class FieldMenuSession
             if (UmnCubeSurfaces != null)
             {
                 _umnCube ??= new RetailUmnCube(UmnCubeSurfaces, _pictures, installed, loadImage, Random.Shared);
-                _umnCube.Show(field, frame, near * 2f, UmnView, UmnField);
+                var sights = new List<RetailUmnCube.Sight> { new(UmnView, UmnField, new Vector2(256f, 224f), null, near * 2f) };
+                // Each close-up sees the cube from its own camera, in front of the models the U.M.N.'s camera shows.
+                foreach (var (camera, panel) in new[] { (RabbitPanelCamera, RabbitPanel), (ShionPanelCamera, ShionPanel) })
+                    if (PanelsShown && panel is { } at && at.Right > at.Left && at.Bottom > at.Top)
+                        sights.Add(new(PanelView(camera), PanelField, new Vector2((at.Left + at.Right) / 2f, (at.Top + at.Bottom) / 2f),
+                            new Vector4(at.Left, at.Top, at.Right, at.Bottom), near * 1.15f));
+                _umnCube.Show(field, frame, sights);
             }
         }
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
@@ -1208,33 +1311,34 @@ public sealed class FieldMenuSession
     }
 
     /// <summary>
-    /// The help panel along the bottom, with <paramref name="text"/> in it, as the longplay's (2231 s): a red band over
-    /// a light line, then a body warm grey at its left and blue-grey at its right, lighter toward its foot, with a red
-    /// bar near its left edge and the menus' grid over its right, its squares fading in from the left.
-    /// </summary>
-    /// <summary>
-    /// The help along the foot of the screen, from <paramref name="top"/> (its red band) to <paramref name="bottom"/>:
-    /// the menus' own panel stands from 380 to 436, the Save screen's where each of its steps puts it.
+    /// The help along the foot of the screen, from <paramref name="top"/> (its band) to <paramref name="bottom"/>: the
+    /// menus' help window, a WindowDX from x −16, 544 wide, standing 5 under the band's top, which MenuInfoWindow
+    /// (0x27a108) dresses from the menus' second sheet (sprite table 11): the band
+    /// (0xb01) stretched from x + 24 to x + 536 and 5 over the window to 2 into it, fading from alpha 0x80 at its left to
+    /// 0x20 at its right; then, held inside the window's frame, the bar (0xb02) at x + 24, 3 down, fading from 0x80 at its
+    /// top to 0x20 at its foot, and the grid (0xb00) at 127, 51 over the window's foot at 0x20; all mixed in display
+    /// values, as the PS2 mixes. The menus' own window
+    /// stands from 380 to 436, the Save screen's where each of its steps puts it.
     /// </summary>
     private static Vector2 HelpPanel(RetailMenuScreen screen, string text, float top = 380, float bottom = 436)
     {
-        static Vector4 Mix(Vector3 from, Vector3 to, float share) { var c = Vector3.Lerp(from, to, share) / 255f; return new Vector4(c, 1f); }
-        float body = bottom - top - 8;
-        for (int column = 0; column < 512; column += 16)
-        {
-            float across = column / 512f;
-            screen.Quad("", column, top, 16, 6, Mix(new Vector3(122, 64, 62), new Vector3(62, 41, 40), across));
-            screen.Quad("", column, top + 6, 16, 2, Mix(new Vector3(88, 87, 83), new Vector3(80, 77, 77), across));
-            for (int row = 0; row < body; row += 8)
-            {
-                float down = row / body;
-                screen.Quad("", column, top + 8 + row, 16, Math.Min(8, body - row), Mix(Vector3.Lerp(new Vector3(72, 65, 62), new Vector3(88, 89, 84), down), Vector3.Lerp(new Vector3(54, 61, 70), new Vector3(58, 64, 72), down), across));
-            }
-        }
-        screen.Quad("", 8, top + 6, 8, body + 2, new Vector4(124 / 255f, 66 / 255f, 61 / 255f, 1f));
-        screen.Quad("", 16, top + 6, 1, body + 2, new Vector4(70 / 255f, 40 / 255f, 40 / 255f, 1f));
-        // The grid is added faintly over the body, so its dark squares on the left vanish and its light ones on the right show.
-        screen.Quad("menu_help_grid", 128, top + 8, 384, body, new Vector4(0.12f, 0.13f, 0.15f, 1f), blend: "add");
+        const float X = -16, Width = 544;
+        float y = top + 5, height = bottom - y;
+        screen.PrintWindow(X, y, Width, height);
+        static Vector4 Alpha(float alpha) => new(1f, 1f, 1f, alpha / 128f);
+        // The band's alpha runs across it, so it is drawn a column at a time.
+        const float BandFrom = X + 24, BandWidth = 512, Column = 16;
+        for (float column = 0; column < BandWidth; column += Column)
+            screen.Quad("menu_help_band", BandFrom + column, y - 5, Column, 7, Alpha(0x80 + (0x20 - 0x80) * (column + Column / 2) / BandWidth),
+                new Vector4(column / BandWidth, 0f, Column / BandWidth, 1f), "display");
+        var clip = screen.Clip;
+        screen.Clip = new Vector4(X + 3, y + 3, Width - 6, height - 6);
+        // The bar's alpha runs down it: a screen line (two of the frame's rows) at a time.
+        for (float row = 0; row < 72; row += 2)
+            screen.Quad("menu_help_bar", X + 24, y + 3 + row, 10, 2, Alpha(0x80 + (0x20 - 0x80) * (row + 1) / 72f),
+                new Vector4(0f, row / 72f, 1f, 2f / 72f), "display");
+        screen.Quad("menu_help_grid", 127, y + height - 51, 384, 48, Alpha(0x20), blend: "display");
+        screen.Clip = clip;
         return screen.Text(text, 19, top + 6, edged: true, width: 480, pitch: 25);
     }
 
@@ -1291,6 +1395,13 @@ public sealed class FieldMenuSession
     private void TalkWindows(RetailMenuScreen screen, int frame)
     {
         if (_talk == null) return;
+        // The close-ups' models, over their cube (drawn with the U.M.N.'s), under the talk's window.
+        if (PanelsShown)
+            foreach (var (name, panel) in new[] { (RabbitPanelView, RabbitPanel), (ShionPanelView, ShionPanel) })
+                if (panel is { } at && at.Right > at.Left && at.Bottom > at.Top)
+                    screen.Quad(name, at.Left, at.Top, at.Right - at.Left, at.Bottom - at.Top, Vector4.One);
+        // The window goes with the last page.
+        if (_talkClosing) return;
         var (speaker, page) = _talk[_talkPage];
         bool shion = speaker == "SHION";
         float left = shion ? 48 : 0, top = shion ? 352 : 16;
@@ -1336,7 +1447,7 @@ public sealed class FieldMenuSession
     /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the title bar's and the header's grey, the page's edge.</summary>
     private static readonly Vector4 UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
         UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f),
-        UmnCount = new(40 / 255f, 50 / 255f, 80 / 255f, 0.5f), UmnFootEdge = new(109 / 255f, 93 / 255f, 113 / 255f, 1f);
+        CountTop = new(0x60 / 255f, 0x40 / 255f, 0x80 / 255f, 0x30 / 128f), CountBottom = new(0, 0x20 / 255f, 0x34 / 255f, 0x30 / 128f);
 
     /// <summary>A mail's page: its lines after the subject and sender lines and the blank line under them, each a byte range.</summary>
     private static List<(int From, int To)> MailLines(RetailCatalog.UmnMail mail)
@@ -1449,11 +1560,17 @@ public sealed class FieldMenuSession
         float mailEnd = screen.Text("Mail", 15 + nameShift, 12, white, edged: true).X - nameShift;
         screen.Text("/Folder", mailEnd + RetailMenuScreen.Slid(PathNamesFrom - (int)mailEnd, steps), 12, white, edged: true);
         int count = state.MailBox.Count;
-        screen.Quad("", 0, 44, 256, 26, UmnCount);
-        screen.Text($"Num {RetailMenuScreen.Pad(Math.Min(_folderCursor + 1, count), 2)}/{RetailMenuScreen.Pad(count, 2)}", 158, 47, white, edged: true);
+        // The count stands on a ribbon (tskUmnMailExWin: eRibbonSet type 3), 256 by 24 at y 48, sliding in from x −272 by
+        // MoveSlide with 3, shaded down its height from 0x60 0x40 0x80 to 0x00 0x20 0x34 at alpha 0x30 of 0x80.
+        float ribbon = -RetailMenuScreen.Slid(CountSlide, steps);
+        // The screen layer is 224 lines high, so the shade is drawn a line (two of the frame's rows) at a time; and mixed in
+        // display values, as the PS2 mixes.
+        for (int line = 0; line < 12; line++)
+            screen.Quad("", ribbon, 48 + 2 * line, 256, 2, Vector4.Lerp(CountTop, CountBottom, (2 * line + 0.5f) / 23f), blend: "display");
+        screen.Text($"Num {RetailMenuScreen.Pad(Math.Min(_folderCursor + 1, count), 2)}/{RetailMenuScreen.Pad(count, 2)}", 158 + ribbon, 47, white, edged: true);
         int top = Math.Clamp(_folderCursor - (FolderRows - 1), 0, Math.Max(0, count - FolderRows));
-        // The rows are windows 440 by 54 from 32, 96 (tskUmnMailFolder), sliding in from 528.
-        screen.Offset = new Vector2(RetailMenuScreen.Slid(FolderSlide, steps), 0f);
+        // The rows are windows from 32, 96, 64 apart (tskUmnMailFolder), each sliding in from the left, from −448.
+        screen.Offset = new Vector2(-RetailMenuScreen.Slid(FolderSlide, steps), 0f);
         for (int row = 0; row < FolderRows && top + row < count; row++)
         {
             int id = state.MailBox[count - 1 - (top + row)];
@@ -1470,13 +1587,13 @@ public sealed class FieldMenuSession
         }
         screen.Offset = Vector2.Zero;
         float rise = RetailMenuScreen.Slid(FootRise, steps);
-        screen.Quad("", 0, 384 + rise, 512, 2, UmnFootEdge);
-        screen.Quad("", 0, 386 + rise, 512, 50, UmnHeader);
-        if (_folderCursor < count)
-            screen.Text(state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.", 20, 391 + rise, white, edged: true);
+        // The foot is tskUmnMailInfo's window, which MenuInfoWindow draws (its WindowDX's callback, 0x27a108): the menus'
+        // help panel, rising from below the screen to stand from 384 to 438 (longplay 3624 s).
+        string info = _folderCursor < count ? (state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.") : "";
+        HelpPanel(screen, info, 384 + rise, 438 + rise);
     }
 
-    private const int FolderRows = 4, FolderSlide = 528 - 32;
+    private const int FolderRows = 4, FolderSlide = 32 + 448, CountSlide = 272;
 
     /// <summary>The mail page's half sizes once open, and as it starts to open (tskUmnMailDisp).</summary>
     private const int PageHalfWidth = 240, PageHalfHeight = 147, PageOpening = 6;

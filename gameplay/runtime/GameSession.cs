@@ -256,6 +256,19 @@ public sealed class GameSession : IDisposable
             if (FieldMenu.Talking && FieldMenu.ShionShown > 0f && _catalog.BattleModels() is { Length: > 3 } party)
                 _field.ShowUmnShion(party[3], FieldMenu.UmnView, FieldMenu.ShionAt, FieldMenu.ShionTurn, FieldMenuSession.ShionSize, FieldMenuSession.UmnField, FieldMenu.ShionShown);
             else _field.HideUmnShion();
+            // The talk's close-ups: each model again through its own camera, in its window.
+            bool panels = false;
+            if (FieldMenu.Talking && FieldMenu.RabbitPanel is { } rabbit && FieldMenu.ShionPanel is { } her)
+            {
+                static float Fov(int height) => 2f * MathF.Atan(height / 2f / (224f / MathF.Tan(FieldMenuSession.PanelField / 2f))) * 180f / MathF.PI;
+                // Its picture keeps the screen's shape: the 512-by-448 frame shows 4:3.
+                static System.Numerics.Vector2 Pixels(int width, int height) => new(Math.Max(1, width) * 7f / 3f, Math.Max(1, height) * 2f);
+                panels = rabbit.Bottom > rabbit.Top && her.Bottom > her.Top
+                    && _field.ShowUmnPanel(FieldMenuSession.RabbitPanelView, false, FieldMenu.UmnView, FieldMenu.RabbitPanelCamera, Fov(rabbit.Bottom - rabbit.Top), Pixels(rabbit.Right - rabbit.Left, rabbit.Bottom - rabbit.Top))
+                    & _field.ShowUmnPanel(FieldMenuSession.ShionPanelView, true, FieldMenu.UmnView, FieldMenu.ShionPanelCamera, Fov(her.Bottom - her.Top), Pixels(her.Right - her.Left, her.Bottom - her.Top));
+            }
+            if (!panels) _field.HideUmnPanels(FieldMenuSession.RabbitPanelView, FieldMenuSession.ShionPanelView);
+            FieldMenu.PanelsShown = panels;
         }
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.

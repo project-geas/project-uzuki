@@ -4229,8 +4229,7 @@ public sealed class BattleSession
         // The second page's windows slide in from 0x340 to rest at 0x70 (tskSeisanItem's MoveSlide, a third of the way
         // each 30 Hz frame); the longplay's are 92, 25 and 6 short of rest a tenth of a second apart (2116.2 s).
         var secondPage = new System.Numerics.Vector2(RetailMenuScreen.Slid(SecondPageSlideFrom, (_resultFrames - _secondPageFrom) / 2), 0f);
-        // Its windows take the menus' shade as it is: the longplay's match it across the width over the backdrop (2116.6 s).
-        var (left, right, foot) = (RetailMenuScreen.ShadeTopLeft, RetailMenuScreen.ShadeRight, RetailMenuScreen.ShadeBottomLeft);
+        // Its windows are WindowDX's (tskSeisanItem: WindowDXSet), drawn as the retail builds them.
         if (_resultPage == 1)
         {
             screen.Offset = new System.Numerics.Vector2(RetailMenuScreen.Slid(ResultSlideFrom, shown / 2), 0f);
@@ -4278,8 +4277,7 @@ public sealed class BattleSession
         else if (_spoils.Count == 0)
         {
             screen.Offset = secondPage;
-            screen.Window(112, 128, 288, 28, left, right, foot, right);
-            screen.Edge(112, 128, 288, 28);
+            screen.PrintWindow(112, 128, 288, 28);
             screen.Text("No items.", 228, 131, edged: true);
         }
         else
@@ -4288,13 +4286,11 @@ public sealed class BattleSession
             // tskSeisanItem: a window naming what was won, its words 64 in, and under it one 24 high a row (and 6) at
             // 160, each row its number, the item's name 44 in and a times sign and how many 221 in. The longplay's Drone
             // G2 leaves an Ether Pack so (2116.5 s), its windows slid to rest 112 across (MoveSlide's 0x70).
-            screen.Window(112, 128, 288, 28, left, right, foot, right);
-            screen.Edge(112, 128, 288, 28);
+            screen.PrintWindow(112, 128, 288, 28);
             screen.Text("Item acquired!", 176, 129, edged: true);
             var listed = _spoils.Distinct().Select(spoil => (spoil, _spoils.Count(other => other == spoil))).ToList();
             float high = 24 * listed.Count + 6;
-            screen.Window(112, 160, 288, high, left, right, foot, right);
-            screen.Edge(112, 160, 288, high);
+            screen.PrintWindow(112, 160, 288, high);
             for (int row = 0; row < listed.Count; row++)
             {
                 var ((kind, item), count) = listed[row];

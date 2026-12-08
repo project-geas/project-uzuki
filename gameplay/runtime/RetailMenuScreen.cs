@@ -32,6 +32,9 @@ public sealed class RetailMenuScreen
         yield return "menu_tab_l1";
         yield return "menu_tab_r1";
         yield return "menu_help_grid";
+        yield return "menu_help_band";
+        yield return "menu_help_bar";
+        yield return "window_frame";
         for (int button = 0; button < 4; button++) yield return $"menu_button_{button}";
         yield return "menu_formation_floor";
         yield return "menu_formation_marker";
@@ -202,11 +205,13 @@ public sealed class RetailMenuScreen
     public static readonly Vector4 ShadeTopLeft = new(0.68f, 0.63f, 0.64f, 1f), ShadeBottomLeft = new(0.88f, 0.87f, 0.86f, 1f), ShadeRight = new(0.49f, 0.56f, 0.65f, 1f);
 
     /// <summary>
-    /// A window's light striped fill, shaded between its corners' tints (the menus' window shade when none are given),
-    /// in 16-texel cells that keep the stripes' pitch.
+    /// A window: with no tints, the menus' own (WindowDX: <see cref="PrintWindow"/>, its fill and shading as the retail
+    /// builds them); with tints, the light striped fill shaded between its corners' tints in 16-texel cells that keep the
+    /// stripes' pitch.
     /// </summary>
     public void Window(float x, float y, float width, float height, Vector4? topLeft = null, Vector4? topRight = null, Vector4? bottomLeft = null, Vector4? bottomRight = null)
     {
+        if (topLeft == null && topRight == null && bottomLeft == null && bottomRight == null) { PrintWindow(x, y, width, height); return; }
         var tl = topLeft ?? ShadeTopLeft;
         var tr = topRight ?? ShadeRight;
         var bl = bottomLeft ?? (topLeft ?? ShadeBottomLeft);
@@ -222,6 +227,61 @@ public sealed class RetailMenuScreen
                 var tint = Vector4.Lerp(Vector4.Lerp(tl, tr, u), Vector4.Lerp(bl, br, u), v);
                 Quad("result_fill_light", x + across, y + down, columns, rows, tint,
                     new Vector4(across % 128f / 128f, down % 128f / 128f, columns / 128f, rows / 128f));
+            }
+        }
+    }
+
+    /// <summary>
+    /// The retail's window (WindowDX through PrintWindow, endPrintInfoSet's standard mix of texture by alpha): the light
+    /// striped fill inside a frame three texels wide, cut from the menus' sheet (window_frame), tinted WindowDXSet's grey
+    /// 0x80 at alpha 0x60 and mixed in display values, as the PS2 mixes.
+    /// </summary>
+    public void PrintWindow(float x, float y, float width, float height)
+    {
+        var shade = new Vector4(1f, 1f, 1f, 0x60 / 128f);
+        const float Sheet = 147f;
+        void Piece(float px, float py, float pw, float ph, float u, float v, float uw, float vh) =>
+            Quad("window_frame", px, py, pw, ph, shade, new Vector4(u / Sheet, v / Sheet, uw / Sheet, vh / Sheet), "display");
+        float inner = width - 6, tall = height - 6;
+        Piece(x, y, 3, 3, 141, 141, 3, 3);
+        Piece(x + 3, y, inner, 3, 0, 141, 128, 3);
+        Piece(x + width - 3, y, 3, 3, 144, 141, 3, 3);
+        Piece(x, y + 3, 3, tall, 141, 0, 3, Math.Min(128, tall));
+        Piece(x + width - 3, y + 3, 3, tall, 144, 0, 3, Math.Min(128, tall));
+        Piece(x, y + height - 3, 3, 3, 141, 144, 3, 3);
+        Piece(x + 3, y + height - 3, inner, 3, 0, 144, 128, 3);
+        Piece(x + width - 3, y + height - 3, 3, 3, 144, 144, 3, 3);
+        for (float top = 0; top < tall; top += 128)
+        {
+            float rows = Math.Min(128, tall - top);
+            Piece(x + 3, y + 3 + top, inner, rows, 0, 0, 128, rows);
+        }
+        // WindowDXMain shades the inside with its ribbon (eRibbon type 1 at +0x110): a strip of six corners, the left two
+        // and those a tenth across (0x20 0x0f 0x0a) at alpha 0x30 along the top and 0 along the foot, the right two
+        // (0x20 0x34 0x40) at alpha 0x60, drawn as triangles (left top, left foot, tenth top), (left foot, tenth top, tenth
+        // foot), (tenth top, tenth foot, right top), (tenth foot, right top, right foot), mixed over the fill in display
+        // values.
+        Vector4 warm = new(0x20 / 255f, 0x0f / 255f, 0x0a / 255f, 0x30 / 128f), warmFoot = warm with { W = 0f }, blue = new(0x20 / 255f, 0x34 / 255f, 0x40 / 255f, 0x60 / 128f);
+        float left = x + 3, tenth = left + inner / 10f, right = left + inner;
+        const float Cell = 16f;
+        for (float down = 0; down < tall; down += 2)
+        {
+            float rows = Math.Min(2f, tall - down), v = (down + rows / 2f) / tall;
+            for (float across = left; across < right; across += Cell)
+            {
+                float columns = Math.Min(Cell, right - across), cx = across + columns / 2f;
+                Vector4 tone;
+                if (cx <= tenth) tone = Vector4.Lerp(warm, warmFoot, v);
+                else
+                {
+                    // Right of the tenth: triangle (tenth top, tenth foot, right top) above the diagonal from tenth foot to
+                    // right top, (tenth foot, right top, right foot) below it.
+                    float u = (cx - tenth) / (right - tenth);
+                    tone = v <= 1f - u
+                        ? warm * (1f - u - v) + warmFoot * v + blue * u
+                        : warmFoot * (1f - u) + blue * (u + v - 1f) + blue * (1f - v);
+                }
+                if (tone.W > 0f) Quad("", across, y + 3 + down, columns, rows, tone, blend: "display");
             }
         }
     }

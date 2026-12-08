@@ -1171,7 +1171,9 @@ public sealed class FieldMapState
         foreach (var surface in held.Surfaces)
             if (surface.TextureName.Length > 0 && !textures.ContainsKey(prefix + surface.TextureName))
                 textures[prefix + surface.TextureName] = _loadImage!($"actor/{model}/{surface.TextureName}");
-        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, lightSet: lightSet) }, textures)) return null;
+        // The U.M.N.'s models are drawn from both sides: the Procurator's headset letters face back from behind its head
+        // and show beside its ears (longplay 3470 s).
+        if (!_portableField.LoadModels(new[] { RetailModel.ToPortableModel(held.Surfaces, prefix, culled: lightSet != UmnLightSet, lightSet: lightSet) }, textures)) return null;
         string id = "battle" + _battleActors.Count;
         if (!_portableField.AddActor(id, _portableField.LoadedModels - 1, at, basis)) return null;
         _battleActors.Add(id);
@@ -1303,7 +1305,8 @@ public sealed class FieldMapState
     /// The U.M.N.'s Procurator, U-Kun (MenuModelCreate 0x1d, robo/etc/ukn_g), standing at <paramref name="at"/> in the
     /// U.M.N., turned <paramref name="turn"/> about y and grown <paramref name="size"/> times, seen through the U.M.N.'s
     /// <paramref name="view"/> with its <paramref name="fieldOfView"/>. It stands in the first of its motions, lit by its own
-    /// lights (LocalLightSet, the table at 0xa120f0, in the U.M.N.'s world), and fades in over
+    /// lights (LocalLightSet, the table at 0xa120f0: the ambient at 0xa120f0, the three colours at 0xa12100, 0xa12110
+    /// and 0xa12120, the three directions at 0xa12130, 0xa12140 and 0xa12150, in the U.M.N.'s world), and fades in over
     /// <paramref name="frames"/> as the Characters screen's model does (MenuModelUnitOpen type 2).
     /// </summary>
     public void ShowUmnModel(System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView, int frames)
@@ -1336,6 +1339,9 @@ public sealed class FieldMapState
             _umnPlayerShown = _portableField.HasActor(player) && _portableField.ActorVisible(player);
             if (_umnPlayerShown) _portableField.SetActorVisible(player, false);
             ApplyActors();
+            // The place's own map too: it lies under the U.M.N.'s cube, and the ground about the camera is nearer than the
+            // cube's depth, so it would show through it (the retail's cube alone is under the U.M.N., longplay 3497 s).
+            ApplyStageVisibility();
             // The field's effects too: their pieces are drawn again as the field steps on once the U.M.N. closes.
             foreach (var effect in _effects.Values)
             {
@@ -1355,20 +1361,79 @@ public sealed class FieldMapState
     /// </summary>
     private bool PlaceUmnActor(string id, System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView)
     {
-        // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P), the navel
-        // on its upright axis at the height of its first joint at rest; and the place is the retail's, y down.
+        // It turns and grows about its navel, not its root (MenuModelNavelMove: the root stands at P − R·S·P): where its
+        // first joint stands in the model as it is first drawn (tskMenuModelTaskMain copies it once): the Procurator's
+        // hangs beside its body, so it stands aside and nearer as it turns and shrinks; and the place is the retail's,
+        // whose y is up (the U.M.N.'s own lights point up, and its talk camera stands above the models).
         var turned = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size);
-        var navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? new Vector3(0f, rig.Rest(0).Origin.Y, 0f) : Vector3.Zero;
-        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y })) * view;
+        if (!_umnNavels.TryGetValue(id, out var navel))
+        {
+            navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? rig.WorldPose(0).Origin : Vector3.Zero;
+            _umnNavels[id] = navel;
+        }
+        // Its navel stays where the model was first drawn, at the place plus its own navel, so the model turns and
+        // grows about it and its root stands at P − R·S·P from the place (MenuModelNavelMove). The matrices are
+        // row-vector, as the engine reads them: the model is turned first, then set at the place, then seen.
+        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + at)
+            * view;
         float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
         var seen = placed.Translation with { Z = placed.Translation.Z * wider };
         if (seen.Z >= -0.01f || size <= 0.001f) return false;
         float shrink = CameraNear * 1.4f / -seen.Z;
         var frame = placed with { M41 = 0f, M42 = 0f, M43 = 0f } * System.Numerics.Matrix4x4.CreateScale(shrink);
+        // The engine reads a matrix the way System.Numerics writes it: the basis's axes are the matrix's rows, so
+        // the frame is handed over as it stands (GodotPortableFieldPresentation's SetActorBasisTransform).
         _portableField!.SetActorBasisTransform(id, seen * shrink, frame);
         // Its face follows it in the camera's frame.
         _cameraFrames[id] = frame with { M41 = seen.X * shrink, M42 = seen.Y * shrink, M43 = seen.Z * shrink };
+        _umnPlaced[id] = (placed.Translation, seen, shrink);
         return true;
+    }
+
+    /// <summary>
+    /// Where each U.M.N. actor was last held: its place in the U.M.N.'s view, where it is drawn in the camera's frame
+    /// (as far again as the field's view is narrower) and how far it is shrunk toward the eye.
+    /// </summary>
+    private readonly Dictionary<string, (Vector3 Place, Vector3 Seen, float Shrink)> _umnPlaced = new();
+
+    /// <summary>Each U.M.N. actor's navel, taken as it is first drawn.</summary>
+    private readonly Dictionary<string, Vector3> _umnNavels = new();
+
+    /// <summary>The U.M.N.'s camera and where its models were last held, for the render harness to read.</summary>
+    public string UmnDiagnostic()
+    {
+        var parts = new List<string> { $"field={_shownField} near={_shownNear}" };
+        foreach (var (id, held) in _umnPlaced)
+            parts.Add($"{id} place={held.Place} seen={held.Seen} shrink={held.Shrink}");
+        foreach (var (id, navel) in _umnNavels)
+            parts.Add($"{id} navel={navel}" + (_rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? $" rest={rig.Rest(0).Origin}" : ""));
+        return string.Join(" | ", parts);
+    }
+
+    /// <summary>
+    /// Shows a talk close-up <paramref name="name"/>: the Procurator, or Shion with her face, seen through
+    /// <paramref name="camera"/> (its frame in the U.M.N.'s space) as <paramref name="pixels"/> with
+    /// <paramref name="fovDegrees"/> across their height. The camera is held as its model is, about the model's place in
+    /// the U.M.N.'s view, so it sees the model as drawn.
+    /// </summary>
+    public bool ShowUmnPanel(string name, bool shion, System.Numerics.Matrix4x4 umnView, System.Numerics.Matrix4x4 camera, float fovDegrees, System.Numerics.Vector2 pixels)
+    {
+        if (_portableField == null || (shion ? _umnShion : _umnModel) is not { } id || !_umnPlaced.TryGetValue(id, out var held)
+            || _portableField.GetCameraView() is not { } eye || !_portableField.ActorVisible(id)) return false;
+        var seen = camera * umnView;
+        Vector3 Drawn(Vector3 at) => held.Seen * held.Shrink + (at - held.Place) * held.Shrink;
+        var from = Drawn(seen.Translation);
+        var ahead = Vector3.Normalize(-new Vector3(seen.M31, seen.M32, seen.M33));
+        var up = Vector3.Normalize(new Vector3(seen.M21, seen.M22, seen.M23));
+        var actors = _faceLinks.Where(link => link.Item1 == id).Select(link => link.Item2).Prepend(id).ToList();
+        return _portableField.ShowCameraView(name, actors, Vector3.Transform(from, eye.WorldMatrix), Vector3.Transform(from + ahead * held.Shrink, eye.WorldMatrix),
+            Vector3.TransformNormal(up, eye.WorldMatrix), fovDegrees, 0.01f * held.Shrink, 100f * held.Shrink, pixels);
+    }
+
+    /// <summary>Takes the talk's close-ups away.</summary>
+    public void HideUmnPanels(params string[] names)
+    {
+        foreach (string name in names) _portableField?.HideCameraView(name);
     }
 
     /// <summary>
@@ -1410,6 +1475,8 @@ public sealed class FieldMapState
         foreach (string actor in leaving)
         {
             _rigs.Remove(actor);
+            _umnNavels.Remove(actor);
+            _umnPlaced.Remove(actor);
             _portableField.RemoveActor(actor);
             _battleActors.Remove(actor);
         }
@@ -1424,6 +1491,8 @@ public sealed class FieldMapState
         HideUmnShion();
         if (_umnModel is not { } id || _portableField == null) return;
         _rigs.Remove(id);
+        _umnNavels.Remove(id);
+        _umnPlaced.Remove(id);
         _portableField.RemoveActor(id);
         _battleActors.Remove(id);
         _portableField.SetVertexLight(null, UmnLightSet);
@@ -1433,6 +1502,7 @@ public sealed class FieldMapState
             _umnCovered = false;
             if (_umnPlayerShown) _portableField.SetActorVisible(_playerId.ToString(), true);
             ApplyActors();
+            ApplyStageVisibility();
         }
     }
 
@@ -1441,7 +1511,11 @@ public sealed class FieldMapState
     /// <summary>Whether the U.M.N. covers the whole screen, the field's actors out of sight, and the frames until it does.</summary>
     private bool _umnCovered, _umnPlayerShown;
     private const int UmnStillFrames = 64;
-    private const string UmnModel = "robo/etc/ukn_g", UmnMotions = "ukn_g", UmnLightSet = "umn";
+    /// <summary>
+    /// The U.M.N.'s Procurator: the menus' model 0x2201, which MenuFileNameGet names ukunS (the one in its headset; the
+    /// field's ukn_g has none), moving in ukn_g's motions.
+    /// </summary>
+    private const string UmnModel = "robo/etc/ukunS", UmnMotions = "ukn_g", UmnLightSet = "umn";
     private static readonly Vector3 UmnLightAmbient = new(0.3f);
     private static readonly Vector3[] UmnLightColours = { new(0.55f), new(0.35f), new(0.55f) };
     private static readonly Vector3[] UmnLightDirections = { new(0.171f, 0.023f, -0.985f), new(0.688f, 0.643f, 0.336f), new(-0.156f, 0.022f, 0.988f) };
@@ -6100,7 +6174,8 @@ public sealed class FieldMapState
     private void ApplyStageVisibility()
     {
         if (_portableField == null) return;
-        _portableField.SetActorVisible("0", _mapVisible);
+        // The map is out of sight while the U.M.N. covers the screen, as the retail draws no field under it.
+        _portableField.SetActorVisible("0", _mapVisible && !_umnCovered);
         foreach (var (group, surfaces) in _mapGroups)
         {
             bool visible = !_hiddenMapGroups.Contains(group);

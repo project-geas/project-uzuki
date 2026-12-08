@@ -81,6 +81,23 @@ public static class RetailModel
     /// <summary>The material flags that draw a group's edge soft, and that make it turn solid at 0x7f.</summary>
     private const int SoftEdgeFlag = 0x4, SolidSoftEdgeFlag = 0x10;
 
+    /// <summary>
+    /// The material flag that keeps a group undrawn. Only the three pairs of glasses on the disc carry it
+    /// (shion_megane in char/pc/shion_face.lex and char/dummy_face.lex, shion_h_zmegane in char/pc/shion_h_face.lex),
+    /// and the retail draws none of them: Shion's face in the U.M.N.'s talk wears no glasses (the longplay's 3497 s),
+    /// and the protagonist's thin rims are painted into his own face sheet, not geometry (the longplay's 125 s).
+    /// </summary>
+    private const int UndrawnFlag = 0x40000;
+
+    /// <summary>
+    /// The name the retail gives a pair of glasses' frame. Three groups on the disc carry it (shion_frame in
+    /// char/pc/shion_face.lex and char/dummy_face.lex, shion_ch_frame in char/pc/shion_ch_face.lex), and the retail
+    /// draws none of them: a frame lies on the skin it sits on, two thousandths of a unit in front of it, which the
+    /// retail's depth buffer leaves drawn over, while Shion's face in the U.M.N.'s talk wears no glasses at all (the
+    /// longplay's 3497 s).
+    /// </summary>
+    private const string FrameName = "frame";
+
     /// <summary>The material flag that blends a group by its vertices' alpha.</summary>
     private const int BlendFlag = 0x2;
 
@@ -275,6 +292,11 @@ public static class RetailModel
             // A group of no opacity draws nothing: the retail blends it by its opacity, so even its specular light is
             // lost (an eye's cornea, lenz_L/R, specular 4.0; the longplay's irises show no white, 1006.9 s).
             if (groups[index].Alpha <= 0.001f) continue;
+            // A group the retail keeps undrawn draws nothing either: the flag is on the three pairs of glasses and
+            // on nothing else in the whole disc, and the retail's Shion wears no glasses.
+            if ((groups[index].Flags & UndrawnFlag) != 0) continue;
+            // A pair of glasses' frame lies on the skin it sits on, which the retail's depth buffer leaves drawn over.
+            if (groups[index].Name.Contains(FrameName, StringComparison.Ordinal)) continue;
             foreach (var part in groups[index].Parts)
             {
                 int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
@@ -600,6 +622,9 @@ public static class RetailModel
 
         /// <summary>Whether the retail draws the group without a light, its colours carrying the lighting.</summary>
         public bool Unshaded { get; init; }
+
+        /// <summary>The group's material flags (header offset +0xc0), the retail tool's own word.</summary>
+        public int Flags { get; init; }
 
         /// <summary>Material diffuse opacity (<c>0..1</c>) from header offset <c>+0xc4</c>.</summary>
         public float Alpha { get; init; } = 1f;
@@ -983,6 +1008,7 @@ public static class RetailModel
             Texture = texture,
             Shader = Text(model, offset + ShaderName),
             Map = map,
+            Flags = flags,
             // The map's blocks carry their lighting in their colours, so the retail draws them without a light; the
             // blocks with per-vertex normal indices are lit by point lights instead.
             Unshaded = map && (flags & NormalIndices) == 0,
