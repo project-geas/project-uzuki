@@ -249,6 +249,9 @@ public sealed class GameSession : IDisposable
             int shown = FieldMenu.ModelCharacter;
             if (shown > 0 && _catalog.BattleModels() is { } models && shown < models.Length) _field.ShowMenuModel(shown, models[shown], MemberWeapons(shown), FieldMenu.ModelFrames);
             else _field.HideMenuModel();
+            // The U.M.N.'s Procurator stands behind its mail screen.
+            if (FieldMenu.MailOpen) _field.ShowUmnModel(FieldMenu.MailFrames);
+            else _field.HideUmnModel();
         }
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.

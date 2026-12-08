@@ -140,6 +140,9 @@ public sealed class FieldMenuSession
     /// <summary>Whether the U.M.N.'s mail screen is open.</summary>
     public bool MailOpen => MenuOpen && _mail != null;
 
+    /// <summary>The frames since the U.M.N.'s mail screen opened.</summary>
+    public int MailFrames => _frame;
+
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
     public int[] SaveFaces { get; set; } = Array.Empty<int>();
 
@@ -898,7 +901,7 @@ public sealed class FieldMenuSession
             if (UmnCubeSurfaces != null)
             {
                 _umnCube ??= new RetailUmnCube(UmnCubeSurfaces, _pictures, installed, loadImage, Random.Shared);
-                _umnCube.Show(field, frame, near * 1.25f);
+                _umnCube.Show(field, frame, near * 2f);
             }
         }
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
