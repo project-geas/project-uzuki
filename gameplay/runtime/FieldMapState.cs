@@ -1299,6 +1299,66 @@ public sealed class FieldMapState
             }
     }
 
+    /// <summary>
+    /// The U.M.N.'s Procurator, U-Kun (MenuModelCreate 0x1d, robo/etc/ukn_g), as the mail screen shows it
+    /// (UmnProcuratorMail): seen from 4 units back with the menus' 40° field, it steps each frame from the U.M.N.'s centre
+    /// toward its place at (1, −0.3), 0.02 across and 0.01 down, and turns 0.01 a frame until it faces π/4 to the left. It
+    /// stands in the first of its motions, lit by its own lights (LocalLightSet, the table at 0xa120f0), and fades in as
+    /// the Characters screen's model does (MenuModelUnitOpen type 2).
+    /// </summary>
+    public void ShowUmnModel(int frames)
+    {
+        if (_portableField == null) return;
+        if (_umnModel == null)
+        {
+            if (AddBattleActor(UmnModel, Vector3.Zero, System.Numerics.Matrix4x4.Identity, lightSet: UmnLightSet) is not { } id) return;
+            _umnModel = id;
+            _portableField.SetActorCameraSpace(id, true);
+            if (_rigs.TryGetValue(id, out var rig) && _catalog?.MotionPack(UmnMotions) is { } bytes
+                && new RetailMotion.Pack(bytes) is { Count: > 0 } pack && pack.Motions[0] is { } curve)
+            {
+                rig.Play(curve, -1, -1, 1f, loop: true);
+                SyncRig(id, rig);
+            }
+        }
+        int steps = frames + 1;
+        float across = Math.Min(1f, 0.02f * steps), down = Math.Max(-0.3f, -0.01f * steps), turn = Math.Max(-MathF.PI / 4f, -0.01f * steps);
+        // Held in the camera's frame as the Characters screen's model is: where the U.M.N.'s 40° view shows it, shrunk
+        // toward the eye so it stands in front of the cube.
+        float wider = MathF.Tan(20f * MathF.PI / 180f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
+        var seen = new Vector3(across, down, -UmnEye * wider);
+        float shrink = CameraNear * 1.4f / -seen.Z;
+        var frame = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(shrink);
+        frame.Translation = seen * shrink;
+        _portableField.SetActorBasisTransform(_umnModel, frame.Translation, frame with { M41 = 0f, M42 = 0f, M43 = 0f });
+        var ahead = Vector3.Normalize(_portableField.CameraTarget - _portableField.CameraEye);
+        var right = Vector3.Normalize(Vector3.Cross(ahead, Vector3.UnitY));
+        var up = Vector3.Cross(right, ahead);
+        var turned = UmnLightDirections.Select(d => Vector3.Normalize(right * d.X + up * d.Y - ahead * d.Z)).ToArray();
+        _portableField.SetVertexLight(new PortableVertexLight(UmnLightAmbient, turned, UmnLightColours, NormalStep: 0f, ShadeStep: 0f, Limit: 255f / 128f, ColourLimit: true), UmnLightSet);
+        float shown = Math.Clamp(MathF.Floor(frames / 2f) / MenuFadeSteps, 0f, 1f);
+        _portableField.SetActorColour(_umnModel, new System.Numerics.Vector4(1f, 1f, 1f, shown));
+        _portableField.SetActorVisible(_umnModel, shown > 0f);
+    }
+
+    /// <summary>Takes the U.M.N.'s Procurator away.</summary>
+    public void HideUmnModel()
+    {
+        if (_umnModel is not { } id || _portableField == null) return;
+        _rigs.Remove(id);
+        _portableField.RemoveActor(id);
+        _battleActors.Remove(id);
+        _portableField.SetVertexLight(null, UmnLightSet);
+        _umnModel = null;
+    }
+
+    private string? _umnModel;
+    private const string UmnModel = "robo/etc/ukn_g", UmnMotions = "ukn_g.fpk", UmnLightSet = "umn";
+    private const float UmnEye = 4f;
+    private static readonly Vector3 UmnLightAmbient = new(0.3f);
+    private static readonly Vector3[] UmnLightColours = { new(0.55f), new(0.35f), new(0.55f) };
+    private static readonly Vector3[] UmnLightDirections = { new(0.171f, 0.023f, -0.985f), new(0.688f, 0.643f, 0.336f), new(-0.156f, 0.022f, 0.988f) };
+
     /// <summary>The steps of the menu model's fade, and the frames the model and its weapons wait before they fade in.</summary>
     private const int MenuFadeSteps = 10, MenuModelWait = 107, MenuWeaponWait = 133;
 

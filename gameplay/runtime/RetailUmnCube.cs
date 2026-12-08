@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Wol.Engine.Imaging;
+using Wol.Engine.World;
+
+namespace Wol.Games.Saga.Runtime;
+
+/// <summary>
+/// The U.M.N.'s backdrop (tskUmnBgCubeMain): the cube <c>endou/umn/cube.lex</c> grown 7.5 times about the screen's own
+/// camera, which stands inside it 4 units back from its centre with a field of 0.9159 radians. It starts at a random
+/// turn about each axis (xglFRand) and turns 0.001 radians further about each every frame, turned about x, then y, then
+/// z. It is lit by an ambient light of 1 and three parallel lights of 0.8 (the table at 0xa11e70).
+/// <para>
+/// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
+/// a fan from the screen's centre to its corners and fades out: the centre's alpha starts at 0x80 and loses 8 a frame,
+/// the corners' lose 2, so the field clears from the middle outward. The field stays drawn under the screen here, so the
+/// cube is drawn over it with each corner as opaque as the still would be clear there.
+/// </para>
+/// </summary>
+public sealed class RetailUmnCube
+{
+    private const float Grown = 7.5f, Eye = 4f, Field = 0.9159079f, Turning = 0.001f, Ambient = 1f, Parallel = 0.8f;
+
+    /// <summary>How far ahead of the eye a corner must lie to be drawn: the cube's sides pass beside the eye and are cut there.</summary>
+    private const float Nearest = 0.05f;
+
+
+    private static readonly Vector3[] Lights = { Vector3.Normalize(new(1f, 1f, 0.5f)), Vector3.Normalize(new(-1f, 1f, 0f)), Vector3.Normalize(new(0f, 1f, -1f)) };
+
+    private readonly RetailMenuFormation.Surface[] _surfaces;
+    private readonly Dictionary<string, RasterImage> _pictures = new(StringComparer.Ordinal);
+    private readonly List<PortableScreenPolygon> _polygons = new();
+    private readonly HashSet<string> _given = new(StringComparer.Ordinal);
+    private Vector3 _turn;
+
+    /// <summary>The still's alpha at the fan's centre and corners (0x80 opaque), and what each loses a frame.</summary>
+    private const int StillAlpha = 0x80, CentreFade = 8, CornerFade = 2;
+
+    private const string Key = "umn_cube";
+
+    public RetailUmnCube(RetailMenuFormation.Surface[] surfaces, IReadOnlyDictionary<string, RasterImage> loaded, Func<string, bool> installed, Func<string, RasterImage> loadImage, Random dice)
+    {
+        _surfaces = surfaces;
+        foreach (string picture in surfaces.Select(surface => surface.Picture).Where(picture => picture.Length > 0).Distinct())
+            if (loaded.TryGetValue(picture, out var image)) _pictures[picture] = image;
+            else if (installed(picture)) _pictures[picture] = loadImage(picture);
+        _turn = new Vector3(dice.NextSingle(), dice.NextSingle(), dice.NextSingle());
+    }
+
+    /// <summary>
+    /// Shows the cube on <paramref name="field"/>'s screen <paramref name="frames"/> frames after the U.M.N. opened, its
+    /// pieces farthest first at <paramref name="depth"/>; each call turns it a frame on.
+    /// </summary>
+    public void Show(IPortableFieldPresentation field, int frames, float depth)
+    {
+        _polygons.Clear();
+        // The still's alpha after this frame's step at the fan's centre and at its corners, as shares of opaque.
+        float centre = Math.Max(0, StillAlpha - CentreFade * (frames + 1)) / (float)StillAlpha;
+        float corner = Math.Max(0, StillAlpha - CornerFade * (frames + 1)) / (float)StillAlpha;
+        var turn = Matrix4x4.CreateRotationX(_turn.X) * Matrix4x4.CreateRotationY(_turn.Y) * Matrix4x4.CreateRotationZ(_turn.Z);
+        _turn += new Vector3(Turning);
+        float focal = 224f / MathF.Tan(Field / 2f), across = focal * 512f / (448f * 4f / 3f);
+        var pieces = new List<(float Far, PortableScreenPolygon Polygon)>();
+        var cut = new Corner[3];
+        var kept = new List<Corner>(8);
+        foreach (var surface in _surfaces)
+        {
+            if (surface.Picture.Length > 0 && !_pictures.ContainsKey(surface.Picture)) continue;
+            for (int first = 0; first + 2 < surface.Points.Length; first += 3)
+            {
+                Corner At(int corner) => new(Vector3.Transform(surface.Points[corner], turn) * Grown, surface.Uvs.Length > corner ? surface.Uvs[corner] : Vector2.Zero,
+                    Lit(Vector3.TransformNormal(surface.Normals[corner], turn), surface.Diffuse));
+                Corner a = At(first), b = At(first + 1), c = At(first + 2);
+                // Only the cube's inner side shows: a face turned toward the eye is dropped, so the near walls let the
+                // far ones through (longplay 3431 s). The faces are small (an eighth of a side), so the screen's even
+                // mapping of their pictures stays close to the GS's perspective one.
+                var outward = Vector3.Cross(b.At - a.At, c.At - a.At);
+                if (Vector3.Dot(outward, Vector3.TransformNormal(surface.Normals[first], turn)) < 0f) outward = -outward;
+                if (Vector3.Dot(outward, new Vector3(0f, 0f, Eye) - a.At) > 0f) continue;
+                Piece(a, b, c);
+
+                void Piece(Corner p, Corner q, Corner r)
+                {
+                    // Cut the piece where it passes the eye's nearest plane, then fan what is left into triangles.
+                    kept.Clear();
+                    cut[0] = p; cut[1] = q; cut[2] = r;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        Corner from = cut[k], to = cut[(k + 1) % 3];
+                        float awayFrom = Eye - from.At.Z, awayTo = Eye - to.At.Z;
+                        if (awayFrom >= Nearest) kept.Add(from);
+                        if ((awayFrom >= Nearest) != (awayTo >= Nearest)) kept.Add(Corner.Lerp(from, to, (awayFrom - Nearest) / (awayFrom - awayTo)));
+                    }
+                    for (int k = 1; k + 1 < kept.Count; k++)
+                    {
+                        Corner x = kept[0], y = kept[k], z = kept[k + 1];
+                        Vector2 Seen(Vector3 at) => new((256f + across * at.X / (Eye - at.Z)) * 320f / 512f, (224f - focal * at.Y / (Eye - at.Z)) / 2f);
+                        var points = new[] { Seen(x.At), Seen(y.At), Seen(z.At) };
+                        var colours = new[] { Shown(x.Colour, points[0]), Shown(y.Colour, points[1]), Shown(z.Colour, points[2]) };
+                        var polygon = surface.Picture.Length > 0
+                            ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth)
+                            : new PortableScreenPolygon(points, colours, Depth: depth);
+                        pieces.Add((3f * Eye - x.At.Z - y.At.Z - z.At.Z, polygon));
+                    }
+                }
+            }
+        }
+        // The retail depth-tests the cube; drawn in the screen's list order, the farther pieces go first.
+        pieces.Sort((p, q) => q.Far.CompareTo(p.Far));
+        foreach (var piece in pieces) _polygons.Add(piece.Polygon);
+        Dictionary<string, RasterImage>? fresh = null;
+        foreach (var (name, picture) in _pictures)
+            if (!_given.Contains(name)) (fresh ??= new(StringComparer.Ordinal))[name] = picture;
+        field.ShowScreenPolygons(Key, _polygons, fresh);
+        if (fresh != null) _given.UnionWith(fresh.Keys);
+
+        // A corner's light, as opaque as the still is clear at its place on the 320-by-224 screen: the fan shades the
+        // still from its centre's alpha to its corners' along each ray out to the screen's edge.
+        Vector4 Shown(Vector4 light, Vector2 at)
+        {
+            float outward = Math.Min(1f, Math.Max(MathF.Abs(at.X - 160f) / 160f, MathF.Abs(at.Y - 112f) / 112f));
+            return light with { W = 1f - (centre + (corner - centre) * outward) };
+        }
+    }
+
+    /// <summary>Takes the cube off <paramref name="field"/>.</summary>
+    public static void Hide(IPortableFieldPresentation field) => field.HideScreenPolygons(Key);
+
+    /// <summary>The light at a corner, which the screen's polygons multiply the texel by; the GS lets it brighten to 255/128.</summary>
+    private static Vector4 Lit(Vector3 normal, Vector3 diffuse)
+    {
+        var facing = normal.LengthSquared() > 0f ? Vector3.Normalize(normal) : Vector3.Zero;
+        float parallel = Lights.Sum(direction => Parallel * MathF.Max(0f, Vector3.Dot(facing, direction)));
+        return new Vector4(Vector3.Min(new Vector3(Ambient) + diffuse * parallel, new Vector3(255f / 128f)), 1f);
+    }
+
+    /// <summary>A corner of a piece: where it stands about the cube's centre, its texture coordinate and its light.</summary>
+    private readonly record struct Corner(Vector3 At, Vector2 Uv, Vector4 Colour)
+    {
+        public static Corner Lerp(Corner p, Corner q, float t) => new(Vector3.Lerp(p.At, q.At, t), Vector2.Lerp(p.Uv, q.Uv, t), Vector4.Lerp(p.Colour, q.Colour, t));
+    }
+}

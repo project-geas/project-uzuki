@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 129;
+    public const int Schema = 131;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -522,13 +522,13 @@ public sealed class RetailInstallation
                     foreach (var (id, subject, sender) in UmnMailHeaders(data.Read(UmnMailHeaderList)))
                     {
                         if (UmnMailParts(data.Read(UmnMailFile(id))) is not { } parts || parts.Tile.Length == 0) continue;
-                        var (text, tile) = parts;
+                        var (text, tile, colour) = parts;
                         File.WriteAllBytes(Path.Combine(stage, $"umn_mail_{id}.bin"), text);
                         files[$"umn_mail_{id}"] = $"umn_mail_{id}.bin";
                         if (!_host.ConvertJpegToPng(tile, UmnMailTileSize, UmnMailTileSize, Path.Combine(stage, $"umn_mail_tile_{id}.png")))
                             throw new InvalidDataException("A mail's page tile does not match the retail disc.");
                         files[$"umn_mail_tile_{id}"] = $"umn_mail_tile_{id}.png";
-                        mails.Add(string.Join('\t', id, subject, sender));
+                        mails.Add(string.Join('\t', id, subject, sender, colour.ToString("x6", System.Globalization.CultureInfo.InvariantCulture)));
                     }
                     File.WriteAllLines(Path.Combine(stage, "umn_mails.txt"), mails, System.Text.Encoding.Latin1);
                     files["umn_mails"] = "umn_mails.txt";
@@ -853,6 +853,34 @@ public sealed class RetailInstallation
                 }
                 File.WriteAllText(Path.Combine(stage, "menu_formation.txt"), formation.ToString());
                 files["menu_formation"] = "menu_formation.txt";
+                // The U.M.N.'s backdrop (UmnBgCubeInit): the cube endou/umn/cube.lex with its sheet, which the screen draws
+                // itself, from its triangles and pictures, as it draws the formation's.
+                {
+                    var cube = new System.Text.StringBuilder();
+                    var converted = RetailModel.Convert(ArxArchive.Extract(data.Read(UmnCubeModel)), normals);
+                    var sheet = new RetailSheet(ArxArchive.Extract(data.Read(UmnCubeSheet)), _host.Graphics);
+                    for (int index = 0; index < converted.Surfaces.Count; index++)
+                    {
+                        var surface = converted.Surfaces[index];
+                        string picture = surface.TextureName.Length > 0 ? $"umn_cube_{index}" : "";
+                        if (picture.Length > 0)
+                        {
+                            _host.SavePng(sheet.Picture(surface.Texture), Path.Combine(stage, picture + ".png"));
+                            files[picture] = picture + ".png";
+                        }
+                        cube.Append("cube").Append('\t').Append(picture).Append('\t').Append(string.Join(' ', new[] { surface.Diffuse.X, surface.Diffuse.Y, surface.Diffuse.Z }
+                            .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
+                        for (int vertex = 0; vertex < surface.Vertices.Count; vertex++)
+                        {
+                            var (at, normal, uv) = (surface.Vertices[vertex], surface.Normals[vertex], surface.Uv[vertex]);
+                            cube.Append('\t').Append(string.Join(' ', new[] { at.X, at.Y, at.Z, normal.X, normal.Y, normal.Z, uv.X, uv.Y }
+                                .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
+                        }
+                        cube.Append('\n');
+                    }
+                    File.WriteAllText(Path.Combine(stage, "umn_cube.txt"), cube.ToString());
+                    files["umn_cube"] = "umn_cube.txt";
+                }
 
                 progress("Translating the game's stage scripts…");
                 Directory.CreateDirectory(Path.Combine(stage, "script"));
@@ -1515,6 +1543,9 @@ public sealed class RetailInstallation
     /// <summary>The U.M.N.'s mail headers, a record a mail.</summary>
     public const string UmnMailHeaderList = "umn/header.lst";
 
+    /// <summary>The U.M.N.'s backdrop, a cube the screen stands inside, and its sheet (UmnFirstLoad).</summary>
+    public const string UmnCubeModel = "endou/umn/cube.lex", UmnCubeSheet = "endou/umn/cube.xtx";
+
     /// <summary>How many pictures sprite table 0x14 (0x36cb50) cuts from the U.M.N.'s sheet, and the size of the tile a mail's page is filled with.</summary>
     public const int UmnSprites = 20, UmnMailTileSize = 48;
 
@@ -1567,10 +1598,12 @@ public sealed class RetailInstallation
     }
 
     /// <summary>
-    /// A mail's text and its picture: a <c>UML</c> file holds a 0x60-byte header (the text's length at 0x20), the text in the
-    /// printer's codes, and after it the 48-by-48 JPEG tile its page is filled with (the dark green dot grid). The text is null when the file is not a mail.
+    /// A mail's text, its picture and the colour its picture is drawn in: a <c>UML</c> file holds a 0x60-byte header (the
+    /// colour at 4 as red, green and blue, 0x80 the texel as it is, which tyaUmlDispType3Sub0 draws the tile with; the
+    /// text's length at 0x20), the text in the printer's codes, and after it the 48-by-48 JPEG tile its page is filled with
+    /// (the dark green dot grid). The text is null when the file is not a mail.
     /// </summary>
-    public static (byte[] Text, byte[] Tile)? UmnMailParts(byte[] file)
+    public static (byte[] Text, byte[] Tile, int Colour)? UmnMailParts(byte[] file)
     {
         if (file.Length < 0x60 || file[0] != 'U' || file[1] != 'M' || file[2] != 'L') return null;
         int length = BitConverter.ToInt32(file, 0x20);
@@ -1579,7 +1612,7 @@ public sealed class RetailInstallation
         int jpeg = -1;
         for (int at = 0x60 + length; at + 1 < file.Length; at++)
             if (file[at] == 0xff && file[at + 1] == 0xd8) { jpeg = at; break; }
-        return (text, jpeg < 0 ? Array.Empty<byte>() : file[jpeg..]);
+        return (text, jpeg < 0 ? Array.Empty<byte>() : file[jpeg..], file[4] << 16 | file[5] << 8 | file[6]);
     }
 
     /// <summary>

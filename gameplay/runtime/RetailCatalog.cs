@@ -516,16 +516,17 @@ public sealed class RetailCatalog : IDisposable
 
     private byte[]? _itemBoxes;
 
-    /// <summary>A mail as the U.M.N. shows it: its subject, its sender and its text in the retail printer's codes.</summary>
-    public sealed record UmnMail(int Id, string Subject, string Sender, byte[] Text);
+    /// <summary>A mail as the U.M.N. shows it: its subject, its sender, its text in the retail printer's codes and the colour its page tile is drawn in (0xRRGGBB, 0x80 the texel as it is).</summary>
+    public sealed record UmnMail(int Id, string Subject, string Sender, byte[] Text, int TileColour);
 
     /// <summary>Mail <paramref name="id"/>, or null when the installation has no such mail.</summary>
     public UmnMail? Mail(int id)
     {
         if (InstalledPath("umn_mails") is not { } list || InstalledPath($"umn_mail_{id}") is not { } text) return null;
         foreach (string line in File.ReadLines(list, System.Text.Encoding.Latin1))
-            if (line.Split('\t') is { Length: >= 3 } parts && parts[0] == id.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                return new UmnMail(id, parts[1], parts[2], File.ReadAllBytes(text));
+            if (line.Split('\t') is { Length: >= 4 } parts && parts[0] == id.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                return new UmnMail(id, parts[1], parts[2], File.ReadAllBytes(text),
+                    int.Parse(parts[3], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture));
         return null;
     }
 
@@ -561,7 +562,13 @@ public sealed class RetailCatalog : IDisposable
     }
 
     /// <summary>The main menu's formation cube's surfaces (its floor's and its marker's), or null when none are installed.</summary>
-    public RetailMenuFormation.Surface[]? FormationSurfaces() => InstalledPath("menu_formation") is { } path
+    public RetailMenuFormation.Surface[]? FormationSurfaces() => Surfaces("menu_formation");
+
+    /// <summary>The U.M.N.'s backdrop cube's surfaces, or null when none are installed.</summary>
+    public RetailMenuFormation.Surface[]? UmnCubeSurfaces() => Surfaces("umn_cube");
+
+    /// <summary>A model the menus draw themselves, installed as a line a surface: its part, picture, diffuse share and triangles' corners.</summary>
+    private RetailMenuFormation.Surface[]? Surfaces(string name) => InstalledPath(name) is { } path
         ? File.ReadAllLines(path).Where(line => line.Length > 0).Select(line =>
         {
             var fields = line.Split('\t');
