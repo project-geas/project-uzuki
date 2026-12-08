@@ -14,6 +14,19 @@ namespace Wol.Games.Saga.Runtime;
 /// turn about each axis (xglFRand) and turns 0.001 radians further about each every frame, turned about x, then y, then
 /// z. It is lit by an ambient light of 1 and three parallel lights of 0.8 (the table at 0xa11e60: the ambient at
 /// 0xa11e60, the three colours at 0xa11e80, 0xa11e90 and 0xa11ea0, the directions at 0xa11eb0, 0xa11ec0 and 0xa11ed0).
+/// The directions are taken as the table holds them, (1, 1, 0.5), (-1, 1, 0) and (0, 1, -1), and not made unit vectors:
+/// the actors' own table holds unit vectors, which the renderer makes unit itself, while this one is written out as the
+/// lights are meant to weigh. The longplay's backdrop measures at the weight these give: its blue field stands at
+/// (13, 59, 110), which is the cube's own picture (3, 31, 58) at the light of about 1.9, where unit vectors would leave
+/// it at 1.55 and the field at (4, 46, 86).
+/// <para>
+/// The cube's material draws it a second time over the first (nmlPacketAddReflectParam): with the picture the material
+/// reflects, a window of the cube's own sheet half as wide as the cube's own picture and with a palette of its own,
+/// which is added over the cube in the material's share of it (0.35, the share the material names; the model's fitted
+/// share is for a pass that reflects the picture it draws with, which this one does not). Its texture coordinates are
+/// the cube's own, folded into that window, so the picture repeats twice as often over the cube as the cube's own does:
+/// the longplay's backdrop shows its bright patches scattered over the blue field (3432 s), where our cube showed none.
+/// </para>
 /// <para>
 /// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
 /// a fan from the screen's centre to its corners and fades out: the centre's alpha starts at 0x80 and loses 8 a frame,
@@ -29,7 +42,7 @@ public sealed class RetailUmnCube
     private const float Nearest = 0.05f;
 
 
-    private static readonly Vector3[] Lights = { Vector3.Normalize(new(1f, 1f, 0.5f)), Vector3.Normalize(new(-1f, 1f, 0f)), Vector3.Normalize(new(0f, 1f, -1f)) };
+    private static readonly Vector3[] Lights = { new(1f, 1f, 0.5f), new(-1f, 1f, 0f), new(0f, 1f, -1f) };
 
     private readonly RetailMenuFormation.Surface[] _surfaces;
     private readonly Dictionary<string, RasterImage> _pictures = new(StringComparer.Ordinal);
@@ -45,7 +58,7 @@ public sealed class RetailUmnCube
     public RetailUmnCube(RetailMenuFormation.Surface[] surfaces, IReadOnlyDictionary<string, RasterImage> loaded, Func<string, bool> installed, Func<string, RasterImage> loadImage, Random dice)
     {
         _surfaces = surfaces;
-        foreach (string picture in surfaces.Select(surface => surface.Picture).Where(picture => picture.Length > 0).Distinct())
+        foreach (string picture in surfaces.SelectMany(surface => new[] { surface.Picture, surface.Reflection }).Where(picture => picture.Length > 0).Distinct())
             if (loaded.TryGetValue(picture, out var image)) _pictures[picture] = image;
             else if (installed(picture)) _pictures[picture] = loadImage(picture);
         _turn = new Vector3(dice.NextSingle(), dice.NextSingle(), dice.NextSingle());
@@ -78,11 +91,22 @@ public sealed class RetailUmnCube
             float depth = sight.Depth;
             float focal = 224f / MathF.Tan(sight.FieldOfView / 2f), across = focal * 512f / (448f * 4f / 3f);
             var pieces = new List<(float Far, PortableScreenPolygon Polygon)>();
+            var lamps = new List<PortableScreenPolygon>();
             var cut = new Corner[3];
             var kept = new List<Corner>(8);
             foreach (var surface in _surfaces)
             {
                 if (surface.Picture.Length > 0 && !_pictures.ContainsKey(surface.Picture)) continue;
+                // The picture the material reflects, and the scale its window takes of the cube's own: the reflected
+                // window is half as wide as the cube's own picture, so the picture repeats twice as often over the cube.
+                RasterImage? lamp = null;
+                var scale = Vector2.Zero;
+                if (surface.Reflection.Length > 0 && surface.ReflectionStrength > 0f
+                    && _pictures.TryGetValue(surface.Reflection, out var reflected) && _pictures.TryGetValue(surface.Picture, out var drawn))
+                {
+                    lamp = reflected;
+                    scale = new Vector2((float)drawn.Width / reflected.Width, (float)drawn.Height / reflected.Height);
+                }
                 for (int first = 0; first + 2 < surface.Points.Length; first += 3)
                 {
                     // Each corner stands in the camera's view: x right, y up, −z ahead.
@@ -142,6 +166,15 @@ public sealed class RetailUmnCube
                                 ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth)
                                 : new PortableScreenPolygon(points, colours, Depth: depth);
                             pieces.Add((far, polygon));
+                            if (lamp is not null)
+                            {
+                                // The reflected picture, added over the cube: the cube's own texture coordinates, folded
+                                // into the window the material's clamp names, and the material's share of the picture.
+                                float share = surface.ReflectionStrength;
+                                var lit = new[] { Reflected(x.Colour, points[0], share), Reflected(y.Colour, points[1], share), Reflected(z.Colour, points[2], share) };
+                                lamps.Add(new PortableScreenPolygon(points, lit, new[] { Folded(x.Uv, scale), Folded(y.Uv, scale), Folded(z.Uv, scale) },
+                                    surface.Reflection, Blend: "add", Depth: depth));
+                            }
                         }
                     }
                 }
@@ -149,6 +182,8 @@ public sealed class RetailUmnCube
             // The retail depth-tests the cube; drawn in the screen's list order, the farther pieces go first.
             pieces.Sort((p, q) => q.Far.CompareTo(p.Far));
             foreach (var piece in pieces) _polygons.Add(piece.Polygon);
+            // The reflected picture is added over the cube, and over the closer sight's cube with it.
+            foreach (var lamp in lamps) _polygons.Add(lamp);
         }
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var (name, picture) in _pictures)
@@ -162,6 +197,16 @@ public sealed class RetailUmnCube
         {
             float outward = Math.Min(1f, Math.Max(MathF.Abs(at.X - 160f) / 160f, MathF.Abs(at.Y - 112f) / 112f));
             return light with { W = 1f - (centre + (corner - centre) * outward) };
+        }
+
+        /// <summary>The reflected picture's own colour: the material's share of it, over the still's fade.</summary>
+        Vector4 Reflected(Vector4 light, Vector2 at, float share) => new(share, share, share, Shown(light, at).W);
+
+        /// <summary>A texture coordinate folded into the reflected window: the cube's own, at the window's scale.</summary>
+        static Vector2 Folded(Vector2 uv, Vector2 scale)
+        {
+            float u = uv.X * scale.X, v = uv.Y * scale.Y;
+            return new Vector2(u - MathF.Floor(u), v - MathF.Floor(v));
         }
     }
 

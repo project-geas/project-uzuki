@@ -19,9 +19,10 @@ public sealed class RetailMenuFormation
 {
     /// <summary>
     /// A surface of the cage's floor or of its marker: its part, its picture ("" for none), its material's diffuse share
-    /// (which colours the parallel lights) and its triangles' corners.
+    /// (which colours the parallel lights) and its triangles' corners. The U.M.N.'s cube also names the picture its
+    /// material reflects and the share of it the material adds.
     /// </summary>
-    public sealed record Surface(string Part, string Picture, Vector3 Diffuse, Vector3[] Points, Vector3[] Normals, Vector2[] Uvs);
+    public sealed record Surface(string Part, string Picture, Vector3 Diffuse, Vector3[] Points, Vector3[] Normals, Vector2[] Uvs, string Reflection, float ReflectionStrength);
 
     private const float Scale = 0.077f, Eye = 4f, Field = 0.078f, Cell = 0.1875f;
 

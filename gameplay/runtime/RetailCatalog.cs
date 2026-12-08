@@ -573,17 +573,22 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>The U.M.N.'s backdrop cube's surfaces, or null when none are installed.</summary>
     public RetailMenuFormation.Surface[]? UmnCubeSurfaces() => Surfaces("umn_cube");
 
-    /// <summary>A model the menus draw themselves, installed as a line a surface: its part, picture, diffuse share and triangles' corners.</summary>
+    /// <summary>A model the menus draw themselves, installed as a line a surface: its part, picture, diffuse share and triangles' corners, and the picture the material reflects with the share of it the material adds.</summary>
     private RetailMenuFormation.Surface[]? Surfaces(string name) => InstalledPath(name) is { } path
         ? File.ReadAllLines(path).Where(line => line.Length > 0).Select(line =>
         {
             var fields = line.Split('\t');
             var diffuse = fields[2].Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray();
-            var corners = fields.Skip(3).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            // A line ends with the picture the surface reflects and the share of it the material adds; the corners are
+            // the fields between the diffuse share and those two.
+            var corners = fields.Skip(3).Take(fields.Length - 5).Select(corner => corner.Split(' ').Select(value => float.Parse(value, CultureInfo.InvariantCulture)).ToArray()).ToArray();
+            string reflection = fields[fields.Length - 2];
+            float strength = float.Parse(fields[fields.Length - 1], CultureInfo.InvariantCulture);
             return new RetailMenuFormation.Surface(fields[0], fields[1], new System.Numerics.Vector3(diffuse[0], diffuse[1], diffuse[2]),
                 corners.Select(c => new System.Numerics.Vector3(c[0], c[1], c[2])).ToArray(),
                 corners.Select(c => new System.Numerics.Vector3(c[3], c[4], c[5])).ToArray(),
-                corners.Select(c => new System.Numerics.Vector2(c[6], c[7])).ToArray());
+                corners.Select(c => new System.Numerics.Vector2(c[6], c[7])).ToArray(),
+                reflection, strength);
         }).ToArray()
         : null;
 
