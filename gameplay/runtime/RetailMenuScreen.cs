@@ -257,8 +257,8 @@ public sealed class RetailMenuScreen
         // WindowDXMain shades the inside with its ribbon (eRibbon type 1 at +0x110): a strip of six corners, the left two
         // and those a tenth across (0x20 0x0f 0x0a) at alpha 0x30 along the top and 0 along the foot, the right two
         // (0x20 0x34 0x40) at alpha 0x60, drawn as triangles (left top, left foot, tenth top), (left foot, tenth top, tenth
-        // foot), (tenth top, tenth foot, right top), (tenth foot, right top, right foot). It is mixed over the fill as the
-        // screen layer mixes: the layer's display mixing reads the screen as it was before any of its quads.
+        // foot), (tenth top, tenth foot, right top), (tenth foot, right top, right foot), mixed over the fill in display
+        // values.
         Vector4 warm = new(0x20 / 255f, 0x0f / 255f, 0x0a / 255f, 0x30 / 128f), warmFoot = warm with { W = 0f }, blue = new(0x20 / 255f, 0x34 / 255f, 0x40 / 255f, 0x60 / 128f);
         float left = x + 3, tenth = left + inner / 10f, right = left + inner;
         const float Cell = 16f;
@@ -279,7 +279,7 @@ public sealed class RetailMenuScreen
                         ? warm * (1f - u - v) + warmFoot * v + blue * u
                         : warmFoot * (1f - u) + blue * (u + v - 1f) + blue * (1f - v);
                 }
-                if (tone.W > 0f) Quad("", across, y + 3 + down, columns, rows, tone);
+                if (tone.W > 0f) Quad("", across, y + 3 + down, columns, rows, tone, blend: "display");
             }
         }
     }

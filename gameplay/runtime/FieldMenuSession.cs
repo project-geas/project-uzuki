@@ -1310,9 +1310,8 @@ public sealed class FieldMenuSession
     /// (0x27a108) dresses from the menus' second sheet (sprite table 11): the band
     /// (0xb01) stretched from x + 24 to x + 536 and 5 over the window to 2 into it, fading from alpha 0x80 at its left to
     /// 0x20 at its right; then, held inside the window's frame, the bar (0xb02) at x + 24, 3 down, fading from 0x80 at its
-    /// top to 0x20 at its foot, and the grid (0xb00) at 127, 51 over the window's foot at 0x20. The window is mixed with
-    /// the scene in display values, as the PS2 mixes; its dressing is mixed over it as the screen layer mixes, since the
-    /// layer's display mixing reads the screen as it was before any of its quads. The menus' own window
+    /// top to 0x20 at its foot, and the grid (0xb00) at 127, 51 over the window's foot at 0x20; all mixed in display
+    /// values, as the PS2 mixes. The menus' own window
     /// stands from 380 to 436, the Save screen's where each of its steps puts it.
     /// </summary>
     private static Vector2 HelpPanel(RetailMenuScreen screen, string text, float top = 380, float bottom = 436)
@@ -1325,14 +1324,14 @@ public sealed class FieldMenuSession
         const float BandFrom = X + 24, BandWidth = 512, Column = 16;
         for (float column = 0; column < BandWidth; column += Column)
             screen.Quad("menu_help_band", BandFrom + column, y - 5, Column, 7, Alpha(0x80 + (0x20 - 0x80) * (column + Column / 2) / BandWidth),
-                new Vector4(column / BandWidth, 0f, Column / BandWidth, 1f));
+                new Vector4(column / BandWidth, 0f, Column / BandWidth, 1f), "display");
         var clip = screen.Clip;
         screen.Clip = new Vector4(X + 3, y + 3, Width - 6, height - 6);
         // The bar's alpha runs down it: a screen line (two of the frame's rows) at a time.
         for (float row = 0; row < 72; row += 2)
             screen.Quad("menu_help_bar", X + 24, y + 3 + row, 10, 2, Alpha(0x80 + (0x20 - 0x80) * (row + 1) / 72f),
-                new Vector4(0f, row / 72f, 1f, 2f / 72f));
-        screen.Quad("menu_help_grid", 127, y + height - 51, 384, 48, Alpha(0x20));
+                new Vector4(0f, row / 72f, 1f, 2f / 72f), "display");
+        screen.Quad("menu_help_grid", 127, y + height - 51, 384, 48, Alpha(0x20), blend: "display");
         screen.Clip = clip;
         return screen.Text(text, 19, top + 6, edged: true, width: 480, pitch: 25);
     }
