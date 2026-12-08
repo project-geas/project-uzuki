@@ -141,7 +141,10 @@ public sealed class FieldMenuSession
     public bool MailOpen => MenuOpen && _mail != null;
 
     /// <summary>The frames since the U.M.N.'s mail screen opened.</summary>
-    public int MailFrames => _frame;
+    /// <summary>The frames since the mail screen last opened: the U.M.N. opening, or the talk handing back to the mail.</summary>
+    public int MailFrames => _frame - _mailFrom;
+
+    private int _mailFrom;
 
     /// <summary>The installation's Procurator talks by number, for the talks a mail leads to.</summary>
     public Func<int, IReadOnlyList<(string Speaker, string Text)>?>? Talks { get; set; }
@@ -195,7 +198,9 @@ public sealed class FieldMenuSession
         else at = new Vector3(Math.Min(1.5f, at.X + 0.02f), Math.Min(0f, at.Y + 0.01f), at.Z);
         RabbitAt = at;
         RabbitTurn = Math.Max(-MathF.PI / 4f, RabbitTurn - 0.01f);
-        if (_talk != null) RabbitSize = Math.Max(0.5f, RabbitSize - 0.01f);
+        // It grows to its full size on the mail screen from nothing (its actor's size starts cleared), and from half after
+        // the talk.
+        RabbitSize = _talk != null ? Math.Max(0.5f, RabbitSize - 0.01f) : Math.Min(1f, RabbitSize + 0.01f);
     }
 
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
@@ -294,7 +299,8 @@ public sealed class FieldMenuSession
         _umnTurn = Vector3.Zero;
         RabbitAt = Vector3.Zero;
         RabbitTurn = 0f;
-        RabbitSize = 1f;
+        RabbitSize = 0f;
+        _mailFrom = 0;
         state.ReadMail(mail.Id);
     }
 
@@ -700,7 +706,13 @@ public sealed class FieldMenuSession
         {
             if (_talkTyped < Letters(_talk[_talkPage].Text)) return;
             if (++_talkPage < _talk.Count) { _talkTyped = 0; return; }
-            CloseMenu();
+            // After its last page the U.M.N. goes back to the mail (UmnProcuratorMail again): the camera to the mail's
+            // place, the Procurator fading in again as it grows back to its size, and the page opening at its top.
+            _talk = null;
+            _umnEye = MailEye;
+            _umnTurn = Vector3.Zero;
+            _mailTop = 0;
+            _mailFrom = _frame;
             return;
         }
         if (MenuOpen && _save != SaveStep.None)
@@ -987,7 +999,7 @@ public sealed class FieldMenuSession
             {
                 string tile = $"umn_mail_tile_{_mail.Id}";
                 if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
-                MailWindows(screen, _mail, tile, frame / 2);
+                MailWindows(screen, _mail, tile, (frame - _mailFrom) / 2);
             }
             // The U.M.N. stands inside its turning cube in place of the menus' background, over the field's still.
             if (UmnCubeSurfaces != null)

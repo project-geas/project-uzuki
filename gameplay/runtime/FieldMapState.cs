@@ -1326,7 +1326,7 @@ public sealed class FieldMapState
         var placed = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size) * System.Numerics.Matrix4x4.CreateTranslation(at) * view;
         float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
         var seen = placed.Translation with { Z = placed.Translation.Z * wider };
-        if (seen.Z >= -0.01f) { _portableField.SetActorVisible(_umnModel, false); return; }
+        if (seen.Z >= -0.01f || size <= 0.001f) { _portableField.SetActorVisible(_umnModel, false); return; }
         float shrink = CameraNear * 1.4f / -seen.Z;
         var frame = placed with { M41 = 0f, M42 = 0f, M43 = 0f } * System.Numerics.Matrix4x4.CreateScale(shrink);
         _portableField.SetActorBasisTransform(_umnModel, seen * shrink, frame);
