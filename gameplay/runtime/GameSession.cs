@@ -253,6 +253,9 @@ public sealed class GameSession : IDisposable
             // The U.M.N.'s Procurator stands behind its mail screen.
             if (FieldMenu.MailOpen) _field.ShowUmnModel(FieldMenu.UmnView, FieldMenu.RabbitAt, FieldMenu.RabbitTurn, FieldMenu.RabbitSize, FieldMenuSession.UmnField, FieldMenu.MailFrames);
             else _field.HideUmnModel();
+            if (FieldMenu.Talking && FieldMenu.ShionShown > 0f && _catalog.BattleModels() is { Length: > 3 } party)
+                _field.ShowUmnShion(party[3], FieldMenu.UmnView, FieldMenu.ShionAt, FieldMenu.ShionTurn, FieldMenuSession.ShionSize, FieldMenuSession.UmnField, FieldMenu.ShionShown);
+            else _field.HideUmnShion();
         }
         if (_movie is not { } movie || _paused) return;
         // Clamp per-frame delta so a synchronous scene/movie load spike cannot fast-forward the movie.

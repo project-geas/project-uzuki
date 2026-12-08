@@ -1321,15 +1321,7 @@ public sealed class FieldMapState
                 SyncRig(id, rig);
             }
         }
-        // Held in the camera's frame as the Characters screen's model is: where the U.M.N.'s view shows it, shrunk toward
-        // the eye so it stands in front of the cube, and set as much farther as the field's view is narrower.
-        var placed = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size) * System.Numerics.Matrix4x4.CreateTranslation(at) * view;
-        float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
-        var seen = placed.Translation with { Z = placed.Translation.Z * wider };
-        if (seen.Z >= -0.01f || size <= 0.001f) { _portableField.SetActorVisible(_umnModel, false); return; }
-        float shrink = CameraNear * 1.4f / -seen.Z;
-        var frame = placed with { M41 = 0f, M42 = 0f, M43 = 0f } * System.Numerics.Matrix4x4.CreateScale(shrink);
-        _portableField.SetActorBasisTransform(_umnModel, seen * shrink, frame);
+        if (!PlaceUmnActor(_umnModel, view, at, turn, size, fieldOfView)) { _portableField.SetActorVisible(_umnModel, false); return; }
         var ahead = Vector3.Normalize(_portableField.CameraTarget - _portableField.CameraEye);
         var right = Vector3.Normalize(Vector3.Cross(ahead, Vector3.UnitY));
         var up = Vector3.Cross(right, ahead);
@@ -1356,9 +1348,77 @@ public sealed class FieldMapState
         _portableField.SetActorVisible(_umnModel, shown > 0f);
     }
 
+    /// <summary>
+    /// Holds a U.M.N. actor in the camera's frame as the Characters screen's model is: where the U.M.N.'s view shows it,
+    /// shrunk toward the eye so it stands in front of the cube, and set as much farther as the field's view is narrower.
+    /// False when it stands behind the eye or has no size.
+    /// </summary>
+    private bool PlaceUmnActor(string id, System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView)
+    {
+        // The place is the retail's, y down.
+        var placed = System.Numerics.Matrix4x4.CreateRotationY(turn) * System.Numerics.Matrix4x4.CreateScale(size) * System.Numerics.Matrix4x4.CreateTranslation(at with { Y = -at.Y }) * view;
+        float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
+        var seen = placed.Translation with { Z = placed.Translation.Z * wider };
+        if (seen.Z >= -0.01f || size <= 0.001f) return false;
+        float shrink = CameraNear * 1.4f / -seen.Z;
+        var frame = placed with { M41 = 0f, M42 = 0f, M43 = 0f } * System.Numerics.Matrix4x4.CreateScale(shrink);
+        _portableField!.SetActorBasisTransform(id, seen * shrink, frame);
+        // Its face follows it in the camera's frame.
+        _cameraFrames[id] = frame with { M41 = seen.X * shrink, M42 = seen.Y * shrink, M43 = seen.Z * shrink };
+        return true;
+    }
+
+    /// <summary>
+    /// Shion in the U.M.N.'s talk (MenuModelCreate 3, her battle model <paramref name="model"/>), standing at
+    /// <paramref name="at"/> in the menu's motion for her, lit as the Procurator is and as opaque as <paramref name="shown"/>.
+    /// </summary>
+    public void ShowUmnShion(string model, System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView, float shown)
+    {
+        if (_portableField == null || _umnModel == null) return;
+        if (_umnShion == null)
+        {
+            int before = _battleActors.Count;
+            if (AddBattleActor(model, Vector3.Zero, System.Numerics.Matrix4x4.Identity, lightSet: UmnLightSet) is not { } id) return;
+            _umnShion = id;
+            _battleUnits.Add(null);
+            foreach (string actor in _battleActors.Skip(before)) _portableField.SetActorCameraSpace(actor, true);
+            if (_rigs.TryGetValue(id, out var rig) && _catalog?.MotionPack(RetailInstallation.MenuMotions) is { } bytes
+                && new RetailMotion.Pack(bytes) is var menu
+                && MenuMotionOf.Where(motion => motion < menu.Count && menu.Motions[motion] is { } fits && RetailJoint.SkeletonMatches(fits.Name, rig.Skeleton))
+                    .Select(motion => menu.Motions[motion]).FirstOrDefault() is { } curve)
+            {
+                rig.Play(curve, -1, -1, 1f, loop: true);
+                SyncRig(id, rig);
+            }
+        }
+        bool visible = shown > 0f && PlaceUmnActor(_umnShion, view, at, turn, size, fieldOfView);
+        _portableField.SetActorVisible(_umnShion, visible);
+        _portableField.SetActorColour(_umnShion, new System.Numerics.Vector4(1f, 1f, 1f, shown));
+        foreach (var (member, face) in _faceLinks)
+            if (member == _umnShion) { _portableField.SetActorColour(face, new System.Numerics.Vector4(1f, 1f, 1f, shown)); _portableField.SetActorVisible(face, visible); }
+    }
+
+    /// <summary>Takes Shion out of the U.M.N.</summary>
+    public void HideUmnShion()
+    {
+        if (_umnShion is not { } id || _portableField == null) return;
+        var leaving = _faceLinks.Where(link => link.Item1 == id).Select(link => link.Item2).Append(id).ToList();
+        _faceLinks.RemoveAll(link => leaving.Contains(link.Item1));
+        foreach (string actor in leaving)
+        {
+            _rigs.Remove(actor);
+            _portableField.RemoveActor(actor);
+            _battleActors.Remove(actor);
+        }
+        _umnShion = null;
+    }
+
+    private string? _umnShion;
+
     /// <summary>Takes the U.M.N.'s Procurator away.</summary>
     public void HideUmnModel()
     {
+        HideUmnShion();
         if (_umnModel is not { } id || _portableField == null) return;
         _rigs.Remove(id);
         _portableField.RemoveActor(id);

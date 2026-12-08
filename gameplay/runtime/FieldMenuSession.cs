@@ -195,6 +195,15 @@ public sealed class FieldMenuSession
     public float RabbitTurn { get; private set; }
     public float RabbitSize { get; private set; } = 1f;
 
+    /// <summary>
+    /// How opaque Shion stands in the talk, and her place, turn and size: 2.5 ahead of the Procurator along its turn,
+    /// turned a quarter round from it, at half size (UmnProcuratorManzai2: 0xa12160, 0xa12170).
+    /// </summary>
+    public float ShionShown { get; private set; }
+    public Vector3 ShionAt => RabbitAt + Vector3.Transform(new Vector3(0f, 0f, 2.5f), Matrix4x4.CreateRotationY(RabbitTurn));
+    public float ShionTurn => MathF.PI / 2f - RabbitTurn;
+    public const float ShionSize = 0.5f;
+
     private void StepRabbit()
     {
         var at = RabbitAt;
@@ -205,6 +214,10 @@ public sealed class FieldMenuSession
         // It grows to its full size on the mail screen from nothing (its actor's size starts cleared), and from half after
         // the talk.
         RabbitSize = _talk != null ? Math.Max(0.5f, RabbitSize - 0.01f) : Math.Min(1f, RabbitSize + 0.01f);
+        // Shion stands beside it in the talk once it has reached its place (UmnProcuratorManzai2: 0.2 more opaque each
+        // frame once the Procurator's state is 2 or more).
+        bool placed = _talk != null && RabbitAt.X >= 1.5f && RabbitAt.Y >= 0f && RabbitSize <= 0.5f && RabbitTurn <= -MathF.PI / 4f;
+        ShionShown = placed ? Math.Min(1f, ShionShown + 0.2f) : _talk != null ? ShionShown : 0f;
     }
 
     /// <summary>The face each character shows on a save (line n − 1 for character n): menu_save_face_n's n, as MenuFaceEpidGet names it.</summary>
