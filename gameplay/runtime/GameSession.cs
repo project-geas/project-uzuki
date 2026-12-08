@@ -137,6 +137,7 @@ public sealed class GameSession : IDisposable
         FieldMenu.TechMenu = _catalog.TechMenu();
         FieldMenu.CharsMenu = _catalog.CharsMenu();
         FieldMenu.SaveMenu = _catalog.SaveMenu();
+        FieldMenu.Mails = _catalog.Mail;
         FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
@@ -228,6 +229,16 @@ public sealed class GameSession : IDisposable
                 Sound(_catalog.SoundPauseWav, "pause");
                 SetFieldOverlay(true);
                 FieldMenu.OpenSave(_field.State, _field.Place?.Id ?? 0, _field.Place?.Map ?? "");
+            }
+        }
+        // The script's mailExec opens the U.M.N. on the newest mail; the field waits under it.
+        if (_field.MailRequested)
+        {
+            _field.MailRequested = false;
+            if (Stage == GameStage.Field && !FieldMenu.MenuOpen)
+            {
+                SetFieldOverlay(true);
+                FieldMenu.OpenMail(_field.State, _field.Place?.Id ?? 0, _field.Place?.Map ?? "");
             }
         }
         if (_field.Presentation is { } menuField && _field.ImageLoader is { } menuImages)

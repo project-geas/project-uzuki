@@ -36,7 +36,45 @@ public sealed class RetailMenuScreen
         yield return "menu_formation_marker";
         for (int tile = 0; tile < 3; tile++) yield return $"ether_tile_{tile}";
         yield return "ether_cursor";
+        for (int sprite = 0; sprite < UmnSprites; sprite++) yield return $"umn_sprite_{sprite}";
         yield return FontPicture;
+    }
+
+    /// <summary>How many pictures the installer cuts from the U.M.N.'s sheet (sprite table 0x14).</summary>
+    public const int UmnSprites = 20;
+
+    /// <summary>
+    /// Prints <paramref name="text"/>'s bytes <paramref name="from"/> to <paramref name="to"/> in the retail printer's
+    /// codes (xglFontFlushCore) on a fixed pitch, as the U.M.N. prints its mails: an ASCII letter takes one
+    /// <paramref name="pitch"/> and stands centred in it, a two-byte full-width glyph takes two. 0x0b sets white, 0x0c
+    /// the colour of its three bytes (0x80 the letters' own), 0x0d, 0x19 and 0x1e skip their byte, 0x15 its counted bytes
+    /// and the rest below 0x20 nothing; with <paramref name="draw"/> false it only follows the colours. Returns the colour the line ends in, which the next line starts in.
+    /// </summary>
+    public Vector4 CodedLine(byte[] text, int from, int to, float x, float y, float pitch, Vector4 colour, bool draw = true)
+    {
+        if (_font == null || !_pictures.TryGetValue(FontPicture, out var atlas)) return colour;
+        static float Channel(byte value) => Math.Min(1f, value * 2 / 255f);
+        float at = x;
+        for (int i = from; i < to; i++)
+        {
+            byte c = text[i];
+            if (c == 0x0b) { colour = White; continue; }
+            if (c == 0x0c && i + 3 < to) { colour = new Vector4(Channel(text[i + 1]), Channel(text[i + 2]), Channel(text[i + 3]), 1f); i += 3; continue; }
+            if (c is 0x0d or 0x19 or 0x1e) { i++; continue; }
+            if (c == 0x15 && i + 1 < to) { i += 1 + text[i + 1]; continue; }
+            if (c < 0x20) continue;
+            bool wide = c >= 0x80 && i + 1 < to;
+            int glyph = wide ? _font.GlyphOfCode(c << 8 | text[++i]) : _font.GlyphOf((char)c);
+            float cell = wide ? 2 * pitch : pitch;
+            if (glyph >= 0 && draw)
+            {
+                var (sx, sy, sw, sh) = _font.GlyphRect(glyph);
+                var uv = new Vector4(sx / (float)atlas.Width, sy / (float)atlas.Height, sw / (float)atlas.Width, sh / (float)atlas.Height);
+                Quad(FontPicture, wide ? at : at + (cell - sw) / 2f, y, sw, sh, colour, uv);
+            }
+            at += cell;
+        }
+        return colour;
     }
 
     /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>

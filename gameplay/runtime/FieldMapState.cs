@@ -3563,6 +3563,9 @@ public sealed class FieldMapState
     /// </summary>
     public bool SavePointUsed { get; set; }
 
+    /// <summary>Whether the script asked for the U.M.N.'s mail screen (<c>Runtime.mailExec</c>).</summary>
+    public bool MailRequested { get; set; }
+
     /// <summary>Whether the player stands within reach of a save point.</summary>
     private bool NearSavePoint()
     {
@@ -5665,8 +5668,8 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.charAllRecovery()V"] = (_, _) => State.RecoverAll(),
             ["xeno/util/Runtime.battleChangeParty(I)V"] = (_, call) => State.SetBattleParty(call.Ints[0]),
             ["xeno/util/Runtime.etherTecSet(I)V"] = (_, call) => State.UnlockEtherTec(call.Ints[0]),
-            // mailExec opens the U.M.N. on its mail screen (UmnMailMain); that screen is not made yet.
-            ["xeno/util/Runtime.mailExec(I)V"] = (_, _) => { },
+            // mailExec opens the U.M.N. on its mail screen (UmnMailMain), which holds the script until it closes.
+            ["xeno/util/Runtime.mailExec(I)V"] = (_, _) => MailRequested = true,
             ["xeno/util/Runtime.mailFlag(I)I"] = (_, call) =>
             {
                 call.Int = State.MailFlag(call.Ints[0]);
