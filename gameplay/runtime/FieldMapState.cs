@@ -1367,12 +1367,18 @@ public sealed class FieldMapState
             navel = _rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? rig.WorldPose(0).Origin : Vector3.Zero;
             _umnNavels[id] = navel;
         }
-        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y })) * view;
+        // Its navel stays where the model was first drawn, at the place plus its own navel, so the model turns and
+        // grows about it and its root stands at P − R·S·P from the place (MenuModelNavelMove). The matrices are
+        // row-vector, as the engine reads them: the model is turned first, then set at the place, then seen.
+        var placed = turned * System.Numerics.Matrix4x4.CreateTranslation(navel - Vector3.Transform(navel, turned) + (at with { Y = -at.Y }))
+            * view;
         float wider = MathF.Tan(fieldOfView / 2f) / MathF.Tan(Math.Clamp(_shownField, 1f, 179f) * MathF.PI / 360f);
         var seen = placed.Translation with { Z = placed.Translation.Z * wider };
         if (seen.Z >= -0.01f || size <= 0.001f) return false;
         float shrink = CameraNear * 1.4f / -seen.Z;
         var frame = placed with { M41 = 0f, M42 = 0f, M43 = 0f } * System.Numerics.Matrix4x4.CreateScale(shrink);
+        // The engine reads a matrix the way System.Numerics writes it: the basis's axes are the matrix's rows, so
+        // the frame is handed over as it stands (GodotPortableFieldPresentation's SetActorBasisTransform).
         _portableField!.SetActorBasisTransform(id, seen * shrink, frame);
         // Its face follows it in the camera's frame.
         _cameraFrames[id] = frame with { M41 = seen.X * shrink, M42 = seen.Y * shrink, M43 = seen.Z * shrink };
@@ -1388,6 +1394,17 @@ public sealed class FieldMapState
 
     /// <summary>Each U.M.N. actor's navel, taken as it is first drawn.</summary>
     private readonly Dictionary<string, Vector3> _umnNavels = new();
+
+    /// <summary>The U.M.N.'s camera and where its models were last held, for the render harness to read.</summary>
+    public string UmnDiagnostic()
+    {
+        var parts = new List<string> { $"field={_shownField} near={_shownNear}" };
+        foreach (var (id, held) in _umnPlaced)
+            parts.Add($"{id} place={held.Place} seen={held.Seen} shrink={held.Shrink}");
+        foreach (var (id, navel) in _umnNavels)
+            parts.Add($"{id} navel={navel}" + (_rigs.TryGetValue(id, out var rig) && rig.Bones > 0 ? $" rest={rig.Rest(0).Origin}" : ""));
+        return string.Join(" | ", parts);
+    }
 
     /// <summary>
     /// Shows a talk close-up <paramref name="name"/>: the Procurator, or Shion with her face, seen through

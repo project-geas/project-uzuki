@@ -59,6 +59,9 @@ public partial class UmnRender : Node
             // The cube turns into its place and the windows slide in as the retail's tasks bring them.
             await Frames(120);
             await Capture(Path(outDir, $"umn-1-mail-{place}.png"), "Mail");
+            GD.Print("UMN_DIAG mail: " + title.Field.UmnDiagnostic() + " camera=" + title.Field.Presentation?.CameraEye + " target=" + title.Field.Presentation?.CameraTarget
+                + " umn_eye=" + title.Session.FieldMenu.UmnEye + " umn_turn=" + title.Session.FieldMenu.UmnTurn
+                + " rabbit_at=" + title.Session.FieldMenu.RabbitAt + " rabbit_size=" + title.Session.FieldMenu.RabbitSize + " rabbit_turn=" + title.Session.FieldMenu.RabbitTurn);
 
             // The folder's list, as the cross on the mail opens it.
             Press("ps_cross");
@@ -73,6 +76,7 @@ public partial class UmnRender : Node
             }
             await Frames(60);
             await Capture(Path(outDir, $"umn-2-talk-{place}.png"), "Talk");
+            GD.Print("UMN_DIAG talk: " + title.Field.UmnDiagnostic());
             GD.Print($"UMN_PANELS: rabbit={title.Session.FieldMenu.RabbitPanel} shion={title.Session.FieldMenu.ShionPanel} " +
                 $"rabbit_at={title.Session.FieldMenu.RabbitAt} rabbit_size={title.Session.FieldMenu.RabbitSize} " +
                 $"rabbit_turn={title.Session.FieldMenu.RabbitTurn} shion_shown={title.Session.FieldMenu.ShionShown}");

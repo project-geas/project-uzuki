@@ -176,6 +176,10 @@ public sealed class FieldMenuSession
     private static readonly Vector3 MailEye = new(0f, 0f, 4f), TalkEye = new(-1.165374f, 1.183991f, 0.2238139f), TalkTurn = new(-0.1309001f, -2.1264544f, -0.05585036f);
     public const float UmnField = 0.9159079f;
 
+    /// <summary>The U.M.N. camera's eye and turn, for the render harness to read.</summary>
+    public Vector3 UmnEye => _umnEye;
+    public Vector3 UmnTurn => _umnTurn;
+
     public System.Numerics.Matrix4x4 UmnView
     {
         get
@@ -264,7 +268,7 @@ public sealed class FieldMenuSession
             Left = Toward(her.Left, ShionPanelRight - (shion ? 224 : 128)),
             Top = Toward(her.Top, ShionPanelBottom - (shion ? 240 : 144)),
         };
-        static int Toward(int at, int to) => to + RetailMenuScreen.Slid(at - to, 1);
+        static int Toward(int at, int to) => to + RetailMenuScreen.Slid(at - to, 3);
     }
 
     /// <summary>
@@ -288,7 +292,8 @@ public sealed class FieldMenuSession
     private static System.Numerics.Matrix4x4 PanelCamera(Vector3 at, float turn, Vector3 offset, float lean)
     {
         var turned = System.Numerics.Matrix4x4.CreateRotationY(turn);
-        return System.Numerics.Matrix4x4.CreateRotationX(lean) * turned * System.Numerics.Matrix4x4.CreateTranslation((at with { Y = -at.Y }) + Vector3.Transform(offset, turned));
+        return System.Numerics.Matrix4x4.CreateRotationX(lean) * turned
+            * System.Numerics.Matrix4x4.CreateTranslation((at with { Y = -at.Y }) + Vector3.Transform(offset, turned));
     }
 
     /// <summary>The view through a close-up's camera.</summary>
