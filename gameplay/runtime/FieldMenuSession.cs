@@ -1440,7 +1440,6 @@ public sealed class FieldMenuSession
     /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the title bar's and the header's grey, the page's edge.</summary>
     private static readonly Vector4 UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
         UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f),
-        UmnFootEdge = new(109 / 255f, 93 / 255f, 113 / 255f, 1f),
         CountTop = new(0x60 / 255f, 0x40 / 255f, 0x80 / 255f, 0x30 / 128f), CountBottom = new(0, 0x20 / 255f, 0x34 / 255f, 0x30 / 128f);
 
     /// <summary>A mail's page: its lines after the subject and sender lines and the blank line under them, each a byte range.</summary>
@@ -1581,10 +1580,10 @@ public sealed class FieldMenuSession
         }
         screen.Offset = Vector2.Zero;
         float rise = RetailMenuScreen.Slid(FootRise, steps);
-        screen.Quad("", 0, 384 + rise, 512, 2, UmnFootEdge);
-        screen.Quad("", 0, 386 + rise, 512, 50, UmnHeader);
-        if (_folderCursor < count)
-            screen.Text(state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.", 20, 391 + rise, white, edged: true);
+        // The foot is tskUmnMailInfo's window, which MenuInfoWindow draws (its WindowDX's callback, 0x27a108): the menus'
+        // help panel, rising from below the screen to stand from 384 to 438 (longplay 3624 s).
+        string info = _folderCursor < count ? (state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.") : "";
+        HelpPanel(screen, info, 384 + rise, 438 + rise);
     }
 
     private const int FolderRows = 4, FolderSlide = 32 + 448, CountSlide = 272;
