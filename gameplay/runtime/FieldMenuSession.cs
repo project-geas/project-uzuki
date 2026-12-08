@@ -60,6 +60,10 @@ public sealed class FieldMenuSession
     /// <summary>The formation cubes' floor and marker, as the installation holds them (schema 51), or null to leave them out.</summary>
     public RetailMenuFormation.Surface[]? FormationSurfaces { get; set; }
 
+    /// <summary>The U.M.N.'s backdrop cube's surfaces, and the cube while the U.M.N. is open.</summary>
+    public RetailMenuFormation.Surface[]? UmnCubeSurfaces { get; set; }
+    private RetailUmnCube? _umnCube;
+
     /// <summary>
     /// Where the Ether screen stands: its menu (Use, Set, Use E.Pts, Cancel), the Use step's list of the member's ethers,
     /// or the Use step choosing whom the ether is cast on; or the Use E.Pts step's list of the member's ethers with what
@@ -226,6 +230,7 @@ public sealed class FieldMenuSession
         OpenMenu(state, placeId, mapName);
         _mail = mail;
         _mailTop = 0;
+        _umnCube = null;
         state.ReadMail(mail.Id);
     }
 
@@ -889,6 +894,12 @@ public sealed class FieldMenuSession
             string tile = $"umn_mail_tile_{_mail.Id}";
             if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
             MailWindows(screen, _mail, tile);
+            // The U.M.N. stands inside its turning cube in place of the menus' background, over the field's still.
+            if (UmnCubeSurfaces != null)
+            {
+                _umnCube ??= new RetailUmnCube(UmnCubeSurfaces, _pictures, installed, loadImage, Random.Shared);
+                _umnCube.Show(field, frame, near * 1.25f);
+            }
         }
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
         else if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
@@ -907,7 +918,7 @@ public sealed class FieldMenuSession
                 cubes = _formation.Polygons(places, (frame - WindowsAt) / 2, near * 1.1f);
             }
         }
-        _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames), cubes, _formation?.Pictures);
+        if (_mail == null) _backdrop.Show(field, frame, near, Math.Min(1f, frame / (float)DarkFrames), cubes, _formation?.Pictures);
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var quad in _quads)
             if (quad.TextureName.Length > 0 && !_given.Contains(quad.TextureName) && _pictures.TryGetValue(quad.TextureName, out var image))
@@ -922,7 +933,9 @@ public sealed class FieldMenuSession
         if (_screenField is not { } field) return;
         field.HideScreenQuads("field_menu");
         if (_backdrop != null) RetailMenuBackdrop.Hide(field);
+        if (_umnCube != null) RetailUmnCube.Hide(field);
         _backdrop = null;
+        _umnCube = null;
         _formation = null;
         _screenField = null;
     }
@@ -1119,8 +1132,8 @@ public sealed class FieldMenuSession
     /// <summary>How many of a mail's lines its page shows at once, their pitch, and the pitch of its letters.</summary>
     private const int MailRows = 11, MailLinePitch = 24, MailLetterPitch = 10;
 
-    /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the backdrop's blue, the title bar's and the header's grey, the page's edge.</summary>
-    private static readonly Vector4 UmnBlue = new(7 / 255f, 63 / 255f, 124 / 255f, 1f), UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
+    /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the title bar's and the header's grey, the page's edge.</summary>
+    private static readonly Vector4 UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
         UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f);
 
     /// <summary>A mail's page: its lines after the subject and sender lines and the blank line under them, each a byte range.</summary>
@@ -1143,7 +1156,6 @@ public sealed class FieldMenuSession
     private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile)
     {
         var white = Vector4.One;
-        screen.Quad("", 0, 0, 512, 448, UmnBlue);
         screen.Quad("", 0, 8, 254, 32, UmnBar);
         screen.Text("Mail/Read", 15, 12, white, edged: true);
         float reply = 273;
@@ -1162,11 +1174,13 @@ public sealed class FieldMenuSession
         screen.Quad("", 419, 62, 16, 16, UmnSquare);
         // The page: the mail's tile, its edge and its lines from the first in view.
         const float Left = 16, Top = 112, Width = 478, Height = 291;
+        // The tile is drawn in the mail's own colour (0x80 the texel as it is; the mails take 0x40).
+        var tint = new Vector4((mail.TileColour >> 16 & 0xff) / 128f, (mail.TileColour >> 8 & 0xff) / 128f, (mail.TileColour & 0xff) / 128f, 1f);
         for (float y = Top; y < Top + Height; y += 48)
             for (float x = Left; x < Left + Width; x += 48)
             {
                 float w = Math.Min(48, Left + Width - x), h = Math.Min(48, Top + Height - y);
-                screen.Quad(tile, x, y, w, h, white, new Vector4(0f, 0f, w / 48f, h / 48f));
+                screen.Quad(tile, x, y, w, h, tint, new Vector4(0f, 0f, w / 48f, h / 48f));
             }
         screen.Quad("", Left, Top, Width, 2, UmnEdge);
         screen.Quad("", Left, Top, 2, Height, UmnEdge);

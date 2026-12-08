@@ -141,6 +141,7 @@ public sealed class GameSession : IDisposable
         FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
+        FieldMenu.UmnCubeSurfaces = _catalog.UmnCubeSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
         FieldMenu.Closed += () => SetFieldOverlay(false);
         FieldMenu.SaveRequested += SaveGame;
