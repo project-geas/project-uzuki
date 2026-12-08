@@ -27,6 +27,7 @@ public sealed class RetailMenuScreen
         for (int face = 0; face < 10; face++) yield return $"menu_save_face_{face}";
         for (int frame = 0; frame < 8; frame++) yield return $"menu_arrow_{frame}";
         for (int frame = 0; frame < 4; frame++) yield return $"menu_marker_{frame}";
+        for (int frame = 0; frame < 4; frame++) yield return $"menu_up_{frame}";
         yield return "menu_leader";
         yield return "menu_tab_l1";
         yield return "menu_tab_r1";
@@ -63,7 +64,19 @@ public sealed class RetailMenuScreen
             if (c is 0x0d or 0x19 or 0x1e) { i++; continue; }
             if (c == 0x15 && i + 1 < to) { i += 1 + text[i + 1]; continue; }
             if (c < 0x20) continue;
+            // The mails' own marks, '@*' before a block and '@(' and '@)' about a topic's word, take no room.
+            if (c == '@' && i + 1 < to && text[i + 1] is (byte)'*' or (byte)'(' or (byte)')') { i++; continue; }
             bool wide = c >= 0x80 && i + 1 < to;
+            int code = wide ? c << 8 | text[i + 1] : c;
+            // The heavy box pieces (━ ┃ ┏ ┓ ┛ ┗, EUC 0xa8ac..0xa8b1) are not in the font, whose row 0xa8 holds circled
+            // numbers: the mails' heading frames are drawn as rules through the cell's middle, joining cell to cell.
+            if (code is >= 0xa8ac and <= 0xa8b1)
+            {
+                i++;
+                if (draw) BoxPiece(code, at, y, 2 * pitch, colour);
+                at += 2 * pitch;
+                continue;
+            }
             int glyph = wide ? _font.GlyphOfCode(c << 8 | text[++i]) : _font.GlyphOf((char)c);
             float cell = wide ? 2 * pitch : pitch;
             if (glyph >= 0 && draw)
@@ -75,6 +88,19 @@ public sealed class RetailMenuScreen
             at += cell;
         }
         return colour;
+    }
+
+    /// <summary>A heavy box piece in a cell <paramref name="width"/> wide at (<paramref name="x"/>, <paramref name="y"/>), its rules 2 thick.</summary>
+    private void BoxPiece(int code, float x, float y, float width, Vector4 colour)
+    {
+        const float Thick = 2f, Height = 24f;
+        float cx = x + width / 2f - Thick / 2f, cy = y + Height / 2f - Thick / 2f;
+        bool left = code is 0xa8ac or 0xa8af or 0xa8b0, right = code is 0xa8ac or 0xa8ae or 0xa8b1;
+        bool up = code is 0xa8ad or 0xa8b0 or 0xa8b1, down = code is 0xa8ad or 0xa8ae or 0xa8af;
+        if (left) Quad("", x, cy, cx + Thick - x, Thick, colour);
+        if (right) Quad("", cx, cy, x + width - cx, Thick, colour);
+        if (up) Quad("", cx, y, Thick, cy + Thick - y, colour);
+        if (down) Quad("", cx, cy, Thick, y + Height - cy, colour);
     }
 
     /// <summary>The menus' letters (result_letters, from texel 253, 0): each capital's x and width, then each small capital's.</summary>

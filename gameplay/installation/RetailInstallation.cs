@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 132;
+    public const int Schema = 133;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1725,6 +1725,9 @@ public sealed class RetailInstallation
         for (int button = 0; button < 4; button++) yield return ($"menu_button_{button}", Cut(light, 22 * button, 208, 22, 24));
         // The windows' wait marker, a gold point aimed down under a bar that bobs over it, in four frames 16 apart from 0, 176.
         for (int frame = 0; frame < 4; frame++) yield return ($"menu_marker_{frame}", Cut(light, 16 * frame, 176, 16, 16));
+        // The scroll cursor aimed up (eCursolSet kind 1, sprite table 0 entry 1): a gold point over a bar, four frames
+        // 16 apart from 64, 160; the one aimed down (kind 2, entry 2) is the wait marker.
+        for (int frame = 0; frame < 4; frame++) yield return ($"menu_up_{frame}", Cut(light, 64 + 16 * frame, 160, 16, 16));
     }
 
     /// <summary>The battle overlay's status sheet.</summary>

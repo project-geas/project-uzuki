@@ -1300,9 +1300,12 @@ public sealed class FieldMenuSession
         var white = Vector4.One;
         screen.Quad("", 0, 8, 254, 32, UmnBar);
         screen.Text("Mail/Read", 15, 12, white, edged: true);
+        // The buttons' line is the retail's message 0x0c 40 40 40, circle, ":Reply  ", 0x0c 80 80 80, cross, ":Back": the
+        // reply is always shown at half colour.
         float reply = 273;
-        screen.Quad("menu_button_0", reply, 22, 22, 24, white);
-        reply = screen.Text(":Reply", reply + 22, 24, white, edged: true).X + 8;
+        var half = new Vector4(0.5f, 0.5f, 0.5f, 1f);
+        screen.Quad("menu_button_0", reply, 22, 22, 24, half);
+        reply = screen.Text(":Reply", reply + 22, 24, half, edged: true).X + 8;
         screen.Quad("menu_button_3", reply, 22, 22, 24, white);
         screen.Text(":Back", reply + 22, 24, white, edged: true);
         // The header: the mail's state, its subject's and its sender's marks and lines, and the square at its end.
@@ -1333,8 +1336,15 @@ public sealed class FieldMenuSession
             var (from, to) = lines[line];
             float y = Top + 26 + (line - _mailTop) * MailLinePitch;
             colour = line < _mailTop ? screen.CodedLine(mail.Text, from, to, 0, 0, MailLetterPitch, colour, draw: false)
-                : screen.CodedLine(mail.Text, from, to, Left + 2, y, MailLetterPitch, colour);
+                : screen.CodedLine(mail.Text, from, to, Left + 1, y, MailLetterPitch, colour);
         }
+        // The page's scroll cursors (eCursolSet kinds 1 and 2: sprite table 0's entries 1 and 2, each in four frames a
+        // step at 7.5 a second) 17 in from its right edge (tskUmnMailDisp: the page's 480 less 17): the one aimed up 4
+        // below its top once the page has scrolled, the one aimed down at its foot while lines lie below (longplay 3436
+        // and 3447 s).
+        string step = $"{_frame / 8 % 4}";
+        if (_mailTop > 0) screen.Quad("menu_up_" + step, Left + 480 - 17, Top + 4, 16, 16, white);
+        if (_mailTop + MailRows < lines.Count) screen.Quad("menu_marker_" + step, Left + 480 - 17, Top + Height - 15, 16, 16, white);
         // The foot: the square's Topic Search and the shoulder buttons' shields.
         screen.Quad("menu_button_1", 66, 410, 22, 24, white);
         screen.Text(":Topic Search", 88, 412, white, edged: true);
