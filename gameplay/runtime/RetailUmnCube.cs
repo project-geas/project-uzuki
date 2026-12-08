@@ -51,10 +51,18 @@ public sealed class RetailUmnCube
     }
 
     /// <summary>
-    /// Shows the cube on <paramref name="field"/>'s screen <paramref name="frames"/> frames after the U.M.N. opened, its
-    /// pieces farthest first at <paramref name="depth"/>; each call turns it a frame on.
+    /// A camera the cube is seen through: its view, its field across the 448-line screen's height, the screen point its
+    /// picture is centred on and the window it is cut to (left, top, right, bottom in the 512-by-448 frame; none for
+    /// the whole screen), and the depth its pieces are drawn at.
     /// </summary>
-    public void Show(IPortableFieldPresentation field, int frames, float depth, Matrix4x4 view, float fieldOfView)
+    public readonly record struct Sight(Matrix4x4 View, float FieldOfView, Vector2 Centre, Vector4? Window, float Depth);
+
+    /// <summary>
+    /// Shows the cube on <paramref name="field"/>'s screen <paramref name="frames"/> frames after the U.M.N. opened,
+    /// through each of <paramref name="sights"/> in turn (the U.M.N.'s camera, then the talk's close-ups), each
+    /// sight's pieces farthest first; each call turns it a frame on.
+    /// </summary>
+    public void Show(IPortableFieldPresentation field, int frames, IReadOnlyList<Sight> sights)
     {
         _polygons.Clear();
         // The still's alpha after this frame's step at the fan's centre and at its corners, as shares of opaque.
@@ -62,56 +70,85 @@ public sealed class RetailUmnCube
         float corner = Math.Max(0, StillAlpha - CornerFade * (frames + 1)) / (float)StillAlpha;
         var turn = Matrix4x4.CreateRotationX(_turn.X) * Matrix4x4.CreateRotationY(_turn.Y) * Matrix4x4.CreateRotationZ(_turn.Z);
         _turn += new Vector3(Turning);
-        float focal = 224f / MathF.Tan(fieldOfView / 2f), across = focal * 512f / (448f * 4f / 3f);
-        var pieces = new List<(float Far, PortableScreenPolygon Polygon)>();
-        var cut = new Corner[3];
-        var kept = new List<Corner>(8);
-        foreach (var surface in _surfaces)
+        foreach (var sight in sights) See(sight);
+        void See(Sight sight)
         {
-            if (surface.Picture.Length > 0 && !_pictures.ContainsKey(surface.Picture)) continue;
-            for (int first = 0; first + 2 < surface.Points.Length; first += 3)
+            var view = sight.View;
+            float depth = sight.Depth;
+            float focal = 224f / MathF.Tan(sight.FieldOfView / 2f), across = focal * 512f / (448f * 4f / 3f);
+            var pieces = new List<(float Far, PortableScreenPolygon Polygon)>();
+            var cut = new Corner[3];
+            var kept = new List<Corner>(8);
+            foreach (var surface in _surfaces)
             {
-                // Each corner stands in the camera's view: x right, y up, −z ahead.
-                Corner At(int corner) => new(Vector3.Transform(Vector3.Transform(surface.Points[corner], turn) * Grown, view), surface.Uvs.Length > corner ? surface.Uvs[corner] : Vector2.Zero,
-                    Lit(Vector3.TransformNormal(surface.Normals[corner], turn), surface.Diffuse));
-                Corner a = At(first), b = At(first + 1), c = At(first + 2);
-                // Only the cube's inner side shows: a face turned toward the eye is dropped, so the near walls let the
-                // far ones through (longplay 3431 s). The faces are small (an eighth of a side), so the screen's even
-                // mapping of their pictures stays close to the GS's perspective one.
-                var outward = Vector3.Cross(b.At - a.At, c.At - a.At);
-                if (Vector3.Dot(outward, Vector3.TransformNormal(Vector3.TransformNormal(surface.Normals[first], turn), view)) < 0f) outward = -outward;
-                if (Vector3.Dot(outward, -a.At) > 0f) continue;
-                Piece(a, b, c);
-
-                void Piece(Corner p, Corner q, Corner r)
+                if (surface.Picture.Length > 0 && !_pictures.ContainsKey(surface.Picture)) continue;
+                for (int first = 0; first + 2 < surface.Points.Length; first += 3)
                 {
-                    // Cut the piece where it passes the eye's nearest plane, then fan what is left into triangles.
-                    kept.Clear();
-                    cut[0] = p; cut[1] = q; cut[2] = r;
-                    for (int k = 0; k < 3; k++)
+                    // Each corner stands in the camera's view: x right, y up, −z ahead.
+                    Corner At(int corner) => new(Vector3.Transform(Vector3.Transform(surface.Points[corner], turn) * Grown, view), surface.Uvs.Length > corner ? surface.Uvs[corner] : Vector2.Zero,
+                        Lit(Vector3.TransformNormal(surface.Normals[corner], turn), surface.Diffuse));
+                    Corner a = At(first), b = At(first + 1), c = At(first + 2);
+                    // Only the cube's inner side shows: a face turned toward the eye is dropped, so the near walls let the
+                    // far ones through (longplay 3431 s). The faces are small (an eighth of a side), so the screen's even
+                    // mapping of their pictures stays close to the GS's perspective one.
+                    var outward = Vector3.Cross(b.At - a.At, c.At - a.At);
+                    if (Vector3.Dot(outward, Vector3.TransformNormal(Vector3.TransformNormal(surface.Normals[first], turn), view)) < 0f) outward = -outward;
+                    if (Vector3.Dot(outward, -a.At) > 0f) continue;
+                    Piece(a, b, c);
+
+                    void Piece(Corner p, Corner q, Corner r)
                     {
-                        Corner from = cut[k], to = cut[(k + 1) % 3];
-                        float awayFrom = -from.At.Z, awayTo = -to.At.Z;
-                        if (awayFrom >= Nearest) kept.Add(from);
-                        if ((awayFrom >= Nearest) != (awayTo >= Nearest)) kept.Add(Corner.Lerp(from, to, (awayFrom - Nearest) / (awayFrom - awayTo)));
-                    }
-                    for (int k = 1; k + 1 < kept.Count; k++)
-                    {
-                        Corner x = kept[0], y = kept[k], z = kept[k + 1];
-                        Vector2 Seen(Vector3 at) => new((256f + across * at.X / -at.Z) * 320f / 512f, (224f - focal * at.Y / -at.Z) / 2f);
-                        var points = new[] { Seen(x.At), Seen(y.At), Seen(z.At) };
-                        var colours = new[] { Shown(x.Colour, points[0]), Shown(y.Colour, points[1]), Shown(z.Colour, points[2]) };
-                        var polygon = surface.Picture.Length > 0
-                            ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth)
-                            : new PortableScreenPolygon(points, colours, Depth: depth);
-                        pieces.Add((-x.At.Z - y.At.Z - z.At.Z, polygon));
+                        // Cut the piece where it passes the eye's nearest plane, then fan what is left into triangles.
+                        kept.Clear();
+                        cut[0] = p; cut[1] = q; cut[2] = r;
+                        for (int k = 0; k < 3; k++)
+                        {
+                            Corner from = cut[k], to = cut[(k + 1) % 3];
+                            float awayFrom = -from.At.Z, awayTo = -to.At.Z;
+                            if (awayFrom >= Nearest) kept.Add(from);
+                            if ((awayFrom >= Nearest) != (awayTo >= Nearest)) kept.Add(Corner.Lerp(from, to, (awayFrom - Nearest) / (awayFrom - awayTo)));
+                        }
+                        // Then onto the 512-by-448 frame, cut to the sight's window.
+                        float far = 0f;
+                        var flat = new List<Corner>(kept.Count + 4);
+                        foreach (var k in kept)
+                        {
+                            far -= k.At.Z;
+                            flat.Add(k with { At = new Vector3(sight.Centre.X + across * k.At.X / -k.At.Z, sight.Centre.Y - focal * k.At.Y / -k.At.Z, 0f) });
+                        }
+                        if (sight.Window is { } window)
+                            foreach (var (axis, edge, keepAbove) in new[] { (0, window.X, true), (1, window.Y, true), (0, window.Z, false), (1, window.W, false) })
+                            {
+                                if (flat.Count == 0) break;
+                                var inside = new List<Corner>(flat.Count + 1);
+                                for (int k = 0; k < flat.Count; k++)
+                                {
+                                    Corner from = flat[k], to = flat[(k + 1) % flat.Count];
+                                    float a = axis == 0 ? from.At.X : from.At.Y, b = axis == 0 ? to.At.X : to.At.Y;
+                                    bool inFrom = keepAbove ? a >= edge : a <= edge, inTo = keepAbove ? b >= edge : b <= edge;
+                                    if (inFrom) inside.Add(from);
+                                    if (inFrom != inTo) inside.Add(Corner.Lerp(from, to, (edge - a) / (b - a)));
+                                }
+                                flat = inside;
+                            }
+                        for (int k = 1; k + 1 < flat.Count; k++)
+                        {
+                            Corner x = flat[0], y = flat[k], z = flat[k + 1];
+                            static Vector2 Seen(Vector3 at) => new(at.X * 320f / 512f, at.Y / 2f);
+                            var points = new[] { Seen(x.At), Seen(y.At), Seen(z.At) };
+                            var colours = new[] { Shown(x.Colour, points[0]), Shown(y.Colour, points[1]), Shown(z.Colour, points[2]) };
+                            var polygon = surface.Picture.Length > 0
+                                ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth)
+                                : new PortableScreenPolygon(points, colours, Depth: depth);
+                            pieces.Add((far, polygon));
+                        }
                     }
                 }
             }
+            // The retail depth-tests the cube; drawn in the screen's list order, the farther pieces go first.
+            pieces.Sort((p, q) => q.Far.CompareTo(p.Far));
+            foreach (var piece in pieces) _polygons.Add(piece.Polygon);
         }
-        // The retail depth-tests the cube; drawn in the screen's list order, the farther pieces go first.
-        pieces.Sort((p, q) => q.Far.CompareTo(p.Far));
-        foreach (var piece in pieces) _polygons.Add(piece.Polygon);
         Dictionary<string, RasterImage>? fresh = null;
         foreach (var (name, picture) in _pictures)
             if (!_given.Contains(name)) (fresh ??= new(StringComparer.Ordinal))[name] = picture;

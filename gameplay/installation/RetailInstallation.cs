@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 134;
+    public const int Schema = 135;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -541,14 +541,18 @@ public sealed class RetailInstallation
                         files[$"umn_talk_{talk}"] = $"umn_talk_{talk}.txt";
                     }
                 }
-                // The help panel's grid, from the menus' second sheet: the executable's sprite tables (0x36cd18) cut it at 0, 208,
-                // 384 by 48, with the grey palette (CBP 0xfdb00, the sheet's byte 0x36c00).
-                var windowParts = new RetailSheet(data.Read(MenuPartsSheet), _host.Graphics).DecodePsmt8(_host.Graphics, 0, 16, 1024, 256, 0x36c00)
+                // The help window's parts (MenuInfoWindow), from the menus' second sheet as sprite table 11 (0x36cd18 + 88: palette
+                // CBP 0xfdf00, the sheet's byte 0x37c00) cuts them: its grid 384 by 48 at 0, 208 (0xb00), its band 500 by 7 at
+                // 0, 201 (0xb01) and its bar 10 by 72 at 230, 56 (0xb02).
+                var helpParts = new RetailSheet(data.Read(MenuPartsSheet), _host.Graphics).DecodePsmt8(_host.Graphics, 0, 16, 1024, 256, 0x37c00)
                     ?? throw new InvalidDataException("The menus' second sheet does not match the retail disc.");
-                var grid = new byte[384 * 48 * 4];
-                for (int row = 0; row < 48; row++) Buffer.BlockCopy(windowParts.Pixels, ((208 + row) * 1024) * 4, grid, row * 384 * 4, 384 * 4);
-                _host.SavePng(new RasterImage(384, 48, RasterFormat.Rgba8, grid), Path.Combine(stage, "menu_help_grid.png"));
-                files["menu_help_grid"] = "menu_help_grid.png";
+                foreach (var (name, x, y, width, height) in new[] { ("menu_help_grid", 0, 208, 384, 48), ("menu_help_band", 0, 201, 500, 7), ("menu_help_bar", 230, 56, 10, 72) })
+                {
+                    var cut = new byte[width * height * 4];
+                    for (int row = 0; row < height; row++) Buffer.BlockCopy(helpParts.Pixels, ((y + row) * 1024 + x) * 4, cut, row * width * 4, width * 4);
+                    _host.SavePng(new RasterImage(width, height, RasterFormat.Rgba8, cut), Path.Combine(stage, name + ".png"));
+                    files[name] = name + ".png";
+                }
                 // The ether tree's pictures, from the same sheet in the light palette (CBP 0xfde00, byte 0x37800), as the
                 // sprite table 0x12 cuts them: the three tiles 38 by 48 from 0, 0, the lamp 13 by 16 at 160, 0 and the
                 // cursor's frame 46 by 56 at 114, 0.
@@ -1710,6 +1714,10 @@ public sealed class RetailInstallation
         }
         yield return ("result_fill_light", Cut(light, 0, 0, 128, 128));
         yield return ("result_fill_dark", Cut(grey, 0, 0, 128, 128));
+        // PrintWindow's frame and fill (sprite table 0x36c840, light palette): the fill 128 square at 0, 0, the frame's
+        // corners 3 square at 141, 141 / 144, 141 / 141, 144 / 144, 144, its top and bottom 128 by 3 at 0, 141 and 0, 144,
+        // its sides 3 by 128 at 141, 0 and 144, 0.
+        yield return ("window_frame", Cut(light, 0, 0, 147, 147));
         yield return ("result_letters", Cut(grey, 253, 0, 259, 27));
         yield return ("result_digits", Cut(grey, 88, 211, 124, 45));
         yield return ("result_circle", Cut(light, 0, 208, 22, 24));
