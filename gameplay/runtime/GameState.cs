@@ -395,6 +395,9 @@ public sealed class GameState
     /// <summary>The mailbox, in arrival order.</summary>
     public IReadOnlyList<int> MailBox => _mailBox;
 
+    /// <summary>Whether mail <paramref name="id"/> has been read (its state's bit 1).</summary>
+    public bool MailRead(int id) => id >= 0 && id < MailCount && (_mailStates[id] & 2) != 0;
+
     /// <summary>Marks a mail read, as opening it on the U.M.N. does (its state's bit 1, mailFlag's question 1).</summary>
     public void ReadMail(int id)
     {

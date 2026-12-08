@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 133;
+    public const int Schema = 134;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -1662,7 +1662,7 @@ public sealed class RetailInstallation
     /// <summary>
     /// A mail's text, its picture and the colour its picture is drawn in: a <c>UML</c> file holds a 0x60-byte header (the
     /// colour at 4 as red, green and blue, 0x80 the texel as it is, which tyaUmlDispType3Sub0 draws the tile with; the
-    /// text's length at 0x20), the text in the printer's codes, and after it the 48-by-48 JPEG tile its page is filled with
+    /// text's length at 0x20), the text in the printer's codes, and after it the block 0x15 2 4 0 and the 48-by-48 JPEG tile its page is filled with
     /// (the dark green dot grid). The text is null when the file is not a mail.
     /// </summary>
     public static (byte[] Text, byte[] Tile, int Colour)? UmnMailParts(byte[] file)
@@ -1670,11 +1670,16 @@ public sealed class RetailInstallation
         if (file.Length < 0x60 || file[0] != 'U' || file[1] != 'M' || file[2] != 'L') return null;
         int length = BitConverter.ToInt32(file, 0x20);
         if (length <= 0 || 0x60 + length > file.Length) return null;
-        byte[] text = file[0x60..(0x60 + length)];
-        int jpeg = -1;
-        for (int at = 0x60 + length; at + 1 < file.Length; at++)
-            if (file[at] == 0xff && file[at + 1] == 0xd8) { jpeg = at; break; }
-        return (text, jpeg < 0 ? Array.Empty<byte>() : file[jpeg..], file[4] << 16 | file[5] << 8 | file[6]);
+        // The length runs past the text into the tile: the text ends at the block 0x15 2 4 0 that the tile's JPEG follows,
+        // padded to 16 bytes.
+        for (int at = 0x60; at + 4 <= 0x60 + length; at++)
+        {
+            if (file[at] != 0x15 || file[at + 1] != 2 || file[at + 2] != 4 || file[at + 3] != 0) continue;
+            for (int jpeg = at + 4; jpeg + 1 < file.Length && jpeg < at + 32; jpeg++)
+                if (file[jpeg] == 0xff && file[jpeg + 1] == 0xd8)
+                    return (file[0x60..at], file[jpeg..], file[4] << 16 | file[5] << 8 | file[6]);
+        }
+        return null;
     }
 
     /// <summary>
