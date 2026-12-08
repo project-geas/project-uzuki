@@ -1298,17 +1298,24 @@ public sealed class FieldMenuSession
     private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile, int steps)
     {
         var white = Vector4.One;
-        screen.Quad("", 0, 8, 254, 32, UmnBar);
-        screen.Text("Mail/Read", 15, 12, white, edged: true);
+        // The path's bar slides in from the left, from 272 out of the screen to 16 (tskUmnMailPas, MoveSlide by 3 at
+        // 30 Hz), and its names in from the right, each from 288 to its place: "Mail" at 16, "/Read" after it.
+        screen.Quad("", RetailMenuScreen.Slid(-PathSlide, steps), 8, 254, 32, UmnBar);
+        int mailShift = RetailMenuScreen.Slid(PathNamesFrom - 15, steps);
+        float mailEnd = screen.Text("Mail", 15 + mailShift, 12, white, edged: true).X - mailShift;
+        screen.Text("/Read", mailEnd + RetailMenuScreen.Slid(PathNamesFrom - (int)mailEnd, steps), 12, white, edged: true);
         // The buttons' line is the retail's message 0x0c 40 40 40, circle, ":Reply  ", 0x0c 80 80 80, cross, ":Back": the
         // reply is always shown at half colour.
-        float reply = 273;
+        // It slides in from the right, from 528 to 272 (tskUmnMailExWin).
+        float reply = 273 + RetailMenuScreen.Slid(ButtonsSlide, steps);
         var half = new Vector4(0.5f, 0.5f, 0.5f, 1f);
         screen.Quad("menu_button_0", reply, 22, 22, 24, half);
         reply = screen.Text(":Reply", reply + 22, 24, half, edged: true).X + 8;
         screen.Quad("menu_button_3", reply, 22, 22, 24, white);
         screen.Text(":Back", reply + 22, 24, white, edged: true);
-        // The header: the mail's state, its subject's and its sender's marks and lines, and the square at its end.
+        // The header: the mail's state, its subject's and its sender's marks and lines, and the square at its end. It
+        // slides in from the right, from 528 to 16 (tskUmnMailMenu).
+        screen.Offset = new Vector2(RetailMenuScreen.Slid(HeaderSlide, steps), 0f);
         screen.Quad("", 16, 49, 439, 50, UmnHeader);
         screen.Quad("menu_arrow_0", 16, 66, 16, 16, white);
         screen.Quad("umn_sprite_10", 36, 51, 38, 48, white);
@@ -1317,6 +1324,7 @@ public sealed class FieldMenuSession
         screen.Text(mail.Subject, 94, 51, white, edged: true);
         screen.Text(mail.Sender, 94, 75, white, edged: true);
         screen.Quad("", 419, 62, 16, 16, UmnSquare);
+        screen.Offset = Vector2.Zero;
         // The page: the mail's tile, its edge and its lines from the first in view.
         const float Left = 16, Top = 112, Width = 478, Height = 291;
         // It opens from a 12-by-12 box at its centre (tskUmnMailDisp: half sizes from 6 toward 240 by 147, MoveSlide by
@@ -1352,15 +1360,20 @@ public sealed class FieldMenuSession
         if (_mailTop > 0) screen.Quad("menu_up_" + step, Left + 480 - 17, Top + 4, 16, 16, white);
         if (_mailTop + MailRows < lines.Count) screen.Quad("menu_marker_" + step, Left + 480 - 17, Top + Height - 15, 16, 16, white);
         screen.Clip = null;
-        // The foot: the square's Topic Search and the shoulder buttons' shields.
-        screen.Quad("menu_button_1", 66, 410, 22, 24, white);
-        screen.Text(":Topic Search", 88, 412, white, edged: true);
+        // The foot: the square's Topic Search and the shoulder buttons' shields, rising from below the screen (tskUmnMailInfo:
+        // its window from 480 to 386, MoveSlide by 3 at 30 Hz).
+        float rise = RetailMenuScreen.Slid(FootRise, steps);
+        screen.Quad("menu_button_1", 66, 410 + rise, 22, 24, white);
+        screen.Text(":Topic Search", 88, 412 + rise, white, edged: true);
         // The shields stand L2, L1, R1, R2 (sprites 17, 16, 18, 19).
-        foreach (var (shield, at) in new[] { (17, 0), (16, 1), (18, 2), (19, 3) }) screen.Quad($"umn_sprite_{shield}", 256 + 26 * at, 409, 22, 26, white);
+        foreach (var (shield, at) in new[] { (17, 0), (16, 1), (18, 2), (19, 3) }) screen.Quad($"umn_sprite_{shield}", 256 + 26 * at, 409 + rise, 22, 26, white);
     }
 
     /// <summary>The mail page's half sizes once open, and as it starts to open (tskUmnMailDisp).</summary>
     private const int PageHalfWidth = 240, PageHalfHeight = 147, PageOpening = 6;
+
+    /// <summary>How far the path's bar slides in, where its names slide in from, how far the foot rises, and how far the header and the buttons' line slide in.</summary>
+    private const int PathSlide = 256, PathNamesFrom = 288, FootRise = 480 - 386, HeaderSlide = 512, ButtonsSlide = 256;
 
     private void SaveWindows(RetailMenuScreen screen, RetailCatalog.SaveMenuText text)
     {
