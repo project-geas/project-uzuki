@@ -987,7 +987,7 @@ public sealed class FieldMenuSession
             {
                 string tile = $"umn_mail_tile_{_mail.Id}";
                 if (!_pictures.ContainsKey(tile) && installed(tile)) _pictures[tile] = loadImage(tile);
-                MailWindows(screen, _mail, tile);
+                MailWindows(screen, _mail, tile, frame / 2);
             }
             // The U.M.N. stands inside its turning cube in place of the menus' background, over the field's still.
             if (UmnCubeSurfaces != null)
@@ -1295,7 +1295,7 @@ public sealed class FieldMenuSession
     /// the page in the mail's own tile with its text on a fixed pitch, and the square's Topic Search and the shoulder
     /// buttons' shields along the foot.
     /// </summary>
-    private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile)
+    private void MailWindows(RetailMenuScreen screen, RetailCatalog.UmnMail mail, string tile, int steps)
     {
         var white = Vector4.One;
         screen.Quad("", 0, 8, 254, 32, UmnBar);
@@ -1319,6 +1319,12 @@ public sealed class FieldMenuSession
         screen.Quad("", 419, 62, 16, 16, UmnSquare);
         // The page: the mail's tile, its edge and its lines from the first in view.
         const float Left = 16, Top = 112, Width = 478, Height = 291;
+        // It opens from a 12-by-12 box at its centre (tskUmnMailDisp: half sizes from 6 toward 240 by 147, MoveSlide by
+        // 3 each 30 Hz step), showing as much of itself as it has grown: its lines stand where they will, cut by its edges.
+        float halfWidth = PageHalfWidth - RetailMenuScreen.Slid(PageHalfWidth - PageOpening, steps);
+        float halfHeight = PageHalfHeight - RetailMenuScreen.Slid(PageHalfHeight - PageOpening, steps);
+        float shownLeft = Left + PageHalfWidth - halfWidth, shownTop = Top + PageHalfHeight - halfHeight;
+        screen.Clip = new Vector4(shownLeft, shownTop, Math.Min(2f * halfWidth, Width), Math.Min(2f * halfHeight, Height));
         // The tile is drawn in the mail's own colour (0x80 the texel as it is; the mails take 0x40).
         var tint = new Vector4((mail.TileColour >> 16 & 0xff) / 128f, (mail.TileColour >> 8 & 0xff) / 128f, (mail.TileColour & 0xff) / 128f, 1f);
         for (float y = Top; y < Top + Height; y += 48)
@@ -1327,8 +1333,8 @@ public sealed class FieldMenuSession
                 float w = Math.Min(48, Left + Width - x), h = Math.Min(48, Top + Height - y);
                 screen.Quad(tile, x, y, w, h, tint, new Vector4(0f, 0f, w / 48f, h / 48f));
             }
-        screen.Quad("", Left, Top, Width, 2, UmnEdge);
-        screen.Quad("", Left, Top, 2, Height, UmnEdge);
+        screen.Quad("", shownLeft, shownTop, Width, 2, UmnEdge);
+        screen.Quad("", shownLeft, shownTop, 2, Height, UmnEdge);
         var lines = MailLines(mail);
         var colour = white;
         for (int line = 0; line < lines.Count && line < _mailTop + MailRows; line++)
@@ -1345,12 +1351,16 @@ public sealed class FieldMenuSession
         string step = $"{_frame / 8 % 4}";
         if (_mailTop > 0) screen.Quad("menu_up_" + step, Left + 480 - 17, Top + 4, 16, 16, white);
         if (_mailTop + MailRows < lines.Count) screen.Quad("menu_marker_" + step, Left + 480 - 17, Top + Height - 15, 16, 16, white);
+        screen.Clip = null;
         // The foot: the square's Topic Search and the shoulder buttons' shields.
         screen.Quad("menu_button_1", 66, 410, 22, 24, white);
         screen.Text(":Topic Search", 88, 412, white, edged: true);
         // The shields stand L2, L1, R1, R2 (sprites 17, 16, 18, 19).
         foreach (var (shield, at) in new[] { (17, 0), (16, 1), (18, 2), (19, 3) }) screen.Quad($"umn_sprite_{shield}", 256 + 26 * at, 409, 22, 26, white);
     }
+
+    /// <summary>The mail page's half sizes once open, and as it starts to open (tskUmnMailDisp).</summary>
+    private const int PageHalfWidth = 240, PageHalfHeight = 147, PageOpening = 6;
 
     private void SaveWindows(RetailMenuScreen screen, RetailCatalog.SaveMenuText text)
     {

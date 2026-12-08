@@ -137,6 +137,12 @@ public sealed class RetailMenuScreen
     /// <summary>How far the windows drawn now stand from their places (a window sliding in).</summary>
     public Vector2 Offset { get; set; }
 
+    /// <summary>
+    /// The part of the screen the windows drawn now show through, as left, top, width and height (a window opening, which
+    /// shows only as much of itself as it has grown); null for the whole screen.
+    /// </summary>
+    public Vector4? Clip { get; set; }
+
     /// <summary>The picture of a character's portrait (result_face_n) by the character's number, or -1 for none.</summary>
     public static int Face(int character) => character switch { 3 => 0, 2 => 1, _ => -1 };
 
@@ -157,8 +163,22 @@ public sealed class RetailMenuScreen
 
     public static string Pad(int value, int digits) => Math.Clamp(value, 0, (int)Math.Pow(10, digits) - 1).ToString(new string('0', digits), System.Globalization.CultureInfo.InvariantCulture);
 
-    public void Quad(string picture, float x, float y, float width, float height, Vector4 tint, Vector4? uv = null, string blend = "mix") =>
-        Quads.Add(new PortableScreenQuad(picture, new Vector2((x + Offset.X) * Across, (y + Offset.Y) * Down), new Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
+    public void Quad(string picture, float x, float y, float width, float height, Vector4 tint, Vector4? uv = null, string blend = "mix")
+    {
+        x += Offset.X;
+        y += Offset.Y;
+        if (Clip is { } clip && width > 0f && height > 0f)
+        {
+            // Trimmed to the clip, the picture's part trimmed with it.
+            float left = Math.Max(x, clip.X), top = Math.Max(y, clip.Y);
+            float right = Math.Min(x + width, clip.X + clip.Z), bottom = Math.Min(y + height, clip.Y + clip.W);
+            if (right <= left || bottom <= top) return;
+            var part = uv ?? new Vector4(0f, 0f, 1f, 1f);
+            uv = new Vector4(part.X + part.Z * (left - x) / width, part.Y + part.W * (top - y) / height, part.Z * (right - left) / width, part.W * (bottom - top) / height);
+            (x, y, width, height) = (left, top, right - left, bottom - top);
+        }
+        Quads.Add(new PortableScreenQuad(picture, new Vector2(x * Across, y * Down), new Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
+    }
 
     /// <summary>
     /// A window's striped fill, light or dark, in the result screen's shade or <paramref name="tint"/>; cropped, not
