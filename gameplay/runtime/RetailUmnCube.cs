@@ -26,6 +26,13 @@ namespace Wol.Games.Saga.Runtime;
 /// share is for a pass that reflects the picture it draws with, which this one does not). Its texture coordinates are
 /// the cube's own, folded into that window, so the picture repeats twice as often over the cube as the cube's own does:
 /// the longplay's backdrop shows its bright patches scattered over the blue field (3432 s), where our cube showed none.
+/// <para>
+/// The console sampled its textures bilinearly and the engine's screen polygons are sampled nearest, so the game
+/// samples the reflected picture itself, at each corner of the piece, and draws the piece in the colour it holds.
+/// Sampled nearest, the reflected lamp was a block as wide as a triangle and the blue field was covered with pale
+/// blocks, which the longplay's field does not have (3461 s). The field is smooth now and stands at (12, 61, 112),
+/// where the longplay's stands at (14, 57, 110) (3487 s).
+/// </para>
 /// </para>
 /// <para>
 /// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
@@ -170,10 +177,15 @@ public sealed class RetailUmnCube
                             {
                                 // The reflected picture, added over the cube: the cube's own texture coordinates, folded
                                 // into the window the material's clamp names, and the material's share of the picture.
+                                // The console sampled its textures bilinearly and the engine's screen polygons are sampled
+                                // nearest, so the game samples the reflected picture itself, at each corner, and the
+                                // piece is drawn in the colour it holds: the pale blocks the nearest sampling left over
+                                // the blue field (the longplay's field has none, 3461 s) are the lamp's glow.
                                 float share = surface.ReflectionStrength;
-                                var lit = new[] { Reflected(x.Colour, points[0], share), Reflected(y.Colour, points[1], share), Reflected(z.Colour, points[2], share) };
-                                lamps.Add(new PortableScreenPolygon(points, lit, new[] { Folded(x.Uv, scale), Folded(y.Uv, scale), Folded(z.Uv, scale) },
-                                    surface.Reflection, Blend: "add", Depth: depth));
+                                var lit = new[] { Reflected(lamp, x.Uv, x.Colour, scale, share, points[0]),
+                                    Reflected(lamp, y.Uv, y.Colour, scale, share, points[1]),
+                                    Reflected(lamp, z.Uv, z.Colour, scale, share, points[2]) };
+                                lamps.Add(new PortableScreenPolygon(points, lit, Blend: "add", Depth: depth));
                             }
                         }
                     }
@@ -199,14 +211,26 @@ public sealed class RetailUmnCube
             return light with { W = 1f - (centre + (corner - centre) * outward) };
         }
 
-        /// <summary>The reflected picture's own colour: the material's share of it, over the still's fade.</summary>
-        Vector4 Reflected(Vector4 light, Vector2 at, float share) => new(share, share, share, Shown(light, at).W);
-
-        /// <summary>A texture coordinate folded into the reflected window: the cube's own, at the window's scale.</summary>
-        static Vector2 Folded(Vector2 uv, Vector2 scale)
+        /// <summary>The reflected picture's own colour at a corner: the picture's colour there, bilinearly sampled as the
+        /// console sampled it, over the cube's own light and the material's share of it, and the still's fade.</summary>
+        Vector4 Reflected(RasterImage picture, Vector2 uv, Vector4 light, Vector2 scale, float share, Vector2 at)
         {
             float u = uv.X * scale.X, v = uv.Y * scale.Y;
-            return new Vector2(u - MathF.Floor(u), v - MathF.Floor(v));
+            u -= MathF.Floor(u); v -= MathF.Floor(v);
+            // The console's bilinear sample: the four texels about the coordinate, weighted by how near it lies to each.
+            float fx = u * picture.Width - 0.5f, fy = v * picture.Height - 0.5f;
+            int x0 = (int)MathF.Floor(fx), y0 = (int)MathF.Floor(fy);
+            float tx = fx - x0, ty = fy - y0;
+            var texel = Sample(picture, x0, y0) * ((1 - tx) * (1 - ty)) + Sample(picture, x0 + 1, y0) * (tx * (1 - ty))
+                + Sample(picture, x0, y0 + 1) * ((1 - tx) * ty) + Sample(picture, x0 + 1, y0 + 1) * (tx * ty);
+            return new Vector4(texel.X * share, texel.Y * share, texel.Z * share, Shown(light, at).W);
+        }
+
+        /// <summary>A texel of a picture, as the colour it holds.</summary>
+        static Vector3 Sample(RasterImage picture, int x, int y)
+        {
+            var texel = picture.Pixel(Math.Clamp(x, 0, picture.Width - 1), Math.Clamp(y, 0, picture.Height - 1));
+            return new Vector3(texel.Red / 255f, texel.Green / 255f, texel.Blue / 255f);
         }
     }
 
