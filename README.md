@@ -120,7 +120,11 @@ godot-dotnet --headless --path . res://tests/minigame_contracts.tscn -- --instal
 godot-dotnet --headless --path . res://tests/playthrough_contracts.tscn -- --install-root=/path/to/install
 ```
 
-Rendering checks (`*_render.tscn`) run on an isolated headless compositor (`gamescope --backend headless ...`), never on the desktop.
+Rendering checks (`*_render.tscn`) run on an isolated headless compositor (`gamescope --backend headless ...`), never on the desktop:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/umn_render.tscn -- --install-root=/path/to/install --out-dir=/path/to/captures --place=1823
+```
 
 ---
 
