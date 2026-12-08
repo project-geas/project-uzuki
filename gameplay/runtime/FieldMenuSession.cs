@@ -1440,7 +1440,8 @@ public sealed class FieldMenuSession
     /// <summary>The U.M.N.'s colours, measured on the longplay (3441 s): the title bar's and the header's grey, the page's edge.</summary>
     private static readonly Vector4 UmnBar = new(61 / 255f, 69 / 255f, 81 / 255f, 1f),
         UmnHeader = new(74 / 255f, 78 / 255f, 87 / 255f, 1f), UmnEdge = new(70 / 255f, 88 / 255f, 96 / 255f, 1f), UmnSquare = new(71 / 255f, 64 / 255f, 61 / 255f, 1f),
-        UmnCount = new(40 / 255f, 50 / 255f, 80 / 255f, 0.5f), UmnFootEdge = new(109 / 255f, 93 / 255f, 113 / 255f, 1f);
+        UmnFootEdge = new(109 / 255f, 93 / 255f, 113 / 255f, 1f),
+        CountTop = new(0x60 / 255f, 0x40 / 255f, 0x80 / 255f, 0x30 / 128f), CountBottom = new(0, 0x20 / 255f, 0x34 / 255f, 0x30 / 128f);
 
     /// <summary>A mail's page: its lines after the subject and sender lines and the blank line under them, each a byte range.</summary>
     private static List<(int From, int To)> MailLines(RetailCatalog.UmnMail mail)
@@ -1553,8 +1554,14 @@ public sealed class FieldMenuSession
         float mailEnd = screen.Text("Mail", 15 + nameShift, 12, white, edged: true).X - nameShift;
         screen.Text("/Folder", mailEnd + RetailMenuScreen.Slid(PathNamesFrom - (int)mailEnd, steps), 12, white, edged: true);
         int count = state.MailBox.Count;
-        screen.Quad("", 0, 44, 256, 26, UmnCount);
-        screen.Text($"Num {RetailMenuScreen.Pad(Math.Min(_folderCursor + 1, count), 2)}/{RetailMenuScreen.Pad(count, 2)}", 158, 47, white, edged: true);
+        // The count stands on a ribbon (tskUmnMailExWin: eRibbonSet type 3), 256 by 24 at y 48, sliding in from x −272 by
+        // MoveSlide with 3, shaded down its height from 0x60 0x40 0x80 to 0x00 0x20 0x34 at alpha 0x30 of 0x80.
+        float ribbon = -RetailMenuScreen.Slid(CountSlide, steps);
+        // The screen layer is 224 lines high, so the shade is drawn a line (two of the frame's rows) at a time; and mixed in
+        // display values, as the PS2 mixes.
+        for (int line = 0; line < 12; line++)
+            screen.Quad("", ribbon, 48 + 2 * line, 256, 2, Vector4.Lerp(CountTop, CountBottom, (2 * line + 0.5f) / 23f), blend: "display");
+        screen.Text($"Num {RetailMenuScreen.Pad(Math.Min(_folderCursor + 1, count), 2)}/{RetailMenuScreen.Pad(count, 2)}", 158 + ribbon, 47, white, edged: true);
         int top = Math.Clamp(_folderCursor - (FolderRows - 1), 0, Math.Max(0, count - FolderRows));
         // The rows are windows from 32, 96, 64 apart (tskUmnMailFolder), each sliding in from the left, from −448.
         screen.Offset = new Vector2(-RetailMenuScreen.Slid(FolderSlide, steps), 0f);
@@ -1580,7 +1587,7 @@ public sealed class FieldMenuSession
             screen.Text(state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.", 20, 391 + rise, white, edged: true);
     }
 
-    private const int FolderRows = 4, FolderSlide = 32 + 448;
+    private const int FolderRows = 4, FolderSlide = 32 + 448, CountSlide = 272;
 
     /// <summary>The mail page's half sizes once open, and as it starts to open (tskUmnMailDisp).</summary>
     private const int PageHalfWidth = 240, PageHalfHeight = 147, PageOpening = 6;
