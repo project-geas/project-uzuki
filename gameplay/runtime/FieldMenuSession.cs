@@ -169,8 +169,8 @@ public sealed class FieldMenuSession
     /// <summary>
     /// The U.M.N.'s camera (the studio's camera 0): its eye and its turn about x, y and z, the view seen through it
     /// (xglCameraViewTravel: Trans(eye) · RotY · RotX · RotZ, inverted) and its field (0.9159 rad, UmnBgCubeInit). The
-    /// mail screen looks from 4 back with no turn; the talk's places it beside the Procurator (UmnProcuratorManzai, the
-    /// eye and turn at 0xa12250 and 0xa12240).
+    /// mail screen looks from 4 back with no turn (its eye at 0xa12230); the talk's places it beside the Procurator
+    /// (UmnProcuratorManzai, the eye and turn at 0xa121e0 and 0xa121d0).
     /// </summary>
     private Vector3 _umnEye = MailEye, _umnTurn;
     private static readonly Vector3 MailEye = new(0f, 0f, 4f), TalkEye = new(-1.165374f, 1.183991f, 0.2238139f), TalkTurn = new(-0.1309001f, -2.1264544f, -0.05585036f);
@@ -201,7 +201,8 @@ public sealed class FieldMenuSession
 
     /// <summary>
     /// How opaque Shion stands in the talk, and her place, turn and size: 2.5 ahead of the Procurator along its turn
-    /// (the offset at 0xa121d0), turned a quarter round from it, at half size (the size at 0xa121e0).
+    /// (the offset at 0xa12160), turned about y by a half turn less the Procurator's own (UmnProcuratorManzai2 gives
+    /// her π/2 − its turn), at half size (the size at 0xa12170).
     /// </summary>
     public float ShionShown { get; private set; }
     public Vector3 ShionAt => RabbitAt + Vector3.Transform(new Vector3(0f, 0f, 2.5f), Matrix4x4.CreateRotationY(RabbitTurn));
@@ -273,7 +274,7 @@ public sealed class FieldMenuSession
 
     /// <summary>
     /// The close-ups' cameras in the U.M.N.'s space (y up, as the models stand): each at its model's place and turn,
-    /// moved by the turned offset (the Procurator's 0.04, 1, 2.25 at 0xa12260; Shion's 0, 0.88, 0.5 at 0xa121f0), so it
+    /// moved by the turned offset (the Procurator's 0.04, 1, 2.25 at 0xa121f0; Shion's 0, 0.88, 0.5 at 0xa12180), so it
     /// faces the model; Shion's leans 0.3 down and stands from her root. Each sees 0.6981 rad (40°) across the screen's height
     /// (xglCameraTravelInit's field), its picture centred on its window and cut to it.
     /// </summary>

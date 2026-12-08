@@ -12,7 +12,8 @@ namespace Wol.Games.Saga.Runtime;
 /// The U.M.N.'s backdrop (tskUmnBgCubeMain): the cube <c>endou/umn/cube.lex</c> grown 7.5 times about its centre, seen
 /// through the U.M.N.'s camera (4 units back from the centre on the mail screen, beside the Procurator in its talk). It starts at a random
 /// turn about each axis (xglFRand) and turns 0.001 radians further about each every frame, turned about x, then y, then
-/// z. It is lit by an ambient light of 1 and three parallel lights of 0.8 (the table at 0xa11e70).
+/// z. It is lit by an ambient light of 1 and three parallel lights of 0.8 (the table at 0xa11e60: the ambient at
+/// 0xa11e60, the three colours at 0xa11e80, 0xa11e90 and 0xa11ea0, the directions at 0xa11eb0, 0xa11ec0 and 0xa11ed0).
 /// <para>
 /// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
 /// a fan from the screen's centre to its corners and fades out: the centre's alpha starts at 0x80 and loses 8 a frame,

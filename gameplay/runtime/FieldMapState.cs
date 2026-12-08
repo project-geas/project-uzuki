@@ -1305,7 +1305,8 @@ public sealed class FieldMapState
     /// The U.M.N.'s Procurator, U-Kun (MenuModelCreate 0x1d, robo/etc/ukn_g), standing at <paramref name="at"/> in the
     /// U.M.N., turned <paramref name="turn"/> about y and grown <paramref name="size"/> times, seen through the U.M.N.'s
     /// <paramref name="view"/> with its <paramref name="fieldOfView"/>. It stands in the first of its motions, lit by its own
-    /// lights (LocalLightSet, the table at 0xa121a0, in the U.M.N.'s world), and fades in over
+    /// lights (LocalLightSet, the table at 0xa120f0: the ambient at 0xa120f0, the three colours at 0xa12100, 0xa12110
+    /// and 0xa12120, the three directions at 0xa12130, 0xa12140 and 0xa12150, in the U.M.N.'s world), and fades in over
     /// <paramref name="frames"/> as the Characters screen's model does (MenuModelUnitOpen type 2).
     /// </summary>
     public void ShowUmnModel(System.Numerics.Matrix4x4 view, Vector3 at, float turn, float size, float fieldOfView, int frames)
