@@ -51,14 +51,21 @@ public partial class UmnRender : Node
             if (!title.Session.LoadGame(1)) throw new InvalidOperationException($"Failed to load Place {place}.");
             for (int frame = 0; frame < 240 && !title.Field.HasControl; frame++) await Frames(1);
 
+            // The field as it stands under the U.M.N., for the picture the U.M.N. covers.
+            await Capture(Path(outDir, $"umn-0-field-{place}.png"), "Field");
+
             // The mail the script delivered, and the U.M.N. the script asks for (Runtime.mailExec).
             title.Field.State.MailFlag((4 << 24) | mail);
             title.Field.MailRequested = true;
             for (int frame = 0; frame < 240 && !title.Session.FieldMenu.MailOpen; frame++) await Frames(1);
             if (!title.Session.FieldMenu.MailOpen) throw new InvalidOperationException("The U.M.N.'s mail screen did not open.");
-            // The cube turns into its place and the windows slide in as the retail's tasks bring them.
-            await Frames(120);
-            await Capture(Path(outDir, $"umn-1-mail-{place}.png"), "Mail");
+            // The cube turns into its place and the windows slide in as the retail's tasks bring them. The mail
+            // is written out every ten frames, so a frame of the longplay's can be matched against the same moment.
+            for (int frame = 10; frame <= 150; frame += 10)
+            {
+                await Frames(10);
+                await Capture(Path(outDir, $"umn-mail-{place}-f{frame}.png"), $"Mail {frame}");
+            }
             GD.Print("UMN_DIAG mail: " + title.Field.UmnDiagnostic() + " camera=" + title.Field.Presentation?.CameraEye + " target=" + title.Field.Presentation?.CameraTarget
                 + " umn_eye=" + title.Session.FieldMenu.UmnEye + " umn_turn=" + title.Session.FieldMenu.UmnTurn
                 + " rabbit_at=" + title.Session.FieldMenu.RabbitAt + " rabbit_size=" + title.Session.FieldMenu.RabbitSize + " rabbit_turn=" + title.Session.FieldMenu.RabbitTurn);
@@ -67,15 +74,13 @@ public partial class UmnRender : Node
             Press("ps_cross");
             for (int frame = 0; frame < 120 && !title.Session.FieldMenu.Talking; frame++) await Frames(1);
             if (!title.Session.FieldMenu.Talking) throw new InvalidOperationException("The Procurator's talk did not start.");
-            // The talk's close-ups open from nothing, sliding out to their own size; the frame is taken once they stand open.
-            for (int frame = 0; frame < 300; frame++)
+            // The talk's close-ups open from nothing, sliding out to their own size; the frames are written out
+            // every ten frames from the talk's start, so a frame of the longplay's can be matched against the same moment.
+            for (int frame = 10; frame <= 220; frame += 10)
             {
-                await Frames(1);
-                var rabbit = title.Session.FieldMenu.RabbitPanel;
-                if (rabbit is { } panel && panel.Right - panel.Left >= 224 && panel.Bottom - panel.Top >= 272) break;
+                await Frames(10);
+                await Capture(Path(outDir, $"umn-talk-{place}-f{frame}.png"), $"Talk {frame}");
             }
-            await Frames(60);
-            await Capture(Path(outDir, $"umn-2-talk-{place}.png"), "Talk");
             GD.Print("UMN_DIAG talk: " + title.Field.UmnDiagnostic());
             GD.Print($"UMN_PANELS: rabbit={title.Session.FieldMenu.RabbitPanel} shion={title.Session.FieldMenu.ShionPanel} " +
                 $"rabbit_at={title.Session.FieldMenu.RabbitAt} rabbit_size={title.Session.FieldMenu.RabbitSize} " +

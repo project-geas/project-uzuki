@@ -126,6 +126,9 @@ Rendering checks (`*_render.tscn`) run on an isolated headless compositor (`game
 gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/umn_render.tscn -- --install-root=/path/to/install --out-dir=/path/to/captures --place=1823
 ```
 
+The U.M.N. check writes the field as it stands under the U.M.N., then the mail screen and the talk, a frame every
+ten frames of each, so that a frame of the longplay's can be matched against the same moment of ours.
+
 ---
 
 ## Documentation Index
