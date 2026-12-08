@@ -121,12 +121,14 @@ public static class RetailModel
     private const int ReflectionFlag = 0x1000, ReflectionTexture = 0x138, ReflectionClamp = 0x148, ReflectionStrength = 0xfc;
 
     /// <summary>
-    /// How much stronger the reflection is drawn than its material's strength. The pass's blend and strength are decoded
-    /// (ALPHA_1 0x68, vertex colour +0xfc × 128), yet the longplay's iris stands about 40 brighter than the decoded pass
-    /// gives (SCE01002 at 1006.6 s: iris region 120,155,154 against 81,137,131); the lights or the picture behind that
-    /// are not decoded, so the strength is fitted to the longplay: 2.5 gives 108,163,157 there.
+    /// How much stronger the reflection is drawn than its material's strength, where the picture it reflects is not the
+    /// material's own. The pass's blend and strength are decoded (ALPHA_1 0x68, vertex colour +0xfc × 128), yet the
+    /// longplay's iris stands about 40 brighter than the decoded pass gives (SCE01002 at 1006.6 s: iris region 120,155,154
+    /// against 81,137,131); the lights or the picture behind that are not decoded, so the strength is fitted to the
+    /// longplay: 2.5 gives 108,163,157 there. A pass that draws the reflected picture itself, over a picture it reads
+    /// whole, needs no fit: the U.M.N.'s cube's own backdrop takes the material's share as it is (0.35).
     /// </summary>
-    private const float ReflectionFit = 2.5f;
+    public const float ReflectionFit = 2.5f;
 
     /// <summary>The word a packet starts with, and the word it ends with.</summary>
     private const uint PacketStart = 0x01000101, PacketEnd = 0x17000000;
@@ -1025,7 +1027,7 @@ public static class RetailModel
             Reflection = (flags & ReflectionFlag) == 0 ? null : BuildTexture(
                 (ulong)(uint)Word(model, offset + ReflectionTexture + 4) << 32 | (uint)Word(model, offset + ReflectionTexture),
                 (ulong)(uint)Word(model, offset + ReflectionClamp + 4) << 32 | (uint)Word(model, offset + ReflectionClamp), 0),
-            ReflectionStrength = (flags & ReflectionFlag) == 0 ? 0f : Float(model, offset + ReflectionStrength) * ReflectionFit,
+            ReflectionStrength = (flags & ReflectionFlag) == 0 ? 0f : Float(model, offset + ReflectionStrength),
         };
         var part = new Part
         {
@@ -1508,7 +1510,9 @@ public static class RetailModel
                 LightSpecularPower = src.SpecularPower,
                 LightSpecularOwn = src.SpecularOwn,
                 ReflectionWindow = vertexLit && src.ReflectionWindow != Vector4.Zero ? src.ReflectionWindow : null,
-                ReflectionStrength = src.ReflectionStrength,
+                // The engine's model path reflects the picture it draws with, at a window of it, where the retail
+                // reflects a picture of its own: the share it adds is fitted to the longplay (see ReflectionFit).
+                ReflectionStrength = src.ReflectionStrength * ReflectionFit,
                 Uvs = uvs,
                 WrapU = src.WrapU,
                 WrapV = src.WrapV,

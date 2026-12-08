@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 135;
+    public const int Schema = 136;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -860,6 +860,9 @@ public sealed class RetailInstallation
                             formation.Append('\t').Append(string.Join(' ', new[] { at.X, at.Y, at.Z, normal.X, normal.Y, normal.Z, uv.X, uv.Y }
                                 .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
                         }
+                        // The picture the surface reflects and the share of it the material adds: the formation's materials
+                        // reflect nothing, so the line ends with neither.
+                        formation.Append('\t').Append("").Append('\t').Append("0");
                         formation.Append('\n');
                     }
                 }
@@ -888,6 +891,17 @@ public sealed class RetailInstallation
                             cube.Append('\t').Append(string.Join(' ', new[] { at.X, at.Y, at.Z, normal.X, normal.Y, normal.Z, uv.X, uv.Y }
                                 .Select(value => value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
                         }
+                        // The picture the material reflects and the share of it the material adds: the retail draws the cube
+                        // again with it, over the cube's own. It is a window of the same sheet, half as wide as the cube's
+                        // own picture, with a palette of its own.
+                        string reflection = surface.Reflection is null ? "" : $"umn_cube_{index}_reflect";
+                        if (surface.Reflection is { } reflected)
+                        {
+                            _host.SavePng(sheet.Picture(reflected), Path.Combine(stage, reflection + ".png"));
+                            files[reflection] = reflection + ".png";
+                        }
+                        cube.Append('\t').Append(reflection).Append('\t')
+                            .Append(surface.ReflectionStrength.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
                         cube.Append('\n');
                     }
                     File.WriteAllText(Path.Combine(stage, "umn_cube.txt"), cube.ToString());
