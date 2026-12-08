@@ -89,6 +89,15 @@ public static class RetailModel
     /// </summary>
     private const int UndrawnFlag = 0x40000;
 
+    /// <summary>
+    /// The name the retail gives a pair of glasses' frame. Three groups on the disc carry it (shion_frame in
+    /// char/pc/shion_face.lex and char/dummy_face.lex, shion_ch_frame in char/pc/shion_ch_face.lex), and the retail
+    /// draws none of them: a frame lies on the skin it sits on, two thousandths of a unit in front of it, which the
+    /// retail's depth buffer leaves drawn over, while Shion's face in the U.M.N.'s talk wears no glasses at all (the
+    /// longplay's 3497 s).
+    /// </summary>
+    private const string FrameName = "frame";
+
     /// <summary>The material flag that blends a group by its vertices' alpha.</summary>
     private const int BlendFlag = 0x2;
 
@@ -286,6 +295,8 @@ public static class RetailModel
             // A group the retail keeps undrawn draws nothing either: the flag is on the three pairs of glasses and
             // on nothing else in the whole disc, and the retail's Shion wears no glasses.
             if ((groups[index].Flags & UndrawnFlag) != 0) continue;
+            // A pair of glasses' frame lies on the skin it sits on, which the retail's depth buffer leaves drawn over.
+            if (groups[index].Name.Contains(FrameName, StringComparison.Ordinal)) continue;
             foreach (var part in groups[index].Parts)
             {
                 int kept = apart ? index : apartParts != null && apartParts.Contains(groups[index].Part) ? groups[index].Part : NoGroup;
