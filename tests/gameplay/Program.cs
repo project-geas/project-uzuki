@@ -97,6 +97,58 @@ using (var doc = JsonDocument.Parse(flowDoc))
         throw new InvalidOperationException("SceneScript -> ISceneHost contract failed.");
 }
 
+// 4a. Verify the retail's Java strings are the runtime's own: a string buffer builds the text a script prints, as
+// ST0240 builds the item box's message with String.valueOf and StringBuffer.
+const string stringsDoc = """
+{
+  "scene": "TEST_STRINGS",
+  "classes": {
+    "TEST_STRINGS": { "super": null, "ints": 0, "floats": 0, "references": 0, "static_ints": 0, "static_floats": 0, "static_references": 0 },
+    "java/lang/StringBuffer": { "super": null, "ints": 1, "floats": 0, "references": 1, "static_ints": 0, "static_floats": 0, "static_references": 0 }
+  },
+  "flows": [
+    {
+      "id": "TEST_STRINGS",
+      "slots": { "ints": 0, "floats": 0, "references": 4 },
+      "flow": {
+        "id": "TEST_STRINGS",
+        "entry": "start",
+        "nodes": {
+          "start": {
+            "transitions": [
+              {
+                "automatic": true,
+                "effects": [
+                  { "set": "local", "slot": 0, "k": "A", "v": { "new": "java/lang/StringBuffer" } },
+                  { "call": "java/lang/StringBuffer.<init>(Ljava/lang/String;)V", "args": [ { "s": "Mission Key" } ], "this": { "l": 0, "k": "A" } },
+                  { "set": "local", "slot": 1, "k": "A", "v": { "call": "java/lang/StringBuffer.append(Ljava/lang/String;)Ljava/lang/StringBuffer;", "args": [ { "s": " obtained!" } ], "this": { "l": 0, "k": "A" } } },
+                  { "set": "local", "slot": 2, "k": "A", "v": { "call": "java/lang/StringBuffer.toString()Ljava/lang/String;", "args": [], "this": { "l": 1, "k": "A" } } },
+                  { "call": "xeno/util/Window.print(Ljava/lang/String;)V", "args": [ { "l": 2, "k": "A" } ] },
+                  { "set": "local", "slot": 3, "k": "A", "v": { "call": "java/lang/String.valueOf(Ljava/lang/Object;)Ljava/lang/String;", "args": [ { "l": 2, "k": "A" } ] } },
+                  { "call": "xeno/util/Window.print(Ljava/lang/String;)V", "args": [ { "l": 3, "k": "A" } ] }
+                ],
+                "end": "complete"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
+""";
+var stringHost = new InMemorySceneHost();
+using (var doc = JsonDocument.Parse(stringsDoc))
+{
+    var script = new SceneScript(doc.RootElement, stringHost);
+    script.Start();
+    script.Advance();
+    if (script.Unpresented.Count != 0)
+        throw new InvalidOperationException($"The Java string natives are not carried out: {string.Join(", ", script.Unpresented.Keys)}.");
+    if (stringHost.Messages.Count != 2 || stringHost.Messages[0] != "Mission Key obtained!" || stringHost.Messages[1] != "Mission Key obtained!")
+        throw new InvalidOperationException($"A string buffer did not build the text the script prints: '{string.Join("', '", stringHost.Messages)}'.");
+}
+
 
 // 5. Verify BattleRules, PokerRules, SlotsRules, XenocardRules, and AgwsArenaRules without Godot.
 int[] forcedPlaces = { 9001, 9002, 9003, 9004, 9005, 9011, 9012, 9013, 9014, 9015, 9021, 9022, 9023, 9024, 9025, 9026 };

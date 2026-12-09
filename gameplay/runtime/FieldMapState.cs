@@ -5870,6 +5870,9 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.CaptureEnd()V"] = static (_, _) => { },
             ["xeno/util/Runtime.disable(I)V"] = (_, call) => State.Disable(call.Ints[0]),
             ["xeno/util/Runtime.enable(I)V"] = (_, call) => State.Enable(call.Ints[0]),
+            // The name the retail gives an item (GetItemName): its tables of the items, the equipment and the event
+            // items, the kind first and the number after it, as the item natives name them.
+            ["xeno/util/Runtime.getItemName(II)Ljava/lang/String;"] = (_, call) => call.Reference = _catalog?.ItemName(call.Ints[0], call.Ints[1]) ?? "",
             // The item natives name an item by its kind and its number (dataBoxInc, dataBoxDec, dataBoxChk): adding and
             // removing change its count by one, and the check answers the count. Place 260 checks
             // event item 12 to choose between its red box and the box that stands in it.
