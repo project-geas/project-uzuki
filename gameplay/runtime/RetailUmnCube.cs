@@ -33,6 +33,14 @@ namespace Wol.Games.Saga.Runtime;
 /// blocks, which the longplay's field does not have (3461 s). The field is smooth now and stands at (12, 61, 112),
 /// where the longplay's stands at (14, 57, 110) (3487 s).
 /// </para>
+/// <para>
+/// The dots the longplay's field carries are that lamp: the reflected picture is a lamp on a dark ground, and the
+/// console sampled it per pixel, so each lamp came out as a soft ball (3487 s). The game samples the picture at the
+/// corners of a piece, and the lamp is smaller than a piece, so the corners that fall inside it are few and our dots
+/// are rings around a dull centre where the longplay's are filled. Drawing the reflected picture per pixel needs the
+/// engine's screen polygons to sample their picture with a filter of the game's choosing, as its screen quads already
+/// do (PortableScreenQuad's Smooth), and the game to draw the reflection as a textured piece with the coordinates
+/// folded into the reflected window instead of sampling the picture itself.
 /// </para>
 /// <para>
 /// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
