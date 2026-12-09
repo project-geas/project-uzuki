@@ -59,6 +59,7 @@ public partial class FieldMap : Node3D
     public void Choose() => Core.Choose();
     public FieldMapState.Point? PlayerPosition => Core.PlayerPosition;
     public FieldMapState.Actor? Player => Core.Player;
+    public FieldActor PlayerCharacter => Core.PlayerCharacter;
     public int LastSoundEffect => Core.LastSoundEffect;
     public FieldActor? DrillActor => Core.DrillActor;
     public bool DrillActive => Core.DrillActive;

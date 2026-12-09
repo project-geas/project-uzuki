@@ -53,6 +53,7 @@ The natives of a scene's *stage* are bound by the stage that presents it (`runti
 | `Chr.setTranslate`, `setRotate`, `setScale`, `setVisible`, `Unit.setTranslate`, `setRotate`, `setScale`, `setVisible` | Where a character or a unit stands, which way it faces, how big it is and whether it is shown. |
 | `Chr.mtn`, `Unit.mtn`, `Chr.start`, `Unit.start`, `Chr.signal` | The motion a character plays, the way it is carried forward, and the signal it is given. |
 | `Chr.look_*`, `Chr.getRotate`, `Unit.getRotate`, `Unit.getTranslate` | Where a character looks, and the turn and the place it is read back in. |
+| `Chr.setEdgeFall`, `Chr.setElevatorMode` | The retail's own flags of the character: the edge fall (bit 0x8) and the elevator mode (bit 0x20) of the character's own word of flags, the halfword at 0x4d0 of the character. |
 | `Camera.setTranslate`, `setRotate`, `setFov`, `transSPL`, `rotateSPL` | The camera of the scene: where it stands, which way it looks, how much it sees, and the smooth moves it makes along the points the script gives it. |
 | `Camera.change`, `start` | The retail's eight-camera studio: `Camera.create(id)` creates a studio camera, `change` makes it the active camera the scene is drawn with, and `start(mode, target)` records its mode and follow target. |
 | `Light.setColor`, `Light.setDirection2`, `Stage.setColor` | The light of the scene and the colour the stage tints it by. |

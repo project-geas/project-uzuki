@@ -49,6 +49,19 @@ public sealed class FieldActor
     public int MotionFlags { get; set; }
 
     /// <summary>
+    /// Whether the character may fall off the edge of the ground it walks on (<c>Chr.setEdgeFall</c>): the retail
+    /// sets its own bit 0x8 in the character's own word of flags, the halfword at 0x4d0 of the character
+    /// (<c>Java_xeno_Chr_setEdgeFall__I</c>, 0x2ffdf8).
+    /// </summary>
+    public bool EdgeFall { get; set; }
+
+    /// <summary>
+    /// Whether the character rides the elevator (<c>Chr.setElevatorMode</c>): the retail sets its own bit 0x20 in
+    /// the same word (<c>Java_xeno_Chr_setElevatorMode__I</c>, 0x3000a8).
+    /// </summary>
+    public bool ElevatorMode { get; set; }
+
+    /// <summary>
     /// The render level the actor is drawn with, as the retail's own word. The retail keeps the word in the actor and
     /// hands it to its model library, which shades the actor with it; the engine's materials know no such word, so the
     /// level is carried and not acted on.

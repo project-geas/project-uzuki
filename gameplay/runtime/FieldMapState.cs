@@ -222,6 +222,9 @@ public sealed class FieldMapState
     /// <summary>The number the engine knows the player by: the actor the game puts under the player's control.</summary>
     private int _playerId = -1;
 
+    /// <summary>The script's own object for the player, as the script made it the player.</summary>
+    private object? _playerPeer;
+
     /// <summary>The stage script's own camera: where it stands, how it is turned, how much it sees and how near it looks.</summary>
     private Vector3 _cameraTurn, _cameraPlace, _cameraView;
     private float _cameraFov = 60f, _cameraRoll, _cameraNear = 0.05f, _cameraFar = 10000f;
@@ -501,6 +504,13 @@ public sealed class FieldMapState
 
     /// <summary>The actor the game puts under the player's control: the model it is drawn with and where it stands.</summary>
     public Actor? Player { get; private set; }
+
+    /// <summary>
+    /// The player's own character: the state the retail's scripts give it. The retail's <c>Chr.setPlayer</c>
+    /// (0x2fcd48) creates the player's character with the model of the character that leads the party, so the calls
+    /// the scripts make on the player reach it; the field draws the player through the engine.
+    /// </summary>
+    public FieldActor PlayerCharacter { get; private set; } = new();
 
     /// <summary>
     /// The character that leads the party when the game has named none: the retail's first character, Shion. The
@@ -5524,6 +5534,8 @@ public sealed class FieldMapState
         _loaded.Clear();
         _offRadar.Clear();
         _cast.Clear();
+        _playerPeer = null;
+        PlayerCharacter = new FieldActor();
         _touching.Clear();
         _splines.Clear();
         _cameraTransMove = null;
@@ -5607,7 +5619,15 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.getEntrance()I"] = (_, call) => call.Int = _entrance,
             // The stage script decides when the player has the control of its own actor.
             ["xeno/util/Runtime.setPlayerControl(Z)V"] = (_, call) => SetPlayerControl(call.Ints[0] != 0),
-            ["xeno/Chr.setPlayer()V"] = (scene, call) => { if (call.This is ScriptObject player) scene.Player = player; },
+            // The player is the character the script makes the player: the retail's own setPlayer creates it with
+            // the model of the character that leads the party, and the calls the scripts make on it reach it.
+            ["xeno/Chr.setPlayer()V"] = (scene, call) =>
+            {
+                if (call.This is not ScriptObject player) return;
+                scene.Player = player;
+                _playerPeer = player;
+                PlayerCharacter = new FieldActor();
+            },
             // Map visibility: negative hides/shows the whole map, non-negative toggles a map surface group (0x3051f8).
             ["xeno/Stage.setVisible(IZ)V"] = (_, call) => SetStageVisible(call.Ints[0], call.Ints[1] != 0),
             // The field's window: the message it shows, the key it waits for and the signal the player gives it.
@@ -5976,6 +5996,14 @@ public sealed class FieldMapState
             // The flags the script gives the actor, the way it looks and the path it is started by.
             ["xeno/Chr.setFlags(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Flags = call.Ints[0]; },
             ["xeno/Chr.getFlags()I"] = (_, call) => call.Int = ActorOf(call)?.Flags ?? 0,
+            // The retail's own flags of the character: the edge fall (its bit 0x8) and the elevator mode (its bit
+            // 0x20) of the character's own word of flags, the halfword at 0x4d0 of the character (0x2ffdf8 and
+            // 0x3000a8). The retail's field carries the two bits and acts on neither: the word is written by the
+            // player's and the NPCs' own steps, which keep its bit 0x2 and clear its bits 0x1, and it is read in one
+            // place only, the aim map's unit look check, where the elevator bit's own write is overwritten before
+            // the check is made.
+            ["xeno/Chr.setEdgeFall(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.EdgeFall = call.Ints[0] != 0; },
+            ["xeno/Chr.setElevatorMode(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ElevatorMode = call.Ints[0] != 0; },
             ["xeno/Chr.look_default()V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Gaze.Target = GazeTarget.Default; },
             ["xeno/Chr.look_char(Ljava/lang/Object;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) { actor.Gaze.Target = GazeTarget.Character; actor.Gaze.Object = call.References[0]; } },
             ["xeno/Chr.look_unit(Ljava/lang/Object;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) { actor.Gaze.Target = GazeTarget.Unit; actor.Gaze.Object = call.References[0]; } },
@@ -6333,13 +6361,14 @@ public sealed class FieldMapState
     /// The actor a native addresses, as the script's own object holds it: the state the script gives the actor.
     /// </summary>
     /// <param name="call">The native's call.</param>
-    private FieldActor? ActorOf(NativeCall call) => call.This is { } peer && _cast.TryGetValue(peer, out var actor) ? actor : null;
+    private FieldActor? ActorOf(NativeCall call) => ActorOf(call.This);
 
     /// <summary>
     /// The actor a native addresses by the script's own object, which the native names as its argument.
     /// </summary>
     /// <param name="peer">The script's own object for the actor.</param>
-    private FieldActor? ActorOf(object? peer) => peer is { } held && _cast.TryGetValue(held, out var actor) ? actor : null;
+    private FieldActor? ActorOf(object? peer) => peer is { } held && _cast.TryGetValue(held, out var actor) ? actor
+        : peer is { } player && ReferenceEquals(player, _playerPeer) ? PlayerCharacter : null;
 
     /// <summary>
     /// Puts the actor where the script's own fields say it stands, as the retail's own setter does.

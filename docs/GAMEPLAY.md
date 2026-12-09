@@ -20,6 +20,7 @@ This document summarizes the live gameplay systems implemented in `gameplay/runt
 
 - **Coverage**: All 387 field places (`FieldContracts` verifies all 387 stage scripts placing 2,805 actors with 0 unpresented natives).
 - **Walkmesh & Movement**: Multi-layer `PortableWalkLayer` walkmeshes loaded through `IPortableFieldPresentation.LoadField` and `AttachPlayer`.
+- **Player Character**: The player is a character of its own (`FieldMapState.PlayerCharacter`), as the retail's `Chr.setPlayer` creates it, so the scripts' calls on the player reach it. That includes the retail's own flags of the character: the edge fall (`Chr.setEdgeFall`) in five places and the elevator mode (`Chr.setElevatorMode`) in thirty-six.
 - **Cameras & Splines**: Map camera presets, camera limit bounds, and 64-point scripted camera/actor splines.
 - **Interactions**:
   - `Chr.talkto` / `Chr.touchto` NPC and trigger handlers.

@@ -233,6 +233,8 @@ public partial class FieldContracts : Node
             var missing = new List<int>();
             var unfinished = new List<string>();
             var withoutPlayer = new List<int>();
+            var edgeFalls = new List<int>();
+            var elevatorModes = new List<int>();
             var controlledPlaces = new List<int>();
             var boxPlaces = new List<(int Place, int Serial)>();
             foreach (var place in content.Places.Values)
@@ -252,6 +254,10 @@ public partial class FieldContracts : Node
                 if (field.HasControl) controlled++; else controlledPlaces.Add(place.Id);
                 if (field.Window is { Open: true }) windows.Add(place.Id);
                 if (field.Menu is { Items.Count: > 0 }) menus.Add(place.Id);
+                // The places whose scripts put the player in the retail's own flags of the character: the edge fall
+                // and the elevator mode.
+                if (field.PlayerCharacter.EdgeFall) edgeFalls.Add(place.Id);
+                if (field.PlayerCharacter.ElevatorMode) elevatorModes.Add(place.Id);
                 foreach (var itemBox in field.ItemBoxes) boxPlaces.Add((place.Id, itemBox.GetArgument(2, 2)));
                 if (field.Script != null) foreach (var (signature, count) in field.Script.Unpresented) unpresented[signature] = unpresented.GetValueOrDefault(signature) + count;
                 foreach (int id in field.Missing) if (!missing.Contains(id)) missing.Add(id);
@@ -267,6 +273,15 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"The stage scripts should put the player on a point in the {mapped} places whose map holds points, not {players}: {string.Join(", ", withoutPlayer)}.");
             // Every model the stage scripts name is one the installation holds.
             if (missing.Count != 0) throw new InvalidOperationException($"The stage scripts should name {missing.Count} models the disc does not hold: {string.Join(", ", missing)}.");
+            // The places whose scripts put the player in the retail's own flags of the character: the edge fall (the
+            // retail's bit 0x8 of the player's own word of flags) in the five places that name it, and the elevator
+            // mode (its bit 0x20) in the thirty-six that do.
+            if (edgeFalls.Count != 5)
+                throw new InvalidOperationException($"The stage scripts should put the player in the edge fall in 5 places, not {edgeFalls.Count}: {string.Join(", ", edgeFalls)}.");
+            if (elevatorModes.Count != 36)
+                throw new InvalidOperationException($"The stage scripts should put the player in the elevator mode in 36 places, not {elevatorModes.Count}: {string.Join(", ", elevatorModes)}.");
+            if (unpresented.ContainsKey("xeno/Chr.setEdgeFall(I)V") || unpresented.ContainsKey("xeno/Chr.setElevatorMode(I)V"))
+                throw new InvalidOperationException("The stage scripts should not call the two natives the field does not carry out.");
 
             // A place whose map watches more than one part of the map with different cameras: the camera follows the
             // player into the zone it walks into.
@@ -306,6 +321,8 @@ public partial class FieldContracts : Node
             GD.Print($"FIELD_CONTRACTS_OK: {menus.Count} places open the retail's menu: {string.Join(", ", menus)}");
             GD.Print($"FIELD_CONTRACTS_OK: {boxPlaces.Count} item boxes (place:serial): {string.Join(", ", boxPlaces.Select(found => $"{found.Place}:{found.Serial}"))}");
             GD.Print($"FIELD_CONTRACTS_OK: the places load the faces of their characters: {dressed.Faces.Count} in the place 322");
+            GD.Print($"FIELD_CONTRACTS_OK: the player is in the edge fall in {edgeFalls.Count} places: {string.Join(", ", edgeFalls)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the player is in the elevator mode in {elevatorModes.Count} places: {string.Join(", ", elevatorModes)}");
             int calls = 0;
             foreach (var count in unpresented.Values) calls += count;
             GD.Print($"FIELD_CONTRACTS_OK: the field's scripts call {unpresented.Count} natives that are not carried out, {calls} times: {string.Join(", ", unpresented.Keys)}");
