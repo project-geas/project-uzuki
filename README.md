@@ -132,6 +132,13 @@ gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fix
 The U.M.N. check writes the field as it stands under the U.M.N., then the mail screen and the talk, a frame every
 ten frames of each, so that a frame of the longplay's can be matched against the same moment of ours.
 
+The place check draws one place of the field as the game draws it; `--frames=N` runs the place's own script on for N
+frames before the shot, so the picture can be taken at the moment the longplay's is:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/place_render.tscn -- --install-root=/path/to/install --out=/path/to/capture.png --place=210 --camera=game --frames=600
+```
+
 ---
 
 ## Documentation Index

@@ -13,7 +13,8 @@ namespace Wol.Games.Saga.Tests;
 /// map the place shows and the actors it holds, drawn with the engine's field scene. Arguments: <c>--install-root=</c>
 /// an installation, <c>--out=PNG</c> and <c>--place=N</c> for the place to draw, <c>--entrance=N</c> for the entrance it is
 /// entered by (1 when not given), <c>--aim</c> to stand the player by the place's first crate with the shot, <c>--look=WORDS</c> to view the first object whose model's name holds them, and <c>--lid=N</c> to draw the place's first item box close up with its lid turned
-/// as far as count N turns it.
+/// as far as count N turns it. <c>--frames=N</c> runs the place's own script on for N frames before the shot, so the
+/// picture can be taken at the moment the longplay's is.
 /// </summary>
 public partial class PlaceRender : Node
 {
@@ -22,9 +23,11 @@ public partial class PlaceRender : Node
         string output = "", place = "210", camera = "check", entrance = "1", lid = "";
         bool aim = false;
         string look = "";
+        int frames = 0;
         foreach (string argument in OS.GetCmdlineUserArgs())
         {
             if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
+            if (argument.StartsWith("--frames=", StringComparison.Ordinal)) frames = int.Parse(argument["--frames=".Length..], System.Globalization.CultureInfo.InvariantCulture);
             if (argument.StartsWith("--place=", StringComparison.Ordinal)) place = argument["--place=".Length..];
             if (argument.StartsWith("--camera=", StringComparison.Ordinal)) camera = argument["--camera=".Length..];
             if (argument.StartsWith("--entrance=", StringComparison.Ordinal)) entrance = argument["--entrance=".Length..];
@@ -124,6 +127,8 @@ public partial class PlaceRender : Node
                 GD.Print($"PLACE_RENDER_LOOK: {seen.Model} at {seen.Position}");
             }
 
+            // The place's own script runs on, so the shot can be taken at the moment the longplay's is.
+            for (int frame = 0; frame < frames; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             for (int frame = 0; frame < 6; frame++)
             {
                 await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
