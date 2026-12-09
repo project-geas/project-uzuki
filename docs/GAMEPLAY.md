@@ -34,6 +34,7 @@ This document summarizes the live gameplay systems implemented in `gameplay/runt
 ## 3. Combat & RPG Progression (`BattleRules`, `BattleSession`, `GameState`)
 
 - **Encounters**: Covers both field enemy encounters and all 16 forced story boss battles (`9001..9026`), driven by Godot-free `BattleSession` over `IUIOverlay`.
+- **Battle Window**: The battle's message window is the retail's `WindowDX` box, mixed with the scene under it: its fill (6, 33, 72) and its lighter lines (28, 55, 93) two thirds opaque over whatever lies behind, so the longplay's window reads (44, 64, 95) over the simulation room's wall (900 s) and (10, 28, 54) over the hangar's dark wall (1680 s).
 - **Turn-Based Mechanics**:
   - **Event Slot**: Cycles retail bonuses (`Critical`, `Boost`, `Skill`, `PointsX2`).
   - **Boost**: Spend boost gauge to insert extra immediate turns.
