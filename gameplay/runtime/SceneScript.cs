@@ -489,6 +489,38 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         if (_natives.TryGetValue(signature, out var bound)) return bound;
         return signature switch
         {
+        // The retail's strings are the runtime's own: a Java string is the runtime's string, and a string buffer is a
+        // script object whose own reference slot holds the text it has built (the class's "strings" field) and whose int
+        // slot holds how long that text is (its "count").
+        "java/lang/String.valueOf(Ljava/lang/Object;)Ljava/lang/String;" => static (_, call) => call.Reference = call.References[0] switch
+        {
+            null => "null",
+            string text => text,
+            var other => other.ToString() ?? "null",
+        },
+        "java/lang/StringBuffer.<init>(Ljava/lang/String;)V" => static (_, call) =>
+        {
+            if (call.This is not ScriptObject buffer) return;
+            string text = call.References[0] as string ?? "";
+            if (buffer.References.Length > 0) buffer.References[0] = text;
+            if (buffer.Ints.Length > 0) buffer.Ints[0] = text.Length;
+        },
+        "java/lang/StringBuffer.append(Ljava/lang/String;)Ljava/lang/StringBuffer;" => static (_, call) =>
+        {
+            if (call.This is ScriptObject buffer && buffer.References.Length > 0)
+            {
+                string text = buffer.References[0] as string ?? "";
+                string added = call.References[0] as string ?? "";
+                buffer.References[0] = text + added;
+                if (buffer.Ints.Length > 0) buffer.Ints[0] = text.Length + added.Length;
+            }
+            call.Reference = call.This;
+        },
+        "java/lang/StringBuffer.toString()Ljava/lang/String;" => static (_, call) =>
+        {
+            string text = call.This is ScriptObject buffer && buffer.References.Length > 0 ? (buffer.References[0] as string ?? "") : "";
+            call.Reference = text;
+        },
         "xeno/vm/System.println(Ljava/lang/String;)V" => static (_, _) => { },
         "xeno/vm/Math.sin(F)F" => static (_, call) => call.Float = MathF.Sin(call.Floats[0]),
         "xeno/vm/Math.cos(F)F" => static (_, call) => call.Float = MathF.Cos(call.Floats[0]),
