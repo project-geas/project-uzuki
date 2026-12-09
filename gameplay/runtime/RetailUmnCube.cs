@@ -27,20 +27,17 @@ namespace Wol.Games.Saga.Runtime;
 /// the cube's own, folded into that window, so the picture repeats twice as often over the cube as the cube's own does:
 /// the longplay's backdrop shows its bright patches scattered over the blue field (3432 s), where our cube showed none.
 /// <para>
-/// The console sampled its textures bilinearly and the engine's screen polygons are sampled nearest, so the game
-/// samples the reflected picture itself, at each corner of the piece, and draws the piece in the colour it holds.
-/// Sampled nearest, the reflected lamp was a block as wide as a triangle and the blue field was covered with pale
-/// blocks, which the longplay's field does not have (3461 s). The field is smooth now and stands at (12, 61, 112),
-/// where the longplay's stands at (14, 57, 110) (3487 s).
+/// The console sampled its textures bilinearly, and the engine's screen polygons now sample their picture with a
+/// filter the game asks for, as its screen quads already do (PortableScreenPolygon's Smooth). The cube's own picture
+/// and the reflected window are drawn as textured pieces and sampled per pixel, as the console sampled them: the
+/// field is smooth and stands at (11, 63, 117), where the longplay's stands at (14, 57, 110) (3487 s).
 /// </para>
 /// <para>
-/// The dots the longplay's field carries are that lamp: the reflected picture is a lamp on a dark ground, and the
-/// console sampled it per pixel, so each lamp came out as a soft ball (3487 s). The game samples the picture at the
-/// corners of a piece, and the lamp is smaller than a piece, so the corners that fall inside it are few and our dots
-/// are rings around a dull centre where the longplay's are filled. Drawing the reflected picture per pixel needs the
-/// engine's screen polygons to sample their picture with a filter of the game's choosing, as its screen quads already
-/// do (PortableScreenQuad's Smooth), and the game to draw the reflection as a textured piece with the coordinates
-/// folded into the reflected window instead of sampling the picture itself.
+/// The dots the longplay's field carries are the lamp the material reflects: the reflected picture is a lamp on a
+/// dark ground, and the console sampled it per pixel, so each lamp came out as a soft filled ball (3487 s). Sampled
+/// at the corners of a piece, as the game once did, the lamp was smaller than a piece, so the corners that fell
+/// inside it were few and our dots were rings around a dull centre where the longplay's are filled. The engine
+/// samples the reflected picture now, so the balls are filled as the console's are.
 /// </para>
 /// <para>
 /// The U.M.N. opens over a still of the field (endPrintDirectFrameCopy), which UmnInterface2Main draws over the cube as
@@ -114,13 +111,13 @@ public sealed class RetailUmnCube
                 if (surface.Picture.Length > 0 && !_pictures.ContainsKey(surface.Picture)) continue;
                 // The picture the material reflects, and the scale its window takes of the cube's own: the reflected
                 // window is half as wide as the cube's own picture, so the picture repeats twice as often over the cube.
-                RasterImage? lamp = null;
+                string reflection = string.Empty;
                 var scale = Vector2.Zero;
                 if (surface.Reflection.Length > 0 && surface.ReflectionStrength > 0f
-                    && _pictures.TryGetValue(surface.Reflection, out var reflected) && _pictures.TryGetValue(surface.Picture, out var drawn))
+                    && _pictures.TryGetValue(surface.Reflection, out var lamp) && _pictures.TryGetValue(surface.Picture, out var drawn))
                 {
-                    lamp = reflected;
-                    scale = new Vector2((float)drawn.Width / reflected.Width, (float)drawn.Height / reflected.Height);
+                    reflection = surface.Reflection;
+                    scale = new Vector2((float)drawn.Width / lamp.Width, (float)drawn.Height / lamp.Height);
                 }
                 for (int first = 0; first + 2 < surface.Points.Length; first += 3)
                 {
@@ -135,6 +132,14 @@ public sealed class RetailUmnCube
                     if (Vector3.Dot(outward, Vector3.TransformNormal(Vector3.TransformNormal(surface.Normals[first], turn), view)) < 0f) outward = -outward;
                     if (Vector3.Dot(outward, -a.At) > 0f) continue;
                     Piece(a, b, c);
+
+                    // The cube's own texture coordinates, folded into the reflected window: the picture repeats over
+                    // the cube as often as the window takes of it.
+                    Vector2 Folded(Vector2 uv)
+                    {
+                        float u = uv.X * scale.X, v = uv.Y * scale.Y;
+                        return new Vector2(u - MathF.Floor(u), v - MathF.Floor(v));
+                    }
 
                     void Piece(Corner p, Corner q, Corner r)
                     {
@@ -178,22 +183,22 @@ public sealed class RetailUmnCube
                             var points = new[] { Seen(x.At), Seen(y.At), Seen(z.At) };
                             var colours = new[] { Shown(x.Colour, points[0]), Shown(y.Colour, points[1]), Shown(z.Colour, points[2]) };
                             var polygon = surface.Picture.Length > 0
-                                ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth)
+                                ? new PortableScreenPolygon(points, colours, new[] { x.Uv, y.Uv, z.Uv }, surface.Picture, Depth: depth, Smooth: true)
                                 : new PortableScreenPolygon(points, colours, Depth: depth);
                             pieces.Add((far, polygon));
-                            if (lamp is not null)
+                            if (reflection.Length > 0)
                             {
                                 // The reflected picture, added over the cube: the cube's own texture coordinates, folded
                                 // into the window the material's clamp names, and the material's share of the picture.
-                                // The console sampled its textures bilinearly and the engine's screen polygons are sampled
-                                // nearest, so the game samples the reflected picture itself, at each corner, and the
-                                // piece is drawn in the colour it holds: the pale blocks the nearest sampling left over
-                                // the blue field (the longplay's field has none, 3461 s) are the lamp's glow.
+                                // The console sampled its textures bilinearly and the engine samples a screen polygon's
+                                // picture as the polygon asks, so the piece carries the reflected picture itself and the
+                                // engine samples it per pixel: the lamp's glow comes out as the console's soft ball
+                                // (3487 s) rather than the rings our own corner sampling left around a dull centre.
                                 float share = surface.ReflectionStrength;
-                                var lit = new[] { Reflected(lamp, x.Uv, x.Colour, scale, share, points[0]),
-                                    Reflected(lamp, y.Uv, y.Colour, scale, share, points[1]),
-                                    Reflected(lamp, z.Uv, z.Colour, scale, share, points[2]) };
-                                lamps.Add(new PortableScreenPolygon(points, lit, Blend: "add", Depth: depth));
+                                var lit = new[] { new Vector4(share, share, share, Shown(x.Colour, points[0]).W),
+                                    new Vector4(share, share, share, Shown(y.Colour, points[1]).W),
+                                    new Vector4(share, share, share, Shown(z.Colour, points[2]).W) };
+                                lamps.Add(new PortableScreenPolygon(points, lit, new[] { Folded(x.Uv), Folded(y.Uv), Folded(z.Uv) }, reflection, Blend: "add", Depth: depth, Smooth: true));
                             }
                         }
                     }
@@ -219,27 +224,6 @@ public sealed class RetailUmnCube
             return light with { W = 1f - (centre + (corner - centre) * outward) };
         }
 
-        /// <summary>The reflected picture's own colour at a corner: the picture's colour there, bilinearly sampled as the
-        /// console sampled it, over the cube's own light and the material's share of it, and the still's fade.</summary>
-        Vector4 Reflected(RasterImage picture, Vector2 uv, Vector4 light, Vector2 scale, float share, Vector2 at)
-        {
-            float u = uv.X * scale.X, v = uv.Y * scale.Y;
-            u -= MathF.Floor(u); v -= MathF.Floor(v);
-            // The console's bilinear sample: the four texels about the coordinate, weighted by how near it lies to each.
-            float fx = u * picture.Width - 0.5f, fy = v * picture.Height - 0.5f;
-            int x0 = (int)MathF.Floor(fx), y0 = (int)MathF.Floor(fy);
-            float tx = fx - x0, ty = fy - y0;
-            var texel = Sample(picture, x0, y0) * ((1 - tx) * (1 - ty)) + Sample(picture, x0 + 1, y0) * (tx * (1 - ty))
-                + Sample(picture, x0, y0 + 1) * ((1 - tx) * ty) + Sample(picture, x0 + 1, y0 + 1) * (tx * ty);
-            return new Vector4(texel.X * share, texel.Y * share, texel.Z * share, Shown(light, at).W);
-        }
-
-        /// <summary>A texel of a picture, as the colour it holds.</summary>
-        static Vector3 Sample(RasterImage picture, int x, int y)
-        {
-            var texel = picture.Pixel(Math.Clamp(x, 0, picture.Width - 1), Math.Clamp(y, 0, picture.Height - 1));
-            return new Vector3(texel.Red / 255f, texel.Green / 255f, texel.Blue / 255f);
-        }
     }
 
     /// <summary>Takes the cube off <paramref name="field"/>.</summary>
