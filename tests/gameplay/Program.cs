@@ -258,7 +258,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 136 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
+    || RetailInstallation.Schema != 137 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 7a. Verify the U.M.N.'s talk file reads as the retail's text maker reads it, on a made-up talk: each speech's speaker
