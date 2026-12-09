@@ -118,6 +118,9 @@ godot-dotnet --headless --path . res://tests/scene_contracts.tscn -- --install-r
 godot-dotnet --headless --path . res://tests/field_contracts.tscn -- --install-root=/path/to/install
 godot-dotnet --headless --path . res://tests/minigame_contracts.tscn -- --install-root=/path/to/install
 godot-dotnet --headless --path . res://tests/playthrough_contracts.tscn -- --install-root=/path/to/install
+
+# 6. The places' music, played by the retail's own sound driver
+godot-dotnet --headless --fixed-fps 60 --path . res://tests/music_contracts.tscn -- --disc=/path/to/disc.iso
 ```
 
 Rendering checks (`*_render.tscn`) run on an isolated headless compositor (`gamescope --backend headless ...`), never on the desktop:
