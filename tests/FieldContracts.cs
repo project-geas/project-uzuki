@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using Godot;
 using Wol.Games.Saga.Runtime;
+using Wol.Engine.Imaging;
 using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Tests;
@@ -335,6 +336,26 @@ public partial class FieldContracts : Node
             if (testWindow.TakeSignal() != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException("FieldWindow did not signal confirm key after Press.");
             GD.Print("FIELD_CONTRACTS_OK: FieldWindow preserves speaker labels and waitkey signals");
+            // The retail's message window is mixed with the scene under it, so the colour it shows is its own fill and
+            // its lighter lines over whatever lies behind: over the tutorial room's white floor the longplay's reads
+            // (63, 81, 106) and (74, 91, 119) (815 s), and over the Elsa's cabin (43, 55, 76) and (53, 67, 88)
+            // (22800 s). The video's own compression moves a reading by a unit or two, so the box is held to four.
+            var (windowFill, windowLines) = FieldMapState.WindowColours;
+            foreach (var (under, shown, lighter) in new[]
+            {
+                ((224, 232, 237), (63, 81, 106), (74, 91, 119)),
+                ((119, 108, 96), (43, 55, 76), (53, 67, 88)),
+            })
+            {
+                var dark = Mixed(windowFill, under);
+                var light = Mixed(windowLines, under);
+                if (Math.Abs(dark.Item1 - shown.Item1) > 4 || Math.Abs(dark.Item2 - shown.Item2) > 4 || Math.Abs(dark.Item3 - shown.Item3) > 4
+                    || Math.Abs(light.Item1 - lighter.Item1) > 4 || Math.Abs(light.Item2 - lighter.Item2) > 4 || Math.Abs(light.Item3 - lighter.Item3) > 4)
+                    throw new InvalidOperationException($"The window's box over ({under.Item1}, {under.Item2}, {under.Item3}) should read "
+                        + $"({shown.Item1}, {shown.Item2}, {shown.Item3}) and ({lighter.Item1}, {lighter.Item2}, {lighter.Item3}), but reads "
+                        + $"({dark.Item1}, {dark.Item2}, {dark.Item3}) and ({light.Item1}, {light.Item2}, {light.Item3}).");
+            }
+            GD.Print("FIELD_CONTRACTS_OK: the field's window is mixed with the scene under it as the retail's reads");
             // A cleared window keeps its speaker until the script gives another label, as ST0010's MWS pages show "Allen"
             // on the page after his first clear() (longplay 3112 s); an empty label() ends the speaker's turn.
             var turns = new FieldWindow();
@@ -516,6 +537,20 @@ public partial class FieldContracts : Node
             GD.PrintErr("FIELD_CONTRACTS_FAILED: " + error.ToString());
             GetTree().Quit(1);
         }
+    }
+
+    /// <summary>
+    /// A colour of the retail's message window as the screen shows it: the box's own colour mixed with the scene under
+    /// it in the values the PS2 shows.
+    /// </summary>
+    /// <param name="fill">The box's own colour and how much of it is opaque.</param>
+    /// <param name="under">The colour of the scene the box lies over.</param>
+    private static (int Red, int Green, int Blue) Mixed(Rgba32 fill, (int Red, int Green, int Blue) under)
+    {
+        float alpha = fill.Alpha / 255f;
+        return ((int)MathF.Round(fill.Red * alpha + under.Red * (1f - alpha)),
+            (int)MathF.Round(fill.Green * alpha + under.Green * (1f - alpha)),
+            (int)MathF.Round(fill.Blue * alpha + under.Blue * (1f - alpha)));
     }
 
     /// <summary>

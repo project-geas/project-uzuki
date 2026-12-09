@@ -24,7 +24,7 @@ This document summarizes the live gameplay systems implemented in `gameplay/runt
 - **Cameras & Splines**: Map camera presets, camera limit bounds, and 64-point scripted camera/actor splines.
 - **Interactions**:
   - `Chr.talkto` / `Chr.touchto` NPC and trigger handlers.
-  - `FieldWindow` (multi-page dialogue with speaker labels and wait-key markers) and `FieldMenu` (cursor choice boxes) rendered through `IPortableFieldPresentation.SetDialogueBox`.
+  - `FieldWindow` (multi-page dialogue with speaker labels and wait-key markers) and `FieldMenu` (cursor choice boxes) rendered through `IPortableFieldPresentation.SetDialogueBox`. The message window is the retail's: its box is mixed with the scene under it, so the colour it shows is the fill (23, 43, 73) and the lighter lines (37, 56, 90) four fifths opaque over whatever lies behind — (63, 81, 106) and (74, 91, 119) over the tutorial room's white floor, (43, 55, 76) over the Elsa's cabin (the longplay, 815 s and 22800 s).
   - Breakable crates (`parts == 2`) and traps (`parts == 3`) broken by vaporizer shots or cranes, firing retail object-broken events.
   - Elevators, floor-group transitions, and door jumps (`FieldJump`) to other field places or event cutscenes.
 - **Field Enemies & Radar**: Field enemies chase the player when in range and trigger `PendingBattle` encounters on contact. The live minimap radar renders enemy, NPC, breakable, and player blips through `IScreenOverlay.SetCircles`.

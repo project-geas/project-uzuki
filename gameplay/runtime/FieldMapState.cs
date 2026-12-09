@@ -83,11 +83,12 @@ public sealed class FieldMapState
     private const float FollowFocusHeight = 1.2f;
 
     /// <summary>
-    /// The retail's message window, the battle's own (WindowDX): unedged, its lines taking turns dark and light on the
-    /// 224-line screen, mixed with the scene under it in the values the PS2 shows, a tenth of the scene showing through.
-    /// Over the tutorial room's white floor the longplay's reads (67, 87, 115) on average (809 s).
+    /// The retail's message window: unedged, its lines taking turns dark and light on the 224-line screen, mixed with
+    /// the scene under it in the values the PS2 shows. The longplay's reads (63, 81, 106) on its darker lines over the
+    /// tutorial room's white floor (815 s), (43, 60, 91) over the battle's grey ground (900 s) and (43, 55, 76) over
+    /// the Elsa's cabin (22800 s): a fill of (23, 43, 73) four fifths opaque, with the lighter lines (37, 56, 90).
     /// </summary>
-    private static readonly Rgba32 WindowFill = new(24, 47, 81, 230), WindowLines = new(54, 75, 108, 230);
+    private static readonly Rgba32 WindowFill = new(23, 43, 73, 204), WindowLines = new(37, 56, 90, 204);
 
     private readonly List<Actor> _actors = new();
     private readonly List<int> _missing = new();
@@ -457,6 +458,14 @@ public sealed class FieldMapState
 
     /// <summary>The window the field's script has opened, with the message it shows.</summary>
     public FieldWindow? Window { get; private set; }
+
+    /// <summary>
+    /// The colours of the retail's message window: the fill of its box and the lighter lines that take turns with it
+    /// on the 224-line screen. The box is mixed with the scene under it, so the colour it shows depends on what lies
+    /// behind it: the longplay's tutorial window over the white floor (815 s) and its window over the Elsa's cabin
+    /// (22800 s) are the readings the game holds to.
+    /// </summary>
+    public static (Rgba32 Fill, Rgba32 Lines) WindowColours => (WindowFill, WindowLines);
 
     /// <summary>The menu the field's script has opened, with the choices it offers.</summary>
     public FieldMenu? Menu { get; private set; }
