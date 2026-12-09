@@ -131,6 +131,17 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     /// <summary>The voice stream the script last started, and how many it has started, so a presentation sees each start.</summary>
     public SceneStream? Stream { get; private set; }
     public int StreamStarts { get; private set; }
+
+    /// <summary>
+    /// Records the voice stream the script starts, so the presentation that shows the scene can play it. The stream
+    /// is the script's own, and the scene that shows it owns the voice it plays on.
+    /// </summary>
+    public void StartStream(SceneStream stream)
+    {
+        Stream = stream;
+        StreamStarts++;
+        _host?.OnVoiceRequested(stream);
+    }
     /// <summary>
     /// Whether the characters' own actions are to be cleared when they next start. The retail's system signals it
     /// once, and the next character that starts with the sequence path clears its own action; the signal is taken
@@ -523,21 +534,9 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         },
         "xeno/util/Window.setLocation(II)V" => static (scene, call) => { scene.WindowX = call.Ints[0]; scene.WindowY = call.Ints[1]; },
         "xeno/util/Window.setSize(II)V" => static (scene, call) => { scene.WindowLines = call.Ints[0]; scene.WindowColumns = call.Ints[1]; },
-        "xeno/Sound.streamPlay(IIII)V" => static (scene, call) =>
-        {
-            var stream = new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]);
-            scene.Stream = stream;
-            scene.StreamStarts++;
-            scene._host?.OnVoiceRequested(stream);
-        },
+        "xeno/Sound.streamPlay(IIII)V" => static (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3])),
         // The short form gives the stream and its rate, at full volume (127) and centred (64).
-        "xeno/Sound.streamPlay(II)V" => static (scene, call) =>
-        {
-            var stream = new SceneStream(call.Ints[0], call.Ints[1], 127, 64);
-            scene.Stream = stream;
-            scene.StreamStarts++;
-            scene._host?.OnVoiceRequested(stream);
-        },
+        "xeno/Sound.streamPlay(II)V" => static (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], 127, 64)),
         "xeno/util/Input.create(I)Lxeno/util/Input;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/util/Input")),
         "xeno/Camera.create(I)Lxeno/Camera;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/Camera")),
         "xeno/util/Spline.create()Lxeno/util/Spline;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/util/Spline")),

@@ -732,6 +732,10 @@ public sealed class GameSession : IDisposable
         var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
         _field.State.Bind(natives);
         natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => SetSceneLocation(call);
+        // The opening's scripts voice themselves, and the session plays what they voice: the field's own player
+        // cannot before a place is loaded, and the stage's own wrapper follows the binding it is given.
+        natives["xeno/Sound.streamPlay(IIII)V"] = (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]));
+        natives["xeno/Sound.streamPlay(II)V"] = (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], 127, 64));
         _host.ShowSceneStage(_catalog.PlaceOfStage(_catalog.OpeningSceneNames[index]));
         _stage.Bind(natives);
         using (var document = JsonDocument.Parse(_catalog.OpeningScenes[index]))

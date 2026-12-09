@@ -103,6 +103,7 @@ public partial class TitleSequenceContracts : Node
             await Frames(2 * 32);
             await Press("ps_triangle");
             await Expect(title, "Scene", -1, "skipping the scene's movie to continue its script");
+            await Frames(2);
             if (title.Session.Script.Movie != null || !title.Session.Voicing) throw new InvalidOperationException("After its movie SCE01001 starts its voice stream.");
             long started = title.Session.Script.Tick;
             int frames = 0;
