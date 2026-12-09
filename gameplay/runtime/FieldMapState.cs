@@ -264,6 +264,8 @@ public sealed class FieldMapState
     private IScreenOverlay? _overlay;
     private Func<string, RasterImage>? _loadImage;
     private Func<IAudioHost>? _audioProvider;
+    private Func<IPs2IopAudioSandbox>? _sandboxProvider;
+    private RetailMusic? _music;
     private bool _visible = true;
 
     /// <summary>An effect of the field: where it stands, how it is turned, how big it is and the flags the retail keeps.</summary>
@@ -518,7 +520,8 @@ public sealed class FieldMapState
         IPortableFieldPresentation portableField,
         IScreenOverlay? overlay,
         Func<string, RasterImage> loadImage,
-        Func<IAudioHost>? audioProvider = null)
+        Func<IAudioHost>? audioProvider = null,
+        Func<IPs2IopAudioSandbox>? sandboxProvider = null)
     {
         // A field's script that jumps to another field leaves its picture to dissolve into the next (MapChangeFadeSet,
         // which command_loadmap calls unless an event scene has just ended); a jump to an event does not.
@@ -529,6 +532,7 @@ public sealed class FieldMapState
         _overlay = overlay;
         _radarPictures = false;
         _audioProvider = audioProvider;
+        _sandboxProvider = sandboxProvider;
         RunPlace(catalog, place, entrance);
         var found = Place ?? throw new InvalidOperationException($"The place {place} is not installed.");
 
@@ -2760,6 +2764,7 @@ public sealed class FieldMapState
         AdvanceEnemies(delta);
         ApplyShadows();
         UpdateRadar();
+        _music?.Update(delta);
     }
 
     private IAudioHost? _audio;
@@ -5077,6 +5082,15 @@ public sealed class FieldMapState
         var found = catalog.Place(place) ?? throw new InvalidOperationException($"The place {place} is not installed.");
         Place = found;
         _catalog = catalog;
+        // The place's music: the retail plays the music its file marks with a plus sign as the place is shown, and the
+        // driver's own loop keeps it playing for as long as the place is shown.
+        _music?.Dispose();
+        _music = null;
+        if (found.Music.Count > 0 && _sandboxProvider != null)
+        {
+            _audio ??= _audioProvider?.Invoke();
+            if (_audio != null) _music = new RetailMusic(_sandboxProvider(), catalog, found.Music, found.SoundSets, _audio);
+        }
         State.Techs ??= catalog.TechTable();
         State.TechniqueTexts ??= catalog.TechniqueTexts();
         State.Units ??= catalog.Units();
@@ -5941,6 +5955,11 @@ public sealed class FieldMapState
             ["xeno/Sound.streamPlay(IIII)V"] = (_, call) => PlayVoiceStream(call.Ints[0], call.Ints[1]),
             // The short form gives the stream and its rate, at full volume and centred: SCE01002 voices its scene so.
             ["xeno/Sound.streamPlay(II)V"] = (_, call) => PlayVoiceStream(call.Ints[0], call.Ints[1]),
+            // The place's music: a slot the retail's file names, and the volume or the fade the script asks for.
+            ["xeno/Sound.sequencePlay(II)V"] = (_, call) => _music?.Play(call.Ints[0], call.Ints[1]),
+            ["xeno/Sound.sequenceStop(II)V"] = (_, call) => _music?.Stop(call.Ints[0], call.Ints[1]),
+            ["xeno/Sound.sequencePlay(I)V"] = (_, call) => _music?.Play(call.Ints[0], 127),
+            ["xeno/Sound.sequenceStop(I)V"] = (_, call) => _music?.Stop(call.Ints[0], 0),
             ["xeno/Movie.init(I)V"] = (_, call) => { FieldMovieId = call.Ints[0]; FieldMovieFrames = 0; },
             ["xeno/Movie.update()V"] = (_, _) => { if (FieldMovieId >= 0) FieldMovieFrames++; },
             ["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/PlayControl")),
@@ -6452,6 +6471,8 @@ public sealed class FieldMapState
     public void StopAudio()
     {
         _audio?.StopAll();
+        _music?.Dispose();
+        _music = null;
     }
 
     /// <summary>

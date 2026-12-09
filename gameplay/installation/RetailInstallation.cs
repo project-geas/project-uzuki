@@ -23,7 +23,7 @@ namespace Wol.Games.Saga.Installation;
 /// </summary>
 public sealed class RetailInstallation
 {
-    public const int Schema = 136;
+    public const int Schema = 137;
 
     /// <summary>Where the disc holds the small movies its screens play ("movie/small/mvs0042.ipu").</summary>
     private const string ScreenMoviePrefix = "movie/small/mvs";
@@ -692,6 +692,19 @@ public sealed class RetailInstallation
                 var faceSheets = new Dictionary<string, string>(StringComparer.Ordinal);
                 // The enemies' sound sets the places load (enese).
                 var enemySoundSets = new SortedSet<string>(StringComparer.Ordinal);
+                // The sound driver the retail boots in its IOP, which plays the places' music.
+                File.WriteAllBytes(Path.Combine(stage, PlaceMusic.LibsdAsset + ".irx"), libsd);
+                files[PlaceMusic.LibsdAsset] = PlaceMusic.LibsdAsset + ".irx";
+                File.WriteAllBytes(Path.Combine(stage, PlaceMusic.SsdAsset + ".irx"), ssd);
+                files[PlaceMusic.SsdAsset] = PlaceMusic.SsdAsset + ".irx";
+                // A place's music: the sequence its file names, and the sound set its music plays with.
+                void InstallMusic(string member, string asset, string extension)
+                {
+                    if (files.ContainsKey(asset) || !data.Contains(member)) return;
+                    string installed = asset + extension;
+                    File.WriteAllBytes(Path.Combine(stage, installed), data.Read(member));
+                    files[asset] = installed;
+                }
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);
@@ -736,6 +749,23 @@ public sealed class RetailInstallation
                         ["actors"] = new JsonArray(held.Select(name => (JsonNode)name).ToArray()),
                         ["faces"] = faces,
                     };
+                    // The place's music: the sequences its file names, in the order it names them, and the sound sets
+                    // its music plays with.
+                    var music = new JsonArray();
+                    foreach (var track in place.Music)
+                    {
+                        music.Add(new JsonObject { ["name"] = track.Name, ["plays"] = track.Plays });
+                        if (track.Skipped) continue;
+                        InstallMusic(PlaceMusic.Sequences + track.Name + ".SMD", PlaceMusic.SequenceAsset(track.Name), ".smd");
+                    }
+                    if (music.Count > 0) places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["music"] = music;
+                    if (place.SoundSets.Count > 0)
+                    {
+                        places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["sound_sets"] =
+                            new JsonArray(place.SoundSets.Select(name => (JsonNode)name).ToArray());
+                        foreach (string set in place.SoundSets)
+                            InstallMusic(PlaceMusic.Banks + set + ".SWD", PlaceMusic.BankAsset(set), ".swd");
+                    }
                     var motions = new JsonObject();
                     foreach (var (buffer, pack) in place.Motions)
                     {

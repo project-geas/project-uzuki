@@ -66,6 +66,20 @@ public sealed class RetailScene
     public IReadOnlyList<string> Movies { get; }
 
     /// <summary>
+    /// The music the place loads (its <c>loadsmd</c> command), in the order the file names them: the slot a script's
+    /// <c>Sound.sequencePlay</c> names is the number of the music in this list. A name the retail's file gives a plus
+    /// sign plays as the place is loaded, a minus sign keeps the place from loading it at all.
+    /// </summary>
+    public IReadOnlyList<Track> Music { get; }
+
+    /// <summary>
+    /// The place's own sound sets (the names its <c>loadse</c> command gives), among which the one its music plays
+    /// from: the music names the bank it plays from by its id, and the place's sets carry those ids. A set the file
+    /// skips is not loaded, and is left out.
+    /// </summary>
+    public IReadOnlyList<string> SoundSets { get; }
+
+    /// <summary>
     /// The sound sets the place loads for its enemies, by the actor id each <c>enese</c> command names them for
     /// (command_enenpcse: the id, then the set <c>sound\sed\NAME</c>, kept in the 8-entry table RES_GetEnemySeBank reads,
     /// with byte 2 clear: an enemy's walk and run sounds play as it starts to walk or run, not from its motions' cues).
@@ -106,6 +120,23 @@ public sealed class RetailScene
             if (command.Name is "mpeg2" or "mpeg2_btl" or "mpeg2_nofade" && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } movie)
                 movies.Add(movie);
         Movies = movies;
+        var music = new List<Track>();
+        var sets = new List<string>();
+        foreach (var command in commands)
+            if (command.Name == "loadsmd")
+                foreach (string name in Names(command.Arguments))
+                {
+                    string plain = name.Trim('+', '-');
+                    if (plain.Length > 0) music.Add(new Track(plain, name.Contains('+'), name.Contains('-')));
+                }
+            else if (command.Name == "loadse")
+                foreach (string name in Names(command.Arguments))
+                {
+                    string plain = name.Trim('+', '-');
+                    if (plain.Length > 0 && !name.Contains('-')) sets.Add(plain);
+                }
+        Music = music;
+        SoundSets = sets;
         var enemySounds = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var command in commands)
             if (command.Name == "enese" && command.Arguments.Count > 1 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } actor
@@ -204,6 +235,20 @@ public sealed class RetailScene
         }
         return "";
     }
+
+    /// <summary>The names a command gives, the ones the retail's own files write with a comma between them.</summary>
+    private static IEnumerable<string> Names(IReadOnlyList<string> arguments)
+    {
+        foreach (string argument in arguments)
+            foreach (string name in argument.Split(','))
+            {
+                string trimmed = name.Trim();
+                if (trimmed.Length > 0) yield return trimmed;
+            }
+    }
+
+    /// <summary>One of the place's music sequences: its name and the flags the retail's file gives it.</summary>
+    public sealed record Track(string Name, bool Plays, bool Skipped);
 
     /// <summary>One command of a place: the buffer it fills, its name and its arguments.</summary>
     public sealed class Command
