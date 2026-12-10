@@ -139,6 +139,14 @@ frames before the shot, so the picture can be taken at the moment the longplay's
 gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/place_render.tscn -- --install-root=/path/to/install --out=/path/to/capture.png --place=210 --camera=game --frames=600
 ```
 
+The scene check draws a cutscene as the game draws it; `--ticks=N` runs the scene's own clock for N ticks (30 a second)
+and `--shots=A,B,C` writes a picture at each of those ticks of the same run, so that a whole scene can be compared with
+the longplay's shot by shot:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/scene_render.tscn -- --install-root=/path/to/install --scene=SCE01001 --ticks=5380 --out=/path/to/open.png --shots=59,299,1139
+```
+
 ---
 
 ## Documentation Index
