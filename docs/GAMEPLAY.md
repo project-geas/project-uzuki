@@ -28,6 +28,7 @@ This document summarizes the live gameplay systems implemented in `gameplay/runt
   - Breakable crates (`parts == 2`) and traps (`parts == 3`) broken by vaporizer shots or cranes, firing retail object-broken events.
   - Elevators, floor-group transitions, and door jumps (`FieldJump`) to other field places or event cutscenes.
 - **Field Enemies & Radar**: Field enemies chase the player when in range and trigger `PendingBattle` encounters on contact. The live minimap radar renders enemy, NPC, breakable, and player blips through `IScreenOverlay.SetCircles`.
+- **Field Effects**: The retail's particle effects (`EffectSimulation`, a port of `sefExecScheduler`) are stepped thirty times a second, and a script's `progressEffect(n)` runs the scheduler the `n` frames it names, so the lights a place shows stand whole at once: place 230's balcony shows eight of them and asks for 150 frames.
 
 ---
 

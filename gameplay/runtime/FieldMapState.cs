@@ -5391,6 +5391,24 @@ public sealed class FieldMapState
             if (_effects.Remove(key, out var effect)) Undraw(effect);
     }
 
+    /// <summary>
+    /// Advances the field's effects the number of frames the script names, as the retail's progressEffect does
+    /// (sefProgressEffect at 0x2e7198 runs the effect scheduler once for each of the frames it is given). The places
+    /// use it to have a light or a glow stand whole at once: the balcony at place 230 shows eight of them and asks for
+    /// 150 frames, and their tracks grow over their first sixty, so the retail's lights are full size when the place
+    /// goes on.
+    /// </summary>
+    private void ProgressEffects(int frames)
+    {
+        if (frames <= 0) return;
+        foreach (var effect in _effects.Values)
+            for (int frame = 0; frame < frames; frame++)
+                effect.Sim.Step();
+    }
+
+    /// <summary>The frames the field's effects have run, the ones the scripts named by progressEffect.</summary>
+    public IReadOnlyList<int> EffectFrames => _effects.Values.Select(effect => effect.Sim.Frames).ToArray();
+
     private void StepEffects()
     {
         if (_portableField == null || _catalog == null) return;
@@ -5908,7 +5926,7 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.setDefocus(II[I)V"] = (_, call) => Defocus?.Set(call.Ints[0], call.Ints[1], call.References[0] as int[]),
             ["xeno/util/Runtime.setDefocusQuick(IIII)V"] = (_, call) => Defocus?.Quick(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]),
             ["xeno/util/Runtime.setDefocusParam(III)V"] = (_, call) => Defocus?.Number(call.Ints[0], call.Ints[1], call.Ints[2]),
-            ["xeno/util/Runtime.progressEffect(I)V"] = static (_, _) => { },
+            ["xeno/util/Runtime.progressEffect(I)V"] = (_, call) => ProgressEffects(call.Ints[0]),
             ["xeno/util/Runtime.mpeg2AfterCrossFade(I)V"] = static (_, _) => { },
             ["xeno/util/Runtime.CaptureEnd()V"] = static (_, _) => { },
             ["xeno/util/Runtime.disable(I)V"] = (_, call) => State.Disable(call.Ints[0]),

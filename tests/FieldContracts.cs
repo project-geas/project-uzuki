@@ -489,6 +489,15 @@ public partial class FieldContracts : Node
             // off sideways at its top onto the balcony's landing, 9.04 m up (Ladder_Main).
             field.State.Reset();
             field.Show(content, 230);
+            // The place's script shows the balcony's eight lights and asks for 150 frames of effect, as the retail's
+            // progressEffect does (sefProgressEffect at 0x2e7198 runs the effect scheduler once for each of the frames
+            // it is given), so the lights stand whole at once and do not grow over the place's first two seconds.
+            for (int frame = 0; frame < 8 && !field.Core.EffectFrames.Any(frames => frames > 0); frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            var lit = field.Core.EffectFrames.Where(frames => frames > 0).ToArray();
+            if (lit.Length < 8 || lit.Min() < 150)
+                throw new InvalidOperationException($"Place 230's eight lights should stand whole, having run the 150 frames the script asked for: [{string.Join(",", field.Core.EffectFrames)}].");
+            GD.Print($"FIELD_CONTRACTS_OK: place 230's {lit.Length} lights stand whole, having run the 150 frames the script asked for");
             for (int frame = 0; frame < 6000 && !(field.HasControl && field.Window is not { Open: true }); frame++)
             {
                 // The tutorial's windows and its question are answered as they come.
