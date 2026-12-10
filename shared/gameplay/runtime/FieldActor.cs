@@ -46,9 +46,10 @@ public sealed class FieldActor
     public int Flags { get; set; }
 
     /// <summary>
-    /// The filter the character is drawn with (<c>Chr.setFilter</c>, 0x300250): the retail's two filters are the
-    /// objects its own drawing holds (0x30ffb8c0 for the number 2 and 0x30ffb918 for the number 3), and the number
-    /// the script gives names one of them; zero when the character is drawn whole.
+    /// The filter the character is drawn with (<c>Chr.setFilter</c>, 0x300250): the retail's two filters are the two
+    /// functions its own drawing calls (ACT_filterGuno at 0x30b8c0 for the number 2 and ACT_filterStealth at
+    /// 0x30b918 for the number 3), and the number the script gives names one of them; zero when the character is
+    /// drawn whole.
     /// </summary>
     public int Filter { get; set; }
 

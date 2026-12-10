@@ -131,6 +131,60 @@ public partial class SceneContracts : Node
                 throw new InvalidOperationException($"A character should keep the render level the script gives it, not {drawn?.RenderLevel.ToString() ?? "none"}.");
             GD.Print("SCENE_CONTRACTS_OK: the stage and a character keep the render level the script gives them");
 
+            // The filter a character is drawn with: the retail's own Gunosys filter (the number 2) and its Stealth one
+            // (the number 3) are the two filters its drawing holds, and the filter clears the character's bit 0x800 of
+            // its flags. The retail answers -1 for the numbers 0 and 1 and 4 for the numbers 2 and 3.
+            var setFilter = natives["xeno/Chr.setFilter(I)I"]!;
+            var setFilterParam = natives["xeno/Chr.setFilterParam([F)V"]!;
+            var setFlags = natives["xeno/Chr.setFlags(I)V"]!;
+            var getFlags = natives["xeno/Chr.getFlags()I"]!;
+            string filteredActor = stage.ActorOf(held);
+            if (filteredActor.Length == 0) throw new InvalidOperationException("The script turned no character to filter.");
+            var filterCall = new NativeCall { This = held };
+            filterCall.Ints[0] = 2;
+            setFilter(script, filterCall);
+            if (filterCall.Int != 4) throw new InvalidOperationException($"The retail's filter of a character answers 4 for the number 2, not {filterCall.Int}.");
+            var filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.Filter != 2)
+                throw new InvalidOperationException($"A character should keep the filter the script gives it, not {filtered?.Filter.ToString() ?? "none"}.");
+            // The filter clears the bit 0x800 of the character's flags.
+            var flagsCall = new NativeCall { This = held };
+            flagsCall.Ints[0] = 0x800;
+            setFlags(script, flagsCall);
+            filterCall.Ints[0] = 2;
+            setFilter(script, filterCall);
+            var flagsRead = new NativeCall { This = held };
+            getFlags(script, flagsRead);
+            if (flagsRead.Int != 0)
+                throw new InvalidOperationException($"The filter should clear the bit 0x800 of the character's flags, not leave {flagsRead.Int}.");
+            // The four numbers of the filter: the retail writes them into the character, and the first of them is the
+            // transparency the character is drawn by.
+            var paramCall = new NativeCall { This = held };
+            paramCall.References[0] = new float[] { 0.24f, 38f, 50f, 0.85f };
+            setFilterParam(script, paramCall);
+            filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.FilterParams != new System.Numerics.Vector4(0.24f, 38f, 50f, 0.85f))
+                throw new InvalidOperationException($"A character should keep the filter's four numbers the script gives it, not {filtered?.FilterParams.ToString() ?? "none"}.");
+            // The character is drawn by that transparency: the retail's model draws each of its materials by it, so a
+            // character the script gave a transparency of 0.24 is drawn a quarter as strong as it is whole.
+            var ghostCall = new NativeCall { This = held };
+            ghostCall.References[0] = new float[] { 0.24f, 0f, 0f, 0f };
+            setFilterParam(script, ghostCall);
+            float ghost = AlphaOf(field, filteredActor);
+            if (Math.Abs(ghost - 0.24f) > 0.001f)
+                throw new InvalidOperationException($"A character with the Gunosys filter should be drawn by the transparency 0.24, not by {ghost}.");
+            // The filter taken away: the character is drawn whole again, and the retail answers -1.
+            filterCall.Ints[0] = 0;
+            setFilter(script, filterCall);
+            if (filterCall.Int != -1) throw new InvalidOperationException($"The retail's filter of a character answers -1 for the number 0, not {filterCall.Int}.");
+            filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.Filter != 0)
+                throw new InvalidOperationException($"A character should lose the filter the script takes away, not keep {filtered?.Filter.ToString() ?? "none"}.");
+            float wholeAgain = AlphaOf(field, filteredActor);
+            if (wholeAgain >= 0f)
+                throw new InvalidOperationException($"A character without a filter should be drawn whole, not by {wholeAgain}.");
+            GD.Print("SCENE_CONTRACTS_OK: a character keeps the retail's filter and the flags it clears, and is drawn by the transparency the script gives it");
+
             var call = new NativeCall { This = held };
             // The size is not even: a size that is the same on every axis would fit either side of the turn.
             call.Floats[0] = 0.5f; call.Floats[1] = 0.75f; call.Floats[2] = 1.25f;
@@ -477,6 +531,29 @@ public partial class SceneContracts : Node
             GD.PrintErr("SCENE_CONTRACTS_FAILED: " + error.ToString());
             GetTree().Quit(1);
         }
+    }
+
+    /// <summary>
+    /// The alpha an actor's own surfaces are drawn by, as the engine draws them: a surface lit by a vertex light is
+    /// faded by its own shader, which carries the alpha in the "wol_alpha" uniform of the pass that draws its colour;
+    /// -1 when the surface is drawn whole.
+    /// </summary>
+    /// <param name="field">The field the scene is drawn in.</param>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    private static float AlphaOf(FieldScene field, string actor)
+    {
+        foreach (var child in field.Actors[actor].FindChildren("*", "MeshInstance3D", true, false))
+        {
+            var instance = (MeshInstance3D)child;
+            if (instance.Mesh == null) continue;
+            for (int surface = 0; surface < instance.Mesh.GetSurfaceCount(); surface++)
+            {
+                if (instance.GetSurfaceOverrideMaterial(surface) is not ShaderMaterial faded) continue;
+                if (faded.NextPass is not ShaderMaterial shown) continue;
+                return (float)shown.GetShaderParameter("wol_alpha").AsDouble();
+            }
+        }
+        return -1f;
     }
 
     /// <summary>Writes a float field of an object the script holds, as the script writes it.</summary>

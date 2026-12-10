@@ -5750,21 +5750,22 @@ public sealed class FieldMapState
             ["xeno/Chr.setCollision(Z)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Collision = call.Ints[0] != 0; },
             // The filter a character is drawn with (the retail's Java_xeno_Chr_setFilter__I, 0x300250): the retail's
             // characters keep their flags in the word at the start of their own block, and the filter clears their
-            // bit 0x800 of it. The filter itself is one of two objects the retail's drawing holds (0x30ffb8c0 for the
-            // number 2 and 0x30ffb918 for the number 3); the number 0 takes the filter away and the number 1 keeps
-            // the one the character has. The retail answers -1 for the numbers 0 and 1, 4 for the numbers 2 and 3,
-            // and the character's own flags for any other number. The field's characters are drawn whole, so the
-            // game carries the filter and clears the bit as the retail does.
+            // bit 0x800 of it, whatever number it is given. The filter itself is one of the two functions the retail's
+            // drawing calls (ACT_filterGuno at 0x30b8c0 for the number 2 and ACT_filterStealth at 0x30b918 for the
+            // number 3); the number 0 takes the filter away and the number 1 keeps the one the character has. The
+            // retail answers -1 for the numbers 0 and 1 and 4 for the numbers 2 and 3, and leaves its answer alone for
+            // any other number. The field's characters are drawn whole, so the game carries the filter and clears
+            // the bit as the retail does.
             ["xeno/Chr.setFilter(I)I"] = (_, call) =>
             {
                 if (ActorOf(call.This) is not { } actor) { call.Int = 0; return; }
+                actor.Flags &= ~0x800;
                 switch (call.Ints[0])
                 {
-                    case 0: actor.Filter = 0; actor.Flags &= ~0x800; call.Int = -1; break;
-                    case 1: actor.Flags &= ~0x800; call.Int = -1; break;
-                    case 2: actor.Filter = 2; actor.Flags &= ~0x800; call.Int = 4; break;
-                    case 3: actor.Filter = 3; actor.Flags &= ~0x800; call.Int = 4; break;
-                    default: call.Int = actor.Flags; break;
+                    case 0: actor.Filter = 0; call.Int = -1; break;
+                    case 1: call.Int = -1; break;
+                    case 2: actor.Filter = 2; call.Int = 4; break;
+                    case 3: actor.Filter = 3; call.Int = 4; break;
                 }
             },
             // The filter's four numbers (Java_xeno_Chr_setFilterParam__aF, 0x300368): the retail writes the first four
