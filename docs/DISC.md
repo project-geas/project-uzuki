@@ -30,6 +30,8 @@ Index layout (all integers little-endian):
 
 Each index's last file ends exactly at its set's length: set 0 holds 8,573 files (697,652 sectors), set 1 349 files (1,376,609) and set 2 266 files (2,057,319). Set 0 carries scenes, maps, characters, objects, motion, sound and UI; sets 1 and 2 carry MPEG-2 movies, voice (`sound/vda`), further scenes and `mtnpack`.
 
+Set 1's movies are 45 files under `movie/mpeg2`, from `1001_1.pss` (20 MB) and `10B01_1.pss` (2 MB) to `2018.pss` (281 MB); the thirty the scene scripts name (`Runtime.mpeg2`, each played by the scene that calls it) are `1001_1`, `1004_1`, `1008_2`, `1010_1`, `1011_2`, `1019_1`, `1020_1`, `1041_1`, `1043_1`, `10B01_1`, `2000_1`, `2001A_1`, `2002B_1`, `2004C_1`, `2004D_2`, `2006_1`, `2007C_1`, `2007C_2`, `2031_1`, `2031_2`, `2064_1`, `2064_2`, `3014_1`, `3016_1`, `3017_1`, `3021_1`, `3027_1`, `3039B_1`, `3050C1_9` and `3055_1`; the scene SCE010B01's `10B01_1` is the one the battle after the tutorial plays. The installation keeps the opening's two movies and `1001_1`; the game reads the rest from the player's own disc when it runs (the archive verifies a set's parts against the retail digest before it reads them), so those scenes need the disc at hand.
+
 ## Models and textures
 
 The models are `char\pc\NAME.lex` and `map\MC_NAME.lex`; the pictures they draw come from `NAME.xtx`. Both are wrapped in the retail's ARX container (`ARX\0`, the unpacked size, the container size, a flag word, then thirty seed words and a compressed stream), except the map's `.xtx` and `.id`, which the disc keeps as they are.
