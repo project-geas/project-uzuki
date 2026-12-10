@@ -256,6 +256,26 @@ public sealed class BattleSession
                 if (!ReferenceEquals(this, battle._setProgram)) battle._decision = decision;
                 else if (battle.UnitOf(Value(0x8010)) is { } unit && battle._enemies.Contains(unit)) battle._counterCommands.Add((unit, decision));
             };
+            natives["think/THINKSET2()V"] = natives["think/THINKSET()V"];
+            natives["think/CF_ENCOUNT_GET(I)V"] = (_, call) => Set(call.Ints[0], battle._encounter.Mode & 0xff);
+            natives["think/CF_EVENT_GET(I)V"] = (_, call) => Set(call.Ints[0], battle._encounter.Mode);
+            natives["think/MONSSETNO_GET(I)V"] = (_, call) => Set(call.Ints[0], battle._encounter.Group);
+            natives["think/THINKNO_GET(I)V"] = (_, call) => Set(call.Ints[0], battle._encounter.Group);
+            natives["think/LINECHK(II)V"] = (_, call) =>
+            {
+                // Front row places 1..3 => 0, back row places 4..6 => 1.
+                var unit = battle.UnitOf(Value(call.Ints[1]));
+                Set(call.Ints[0], unit != null && Math.Abs(unit.Place) > 3 ? 1 : 0);
+            };
+            natives["think/ATKTBL_SORT(II)V"] = (_, call) => battle.SortAttackTable(this, Value(call.Ints[0]), Value(call.Ints[1]), descending: false);
+            natives["think/ATKTBL_SORT_REV(II)V"] = (_, call) => battle.SortAttackTable(this, Value(call.Ints[0]), Value(call.Ints[1]), descending: true);
+            natives["think/ATKTBL_SEARCH(IIII)V"] = (_, call) =>
+                Set(call.Ints[0], battle.SearchAttackTable(this, Value(call.Ints[1]), Value(call.Ints[2]), Value(call.Ints[3])));
+            natives["think/THINK_CAM_EVENT(I)V"] = (_, call) =>
+                battle.CameraEvent(Value(call.Ints[0]), battle.UnitOf(Value(0x8010)));
+            natives["think/DEAD_TIME(II)V"] = static (_, _) => { };
+            natives["think/UNIT_CHANGE(II)V"] = (_, call) => battle.TransformUnit(Value(call.Ints[0]), Value(call.Ints[1]));
+            natives["think/UNIT_CREATE(IIII)V"] = (_, call) => battle.CreateEnemyUnit(Value(call.Ints[0]), Value(call.Ints[1]), Value(call.Ints[2]));
             // VPAD_ENEBLE, VPAD_SET and VPAD_DISABLE (dataVPadModeSet, dataVPadSet): while on, the battle reads the virtual
             // pad instead of the player's (dataPadRead), which the program presses: each bit of its operand a button
             // (the table at 0xa3eda8), held for the frame it is set in (thinkProcessExec clears it before the programs run).
@@ -361,6 +381,8 @@ public sealed class BattleSession
     /// (883.6 s) puts its five units within a few pixels of a centred 40-degree upright view.
     /// </summary>
     private float _perspective;
+    private float _bank;
+    private int _escapeAttempts;
     private float VerticalField => _perspective > 0 ? _perspective : 40f;
 
     /// <summary>
@@ -738,7 +760,8 @@ public sealed class BattleSession
     /// </summary>
     private (Vector3 Target, float Roll) Shaken(Vector3 eye, Vector3 target)
     {
-        if (_shakeAngles == 0 || _shakeAngle == 0f) return (target, 0f);
+        float baseRoll = _bank * MathF.PI / 180f;
+        if (_shakeAngles == 0 || _shakeAngle == 0f) return (target, baseRoll);
         Vector3 sight = target - eye;
         if ((_shakeAngles & 0x10) != 0) sight = Vector3.Transform(sight, Quaternion.CreateFromAxisAngle(Vector3.UnitY, _shakeAngle));
         if ((_shakeAngles & 0x1) != 0 && Vector3.Cross(sight, Vector3.UnitY) is var across && across.LengthSquared() > 1e-8f)
@@ -2065,8 +2088,14 @@ public sealed class BattleSession
             {
                 ["think/CAM_REF_MODE()V"] = (_, _) => _cameraMode = 1,
                 ["think/CAM_CAM_MODE()V"] = (_, _) => _cameraMode = 0,
+                ["think/CAM_PERS_MODE()V"] = (_, _) => _cameraMode = 2,
+                ["think/CAM_BANK_MODE()V"] = (_, _) => _cameraMode = 3,
                 ["think/CAM_REF_MOVE_MODE()V"] = (_, _) => _cameraMode = -2,
                 ["think/CAM_CAM_MOVE_MODE()V"] = (_, _) => _cameraMode = -1,
+                ["think/CAM_PERS_MOVE_MODE()V"] = (_, _) => _cameraMode = -3,
+                ["think/CAM_BANK_MOVE_MODE()V"] = (_, _) => _cameraMode = -4,
+                ["think/CAM_BANK(I)V"] = (_, call) => _bank = context!.Value(call.Ints[0]) * 0.1f,
+                ["think/CAM_TBL_SET(I)V"] = static (_, _) => { },
                 ["think/CAM_SET_POS(III)V"] = (_, call) => Put(CameraPoint.At(Point(call))),
                 // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
                 // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
@@ -2307,6 +2336,8 @@ public sealed class BattleSession
                 member.BoostPoints = 0;
                 if ((encounter.Bonus & 2) != 0) member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
             }
+        _escapeAttempts = 0;
+        _bank = 0f;
         string enemyName = BattleRules.FormatEnemyName(encounter.Source.Model, encounter.Group);
         bool forced = (encounter.Mode & 8) != 0;
         // The encounter's group is the battle's monster set on the battle map, which is the game's location
@@ -2471,17 +2502,24 @@ public sealed class BattleSession
                 if (actor.Ap < CommandAp(actor, new[] { 1 }) || !Loaded(actor, new[] { 1 })) { _sounds.Add(SoundRefused); Refresh(); return; }
                 Fire(actor, new[] { 1 });
                 _sounds.Add(SoundTaken);
-                // The command list's first row is the member's first technique slot.
                 int technique = Technique(actor, 0);
-                int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, new[] { 1 }))
-                    ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
-                ShowAction(actor, technique, target, damage, returns: false);
-                Land(actor, target, damage, technique);
-                Counter(actor, target, technique);
+                int wpnSlot = WeaponSlot(actor, new[] { 1 });
+                bool aoe = technique > 0 && (_state?.Units?.TechniqueByte(technique, 0) & 0x10) != 0;
+                var targets = aoe ? _enemies.Where(e => e.Alive).ToList() : new List<BattleCombatant> { target };
+                int firstDamage = 0;
+                for (int ti = 0; ti < targets.Count; ti++)
+                {
+                    var t = targets[ti];
+                    int damage = RetailDamage(actor, t, technique, wpnSlot)
+                        ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - t.EffectiveDefense) * critMult));
+                    if (ti == 0) { firstDamage = damage; ShowAction(actor, technique, t, damage, returns: false); }
+                    Land(actor, t, damage, technique);
+                    Counter(actor, t, technique);
+                }
                 // The first row is a command key too, and costs its AP (keyCmdApGet).
                 actor.Ap = Math.Max(0, actor.Ap - CommandAp(actor, new[] { 1 }));
                 GainBoost(actor, technique, slot);
-                _log = $"{actor.Name} attacks {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
+                _log = $"{actor.Name} attacks {(aoe && targets.Count > 1 ? "all enemies" : target.Name)} for {firstDamage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.Tech:
@@ -2495,13 +2533,21 @@ public sealed class BattleSession
                 int techRank = _state != null && actor.CharacterId > 0 ? _state.Vitals(actor.CharacterId).TechRank : 1;
                 float techMult = 3.0f + (techRank - 1) * 0.35f;
                 int technique = Technique(actor, 1);
-                int damage = RetailDamage(actor, target, technique, WeaponSlot(actor, new[] { 2 }))
-                    ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - target.EffectiveDefense / 2f) * critMult));
-                ShowAction(actor, technique, target, damage, returns: false);
-                Land(actor, target, damage, technique);
-                Counter(actor, target, technique);
+                int wpnSlot = WeaponSlot(actor, new[] { 2 });
+                bool aoe = technique > 0 && (_state?.Units?.TechniqueByte(technique, 0) & 0x10) != 0;
+                var targets = aoe ? _enemies.Where(e => e.Alive).ToList() : new List<BattleCombatant> { target };
+                int firstDamage = 0;
+                for (int ti = 0; ti < targets.Count; ti++)
+                {
+                    var t = targets[ti];
+                    int damage = RetailDamage(actor, t, technique, wpnSlot)
+                        ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * techMult - t.EffectiveDefense / 2f) * critMult));
+                    if (ti == 0) { firstDamage = damage; ShowAction(actor, technique, t, damage, returns: false); }
+                    Land(actor, t, damage, technique);
+                    Counter(actor, t, technique);
+                }
                 GainBoost(actor, technique, slot);
-                _log = $"{actor.Name} unleashes a Tech Attack on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
+                _log = $"{actor.Name} unleashes a Tech Attack on {(aoe && targets.Count > 1 ? "all enemies" : target.Name)} for {firstDamage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.Weapon:
@@ -2514,12 +2560,20 @@ public sealed class BattleSession
                 _sounds.Add(SoundTaken);
                 actor.Ap -= weaponAp;
                 if (_state?.Units is { } delays) actor.Delay += delays.Delay(weaponTechnique);
-                int damage = RetailDamage(actor, target, weaponTechnique, WeaponSlot(actor, new[] { 4 })) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - target.EffectiveDefense) * critMult));
-                ShowAction(actor, weaponTechnique, target, damage, returns: false);
-                Land(actor, target, damage, weaponTechnique);
-                Counter(actor, target, weaponTechnique);
+                int wpnSlot = WeaponSlot(actor, new[] { 4 });
+                bool aoe = weaponTechnique > 0 && (_state?.Units?.TechniqueByte(weaponTechnique, 0) & 0x10) != 0;
+                var targets = aoe ? _enemies.Where(e => e.Alive).ToList() : new List<BattleCombatant> { target };
+                int firstDamage = 0;
+                for (int ti = 0; ti < targets.Count; ti++)
+                {
+                    var t = targets[ti];
+                    int damage = RetailDamage(actor, t, weaponTechnique, wpnSlot) ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2 - t.EffectiveDefense) * critMult));
+                    if (ti == 0) { firstDamage = damage; ShowAction(actor, weaponTechnique, t, damage, returns: false); }
+                    Land(actor, t, damage, weaponTechnique);
+                    Counter(actor, t, weaponTechnique);
+                }
                 GainBoost(actor, weaponTechnique, slot);
-                _log = $"{actor.Name} fires on {target.Name} for {damage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
+                _log = $"{actor.Name} fires on {(aoe && targets.Count > 1 ? "all enemies" : target.Name)} for {firstDamage} damage{(slot == BattleEventSlotKind.Critical ? " (CRITICAL!)" : "!")}";
                 break;
             }
             case BattleActionKind.DoubleAct:
@@ -2576,24 +2630,61 @@ public sealed class BattleSession
                     for (int slotIndex = 0; slotIndex < slots.Count && slotIndex < 12; slotIndex++)
                         if (slots[slotIndex] == ether) actor.EthersSpent |= 1 << slotIndex;
                 }
+                if (ether == 3 && (_encounter.Mode & 8) == 0)
+                {
+                    End(BattleOutcome.Escaped);
+                    return;
+                }
+                bool etherAoe = doubled || (restoring > 0 && (_state!.Units!.TechniqueByte(restoring, 0) & 0x10) != 0);
+                var etherTargets = etherAoe && restoring > 0
+                    ? Aimable(actor, _state!.Units!.TechniqueByte(restoring, 0))
+                    : new List<BattleCombatant> { hurt ?? target };
+                if (etherTargets.Count == 0) etherTargets.Add(hurt ?? target);
+                int etherPower = restoring > 0 ? _state!.Units!.Power(restoring) : 0;
                 if (hurt != null)
                 {
-                    int before = hurt.Hp;
-                    // calcStat: HP Half (group 0's 0x8) halves a recovery, and Reverse (group 0's 0x10) turns it to damage.
-                    int restored = restoring > 0 ? actor.Record!.Value.EtherAttack * _state!.Units!.Power(restoring) : 85;
-                    if (Holds(hurt, 0, 0x10)) restored = -restored;
-                    else if (Holds(hurt, 0, 0x8)) restored /= 2;
-                    Land(actor, hurt, -restored, restoring);
+                    int firstDelta = 0;
+                    for (int ti = 0; ti < etherTargets.Count; ti++)
+                    {
+                        var recipient = etherTargets[ti];
+                        int before = recipient.Hp;
+                        // calcStat: HP Half (group 0's 0x8) halves a recovery, and Reverse (group 0's 0x10) turns it to damage.
+                        int restored = restoring > 0 ? actor.Record!.Value.EtherAttack * etherPower : 85;
+                        if (Holds(recipient, 0, 0x10)) restored = -restored;
+                        else if (Holds(recipient, 0, 0x8)) restored /= 2;
+                        if (ti == 0 && restoring > 0) ShowAction(actor, restoring, recipient, -restored);
+                        Land(actor, recipient, -restored, restoring);
+                        if (ti == 0) firstDelta = recipient.Hp - before;
+                    }
                     if (etherBank > 0) UnitSound(actor, etherBank, 2);
-                    _log = $"{actor.Name} casts {named} on {hurt.Name} ({hurt.Hp - before:+#;-#;0} HP)!";
+                    _log = $"{actor.Name} casts {named} on {(etherTargets.Count > 1 ? "the party" : etherTargets[0].Name)} ({firstDelta:+#;-#;0} HP)!";
+                }
+                else if (restoring > 0 && etherPower == 0)
+                {
+                    // Non-healing support/buff/debuff/status Ether: apply technique statuses without synthetic damage.
+                    for (int ti = 0; ti < etherTargets.Count; ti++)
+                    {
+                        var recipient = etherTargets[ti];
+                        if (ti == 0) ShowAction(actor, restoring, recipient, 0);
+                        Land(actor, recipient, 0, restoring);
+                    }
+                    if (etherBank > 0) UnitSound(actor, etherBank, 2);
+                    _log = $"{actor.Name} casts {named} on {(etherTargets.Count > 1 ? "all targets" : etherTargets[0].Name)}!";
                 }
                 else
                 {
-                    int damage = (choice > 0 && restoring > 0 ? RetailDamage(actor, target, restoring) : null)
-                        ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - target.EffectiveDefense / 4f) * critMult));
-                    Land(actor, target, damage, restoring);
+                    int firstDamage = 0;
+                    for (int ti = 0; ti < etherTargets.Count; ti++)
+                    {
+                        var recipient = etherTargets[ti];
+                        int damage = (choice > 0 && restoring > 0 ? RetailDamage(actor, recipient, restoring) : null)
+                            ?? Math.Max(1, (int)MathF.Round((actor.EffectiveAttack * 2.4f - recipient.EffectiveDefense / 4f) * critMult));
+                        if (ti == 0 && restoring > 0) ShowAction(actor, restoring, recipient, damage);
+                        Land(actor, recipient, damage, restoring);
+                        if (ti == 0) firstDamage = damage;
+                    }
                     if (etherBank > 0 && choice > 0) UnitSound(actor, etherBank, 2);
-                    _log = $"{actor.Name} casts {(choice > 0 ? named : "Spell Ray")} on {target.Name} for {damage} Ether damage!";
+                    _log = $"{actor.Name} casts {(choice > 0 ? named : "Spell Ray")} on {(etherTargets.Count > 1 ? "all enemies" : etherTargets[0].Name)} for {firstDamage} Ether damage!";
                 }
                 break;
             }
@@ -2660,9 +2751,21 @@ public sealed class BattleSession
                 break;
             }
             case BattleActionKind.Escape:
-                if ((_encounter.Mode & 8) != 0) { _log = "Cannot escape from this battle!"; Refresh(); return; }
-                End(BattleOutcome.Escaped);
-                return;
+                if ((_encounter.Mode & 8) != 0) { _sounds.Add(SoundRefused); _log = "Cannot escape from this battle!"; Refresh(); return; }
+                SpendAp(actor, 4);
+                _escapeAttempts++;
+                int partyAgl = _party.Where(p => p.Alive).Select(p => p.Record?.Agility ?? 10).DefaultIfEmpty(10).Sum() / Math.Max(1, _party.Count(p => p.Alive));
+                int enemyAgl = _enemies.Where(e => e.Alive).Select(e => e.Record?.Agility ?? 10).DefaultIfEmpty(10).Sum() / Math.Max(1, _enemies.Count(e => e.Alive));
+                int chance = Math.Clamp(50 + (partyAgl - enemyAgl) * 3 + (_escapeAttempts - 1) * 25, 25, 95);
+                if (Dice.Next(100) < chance)
+                {
+                    _sounds.Add(SoundTaken);
+                    End(BattleOutcome.Escaped);
+                    return;
+                }
+                _sounds.Add(SoundRefused);
+                _log = "Could not escape!";
+                break;
         }
         Settle(actor, slot, extraTurn);
     }
@@ -2684,7 +2787,7 @@ public sealed class BattleSession
             // the common chance leaves the common one. An item its kind's table does not hold (itemGrpChk) is none.
             if (_state.Units.Left(fallen.CharacterId) is not { } spoils) continue;
             // The rare chance rises by the share of itself the striker's skills give (calcSkill 0x1000, 0x8000), to 100.
-            int bonus = _party.Contains(killer) ? _state.Units.SkillBonus(killer.CharacterId, 0x1000, 0x8000) : 0;
+            int bonus = _party.Contains(killer) ? LiveSkillBonus(killer.CharacterId, 0x1000, 0x8000) : 0;
             int rare = Math.Min(100, spoils.RareChance + (bonus > 0 ? spoils.RareChance * bonus / 100 : 0));
             // A fallen unit holding group 7's 0x8 leaves no rare item (the common roll is taken instead), and one holding
             // its 0x10 no common one.
@@ -2710,7 +2813,7 @@ public sealed class BattleSession
                 // 0x1000 and 0x4000 for experience, 0x2000 for T, 0x1000 for E and 0x800 for S points), and the result
                 // screen shows the risen share.
                 int Raised(int amount, int bits) =>
-                    _state?.Units?.SkillBonus(member.CharacterId, 0x1000, bits) is > 0 and var bonus ? amount + amount * bonus / 100 : amount;
+                    LiveSkillBonus(member.CharacterId, 0x1000, bits) is > 0 and var bonus ? amount + amount * bonus / 100 : amount;
                 var share = new RetailUnitTable.Gain(Raised(_gained.Experience / standing, 0x4000), 0, Raised(_gained.Tech / standing, 0x2000),
                     Raised(_gained.Ether / standing, 0x1000), Raised(_gained.Skill / standing, 0x800));
                 int levels = _state?.Vitals(member.CharacterId).AwardProgress(share.Experience, share.Tech, share.Ether, share.Skill, _state.Units) ?? 0;
@@ -3036,7 +3139,7 @@ public sealed class BattleSession
         else if ((targetKind & 0x4000) != 0 && units.TechniqueByte(technique, 8) == 4 || (targetKind & 0x2000) != 0 && units.TechniqueByte(technique, 9) == 4
             || (targetKind & 0x1000) != 0 && units.TechniqueByte(technique, 0x0a) == 4) chance += 50;
         if (Holds(target, 4, 0x10)) { ResetStatus(target, 4, 0x10); chance += 70; }
-        if (_party.Contains(attacker)) chance += units.SkillBonus(attacker.CharacterId, 0x4000, 0x8000);
+        if (_party.Contains(attacker)) chance += LiveSkillBonus(attacker.CharacterId, 0x4000, 0x8000);
         chance = Math.Min(100, chance);
         // Only a plain HP strike (calcHit's kind 1: a technique of kind 0 without halfword 2's 0x40, not turned to a
         // recovery, not guarded) may be critical; for any other no roll is taken.
@@ -3074,8 +3177,8 @@ public sealed class BattleSession
             }
             if (_party.Contains(target))
             {
-                if (units.SkillBonus(target.CharacterId, 0x2000, 0x8000) is > 0 and var guard) damage -= damage * guard / 100;
-                if (units.SkillBonus(target.CharacterId, 0x2000, element << 8) is > 0 and var ward) damage -= damage * ward / 100;
+                if (LiveSkillBonus(target.CharacterId, 0x2000, 0x8000) is > 0 and var guard) damage -= damage * guard / 100;
+                if (LiveSkillBonus(target.CharacterId, 0x2000, element << 8) is > 0 and var ward) damage -= damage * ward / 100;
             }
             damage = Math.Max(0, damage);
             if (recovery) damage = -damage;
@@ -3572,7 +3675,7 @@ public sealed class BattleSession
     {
         if (target.Hp <= 0 || _state?.Units is not { } units || (units.TechniqueClass(technique) & 0x80) == 0) return;
         if ((units.TechniqueFlags(technique) & 0x800) != 0) return;
-        int rate = Math.Min(100, RecordField(target, 0x16, 1) + (_party.Contains(target) ? units.SkillBonus(target.CharacterId, 0x4000, 0x4000) : 0));
+        int rate = Math.Min(100, RecordField(target, 0x16, 1) + (_party.Contains(target) ? LiveSkillBonus(target.CharacterId, 0x4000, 0x4000) : 0));
         if (Dice.Next(100) >= rate) return;
         if ((_enemies.Contains(target) || Holds(target, 7, 0x800)) && CanBoost(target, counter: true)) BoostUnit(target, counter: true);
         else if (_party.Contains(target)) AddBoostPoints(target, 25);
@@ -3668,6 +3771,83 @@ public sealed class BattleSession
     /// tutorial's "Observing"); otherwise it strikes with its slot's technique the member the command names, or the
     /// first who stands.
     /// </summary>
+    private int LiveSkillBonus(int characterId, int mask, int bits)
+    {
+        if (_state?.Units is not { } units) return 0;
+        var vitals = _state.Vitals(characterId);
+        return units.SkillBonus(characterId, mask, bits, vitals.Accessories, vitals.EquippedSkills);
+    }
+
+    private void SortAttackTable(ThinkContext ctx, int table, int key, bool descending)
+    {
+        int count = ctx.Half(table);
+        if (count <= 1 || count > 64) return;
+        var entries = new List<(int Tech, int Target, int Score)>(count);
+        for (int i = 0; i < count; i++)
+        {
+            int tech = ctx.Half(table + 2 + 4 * i);
+            int tgt = ctx.Half(table + 4 + 4 * i);
+            entries.Add((tech, tgt, key == 0 ? tech : tgt));
+        }
+        entries.Sort((a, b) => descending ? b.Score.CompareTo(a.Score) : a.Score.CompareTo(b.Score));
+        for (int i = 0; i < count; i++)
+        {
+            ctx.PutHalf(table + 2 + 4 * i, entries[i].Tech);
+            ctx.PutHalf(table + 4 + 4 * i, entries[i].Target);
+        }
+    }
+
+    private int SearchAttackTable(ThinkContext ctx, int table, int techWant, int targetWant)
+    {
+        int count = ctx.Half(table);
+        for (int i = 0; i < count && i < 64; i++)
+        {
+            int tech = ctx.Half(table + 2 + 4 * i);
+            int tgt = ctx.Half(table + 4 + 4 * i);
+            if ((techWant < 0 || tech == techWant) && (targetWant < 0 || tgt == targetWant)) return i;
+        }
+        return -1;
+    }
+
+    private void TransformUnit(int unitNumber, int newCharacterId)
+    {
+        if (UnitOf(unitNumber) is not { } unit || newCharacterId <= 0) return;
+        int idx = _enemies.IndexOf(unit);
+        if (idx < 0 || _state?.Units?.Numbered(newCharacterId) is not { } rec) return;
+        string[] names = _catalog?.EnemyNames() ?? Array.Empty<string>();
+        string name = newCharacterId - 1 < names.Length && names[newCharacterId - 1].Length > 0 ? names[newCharacterId - 1] : unit.Name;
+        var replaced = new BattleCombatant(name, rec.Hp, rec.Ep, rec.Strength, rec.Vitality, newCharacterId)
+        {
+            Place = unit.Place,
+            Kind = (rec.Flags & 0x4000) != 0 ? 2 : (rec.Flags & 0x2000) != 0 ? 1 : 0,
+            Agility = rec.Agility,
+            Member = unit.Member,
+            Record = rec,
+            Hp = Math.Min(unit.Hp, rec.Hp),
+            Ep = Math.Min(unit.Ep, rec.Ep),
+        };
+        _enemies[idx] = replaced;
+        for (int s = 0; s < _stock.Count; s++) if (ReferenceEquals(_stock[s], unit)) _stock[s] = replaced;
+        _changes.Add((unitNumber, newCharacterId, UnitBase(unitNumber, 0).At));
+    }
+
+    private void CreateEnemyUnit(int slot, int characterId, int place)
+    {
+        if (characterId <= 0 || _enemies.Count >= 5) return;
+        var rec = _state?.Units?.Numbered(characterId);
+        string[] names = _catalog?.EnemyNames() ?? Array.Empty<string>();
+        string name = characterId - 1 < names.Length && names[characterId - 1].Length > 0 ? names[characterId - 1] : $"Enemy {characterId}";
+        var created = new BattleCombatant(name, rec?.Hp ?? 120, rec?.Ep ?? 20, rec?.Strength ?? 18, rec?.Vitality ?? 8, characterId)
+        {
+            Place = place > 0 ? place : _enemies.Count + 1,
+            Record = rec,
+            Agility = rec?.Agility ?? 10,
+        };
+        if (slot >= 3 && slot - 3 < _enemies.Count) _enemies[slot - 3] = created;
+        else _enemies.Add(created);
+        _changes.Add((3 + _enemies.IndexOf(created), characterId, UnitBase(3 + _enemies.IndexOf(created), 0).At));
+    }
+
     private void EnemyStrike(BattleCombatant enemy, (int Command, int Slot, int Target)? decision)
     {
         var target = _party.FirstOrDefault(p => p.Alive);
@@ -3679,15 +3859,38 @@ public sealed class BattleSession
         int technique = Technique(enemy, decision?.Slot ?? 0);
         // unitCmdAtk: the command spends its technique's EP (calcEp of calcTakeEpGet's, negated) as it starts.
         if (technique > 0) enemy.Ep = Math.Clamp(enemy.Ep - EpCost(enemy, technique), 0, enemy.MaxEp);
-        int damage = RetailDamage(enemy, target, technique) ?? (target.Guarding ? Math.Max(1, raw / 2) : raw);
-        // The member's panel keeps the HP it loses until the strike lands (dmgValPut): the longplay's Shion stays at 102
-        // while the Drone's beam is on its way and drops to 80 as the 22 goes up (2153 s).
-        int lost = Math.Min(damage, target.Hp);
-        _unstruck[target] = _unstruck.GetValueOrDefault(target) + lost;
-        ShowAction(enemy, technique, target, damage, landed: () => _unstruck[target] -= lost);
-        Land(enemy, target, damage, technique);
-        Counter(enemy, target, technique);
-        _log += $"\n{enemy.Name} strikes {target.Name} for {damage} damage.";
+        int aimByte = technique > 0 && _state?.Units != null ? _state.Units.TechniqueByte(technique, 0) : 0;
+        bool ownSide = (aimByte & 0x40) != 0 && (aimByte & 0x80) == 0;
+        bool aoe = (aimByte & 0x10) != 0;
+        if (ownSide && technique > 0 && _state?.Units != null)
+        {
+            var allies = aoe ? _enemies.Where(e => e.Alive).ToList() : new List<BattleCombatant> { _enemies.Where(e => e.Alive).OrderBy(e => e.Hp).FirstOrDefault() ?? enemy };
+            bool restores = _state.Units.Restores(technique);
+            int power = _state.Units.Power(technique);
+            for (int i = 0; i < allies.Count; i++)
+            {
+                var ally = allies[i];
+                int delta = restores ? -Math.Max(1, (enemy.Record?.EtherAttack ?? 10) * power) : 0;
+                if (i == 0) ShowAction(enemy, technique, ally, delta);
+                Land(enemy, ally, delta, technique);
+            }
+            _log += $"\n{enemy.Name} uses a support technique.";
+            return;
+        }
+        var targets = aoe ? _party.Where(p => p.Alive).ToList() : new List<BattleCombatant> { target };
+        int firstDamage = 0;
+        for (int ti = 0; ti < targets.Count; ti++)
+        {
+            var t = targets[ti];
+            int damage = RetailDamage(enemy, t, technique) ?? (t.Guarding ? Math.Max(1, raw / 2) : raw);
+            int lost = Math.Min(damage, t.Hp);
+            _unstruck[t] = _unstruck.GetValueOrDefault(t) + lost;
+            if (ti == 0) { firstDamage = damage; ShowAction(enemy, technique, t, damage, landed: () => _unstruck[t] -= lost); }
+            else _unstruck[t] -= lost;
+            Land(enemy, t, damage, technique);
+            Counter(enemy, t, technique);
+        }
+        _log += $"\n{enemy.Name} strikes {(targets.Count > 1 ? "the party" : target.Name)} for {firstDamage} damage.";
     }
 
     /// <summary>The turns left in the action stock, from the one being taken.</summary>

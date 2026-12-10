@@ -183,6 +183,16 @@ public sealed class GameState
 
         /// <summary>The Tech Attacks the character has, by technique number, each with where it stands.</summary>
         public SortedDictionary<int, TechAttack> TechAttacks { get; } = new();
+
+        /// <summary>Live equipped Weapon, Armor, 3 Accessories, 3 Equipped Skills, Extracted Skills, AGWS, and Battle Ether slots.</summary>
+        public int WeaponId { get; set; }
+        public int ArmorId { get; set; }
+        public int[] Accessories { get; } = new int[3];
+        public int[] EquippedSkills { get; } = new int[3];
+        public List<int> ExtractedSkills { get; } = new();
+        public int AgwsId { get; set; }
+        public List<int> BattleEthers { get; } = new();
+
         public string Weapon { get; set; } = "Standard";
         public int WeaponBonus { get; set; }
         public string Armor { get; set; } = "Uniform";
@@ -351,8 +361,18 @@ public sealed class GameState
         // dataPlUnitInit: a character's growth starts from the table's first eight marks.
         if (Units?.Growth(characterId) is { } growth)
             for (int stat = 0; stat < 8; stat++) created.Growth[stat] = growth[stat];
-        // dataPlUnitInit: and it has learnt the ethers the table starts it with.
-        if (Units != null) created.Ethers.AddRange(Units.Ethers(characterId));
+        // dataPlUnitInit: and it has learnt the ethers the table starts it with, and wears section 17 default equipment.
+        if (Units != null)
+        {
+            var startingEthers = Units.Ethers(characterId);
+            created.Ethers.AddRange(startingEthers);
+            created.BattleEthers.AddRange(startingEthers);
+            var defEquip = Units.DefaultEquip(characterId);
+            created.WeaponId = defEquip.Weapon;
+            created.ArmorId = defEquip.Armor;
+            for (int slot = 0; slot < 3; slot++) created.Accessories[slot] = defEquip.Accessories[slot];
+            created.AgwsId = defEquip.Agws;
+        }
         // dataSpecInitGet: the Tech Attacks it starts with in its slots, each at the level tecinit starts it at.
         if (Units != null)
         {
