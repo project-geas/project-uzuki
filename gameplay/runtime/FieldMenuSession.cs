@@ -70,8 +70,30 @@ public sealed class FieldMenuSession
     /// evolving each takes, its menu (Evolve, Transfer, Cancel), its choice of the evolution to learn on the tree, or its
     /// choice of the member to teach the ether to.
     /// </summary>
-    private enum EtherStep { None, Pick, Menu, List, Target, Points, PointsMenu, Evolve, Transfer }
+    private enum EtherStep { None, Pick, Menu, Set, List, Target, Points, PointsMenu, Evolve, Transfer }
     private EtherStep _ether;
+
+    private enum ItemsStep { None, List, Target }
+    private ItemsStep _items;
+    private int _itemsCursor, _itemsTarget;
+
+    private enum SkillsStep { None, Menu, Extract, Set }
+    private SkillsStep _skills;
+    private int _skillsCursor, _skillsSlot, _skillsPick;
+
+    private enum CharsSubStep { None, Equip, Stats }
+    private CharsSubStep _charsSub;
+    private int _charsSubCursor;
+
+    private bool _agwsView, _partyView, _umnMenuView;
+    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor;
+
+    private int _shopCursor;
+    private bool _shopSelling;
+
+    public Func<int, int, string?>? ItemName { get; set; }
+    public byte[]? ParaUpData { get; set; }
+    public byte[]? ShopData { get; set; }
 
     /// <summary>The frame the Ether screen's menu was opened from its pick, which its windows ease in from.</summary>
     private int _etherIn = int.MinValue / 2;
@@ -327,8 +349,8 @@ public sealed class FieldMenuSession
     public RetailCatalog.TechMenuText? TechMenu { get; set; }
     private int _etherMember, _etherCursor, _etherChoice, _etherTarget;
 
-    /// <summary>What each of the retail main menu's entries does here, by its place; null for one that cannot be chosen.</summary>
-    private static readonly string?[] EntryActions = { "heal", "medica", "tech", "train", "chars", null, "leader", "umn", "options" };
+    /// <summary>What each of the retail main menu's entries does here, by its place.</summary>
+    private static readonly string?[] EntryActions = { "items", "medica", "tech", "skills", "chars", "agws", "party", "umn", "options" };
     private static readonly (string Name, string Action)[] OptionEntries =
         { ("Settings", "settings"), ("Save", "save"), ("Load", "load"), ("Mini-games", "minigames"), ("Title", "title") };
     private static readonly (string Name, string Action)[] GameEntries =
@@ -373,6 +395,12 @@ public sealed class FieldMenuSession
         _status = "";
         _ether = EtherStep.None;
         _tech = TechStep.None;
+        _items = ItemsStep.None;
+        _skills = SkillsStep.None;
+        _charsSub = CharsSubStep.None;
+        _agwsView = false;
+        _partyView = false;
+        _umnMenuView = false;
         _chars = false;
         _save = SaveStep.None;
         _mail = null;
@@ -452,8 +480,66 @@ public sealed class FieldMenuSession
         _shopId = shopId;
         MenuOpen = false;
         ShopOpen = true;
+        _shopCursor = 0;
+        _shopSelling = false;
+        _frame = 0;
         _status = "";
         RefreshShop();
+    }
+
+    public void MoveShopCursor(int step)
+    {
+        if (!ShopOpen || _state == null) return;
+        int count = _shopSelling ? SellableItems().Count : DefaultShopStock.Length;
+        if (count == 0) return;
+        _shopCursor = ((_shopCursor + step) % count + count) % count;
+        CursorSoundRequested?.Invoke();
+    }
+
+    public void ToggleShopMode()
+    {
+        if (!ShopOpen) return;
+        _shopSelling = !_shopSelling;
+        _shopCursor = 0;
+        CursorSoundRequested?.Invoke();
+    }
+
+    public void ChooseShop()
+    {
+        if (!ShopOpen || _state == null) return;
+        if (_shopSelling)
+        {
+            var sellable = SellableItems();
+            if (_shopCursor < sellable.Count)
+            {
+                var (id, name, price) = sellable[_shopCursor];
+                if (_state.RemoveItem(id, 1))
+                {
+                    _state.AddGold(price);
+                    ConfirmSoundRequested?.Invoke();
+                    _status = $"Sold {name} for {price} G.";
+                    _shopCursor = Math.Clamp(_shopCursor, 0, Math.Max(0, SellableItems().Count - 1));
+                }
+            }
+            else RefuseSoundRequested?.Invoke();
+            return;
+        }
+        if (!BuyShopItem(_shopCursor)) RefuseSoundRequested?.Invoke();
+    }
+
+    private List<(int Id, string Name, int SellPrice)> SellableItems()
+    {
+        var list = new List<(int, string, int)>();
+        if (_state == null) return list;
+        for (int id = 1; id <= 0x48; id++)
+        {
+            if (_state.ItemCount(id) <= 0) continue;
+            string name = ItemName?.Invoke(0, id) ?? $"Item #{id}";
+            int price = 20;
+            foreach (var s in DefaultShopStock) if (s.Id == id) { price = Math.Max(1, s.Cost / 2); break; }
+            list.Add((id, name, price));
+        }
+        return list;
     }
 
     public void CloseShop()
@@ -654,7 +740,33 @@ public sealed class FieldMenuSession
                 ConfirmSoundRequested?.Invoke();
                 CloseMenu();
                 break;
+            case "items":
+                ConfirmSoundRequested?.Invoke();
+                _items = ItemsStep.List;
+                _itemsCursor = 0;
+                _itemsTarget = 0;
+                break;
             case "heal": HealOrRestore(); break;
+            case "skills":
+                if (Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                _skills = SkillsStep.Menu;
+                _skillsCursor = 0;
+                _etherMember = Math.Max(0, Members().IndexOf(_state.LeaderMember));
+                break;
+            case "agws":
+                if (Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                _agwsView = true;
+                _agwsCursor = 0;
+                break;
+            case "party":
+                if (Members().Count == 0) break;
+                ConfirmSoundRequested?.Invoke();
+                _partyView = true;
+                _partyCursor = 0;
+                _partySwap = -1;
+                break;
             case "leader": SwitchLeader(); break;
             case "medica":
                 if (EtherMenu == null || Members().Count == 0) break;
@@ -685,14 +797,8 @@ public sealed class FieldMenuSession
             case "equip": EquipUpgrade(); break;
             case "umn":
                 ConfirmSoundRequested?.Invoke();
-                if (_state.EvsReturn is { } ret && (_hasPlace?.Invoke(ret.Place) ?? true))
-                {
-                    CloseMenu();
-                    EvsReturnRequested?.Invoke(ret.Place);
-                    return;
-                }
-                _status = $"U.M.N.: {_state.MailBox.Count} E-Mails | {_state.EtherTecIds.Count} Ether Techs | EVS: None";
-                RefreshMenu();
+                _umnMenuView = true;
+                _umnMenuCursor = 0;
                 break;
             case "save":
                 if (_state.MenuLocked) { _status = "Saving is locked here."; RefreshMenu(); break; }
@@ -794,6 +900,55 @@ public sealed class FieldMenuSession
             else if (_save == SaveStep.Confirm) { _saveYes = !_saveYes; CursorSoundRequested?.Invoke(); }
             return;
         }
+        if (_items != ItemsStep.None && _state != null)
+        {
+            int c = _items == ItemsStep.List ? OwnedItems().Count : Members().Count;
+            if (c > 0)
+            {
+                if (_items == ItemsStep.List) _itemsCursor = ((_itemsCursor + step) % c + c) % c;
+                else _itemsTarget = ((_itemsTarget + step) % c + c) % c;
+                CursorSoundRequested?.Invoke();
+            }
+            return;
+        }
+        if (_skills != SkillsStep.None && _state != null)
+        {
+            var v = _state.Vitals(EtherUser(Members()));
+            int c = _skills switch { SkillsStep.Menu => 2, SkillsStep.Extract => 3, _ => Math.Max(3, v.ExtractedSkills.Count) };
+            if (c > 0)
+            {
+                if (_skills == SkillsStep.Menu) _skillsCursor = ((_skillsCursor + step) % c + c) % c;
+                else if (_skills == SkillsStep.Extract) _skillsSlot = ((_skillsSlot + step) % c + c) % c;
+                else _skillsPick = ((_skillsPick + step) % c + c) % c;
+                CursorSoundRequested?.Invoke();
+            }
+            return;
+        }
+        if (_agwsView)
+        {
+            int c = Members().Count;
+            if (c > 0) { _agwsCursor = ((_agwsCursor + step) % c + c) % c; CursorSoundRequested?.Invoke(); }
+            return;
+        }
+        if (_partyView)
+        {
+            int c = Members().Count;
+            if (c > 0) { _partyCursor = ((_partyCursor + step) % c + c) % c; CursorSoundRequested?.Invoke(); }
+            return;
+        }
+        if (_umnMenuView)
+        {
+            _umnMenuCursor = ((_umnMenuCursor + step) % 3 + 3) % 3;
+            CursorSoundRequested?.Invoke();
+            return;
+        }
+        if (_chars && !_charsPicking && _charsSub != CharsSubStep.None)
+        {
+            int c = _charsSub == CharsSubStep.Equip ? 5 : 8;
+            _charsSubCursor = ((_charsSubCursor + step) % c + c) % c;
+            CursorSoundRequested?.Invoke();
+            return;
+        }
         if (_chars && _charsPicking)
         {
             TurnMember(step);
@@ -824,7 +979,7 @@ public sealed class FieldMenuSession
             int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
             if (_ether == EtherStep.Pick) { TurnMember(step); CursorSoundRequested?.Invoke(); return; }
             if (_ether == EtherStep.Menu) _etherCursor = Wrap(_etherCursor, EtherMenu?.Entries.Length ?? 0);
-            else if (_ether is EtherStep.List or EtherStep.Points) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
+            else if (_ether is EtherStep.List or EtherStep.Points or EtherStep.Set) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
             else if (_ether == EtherStep.PointsMenu) _pointsCursor = Wrap(_pointsCursor, EtherMenu?.PointEntries.Length ?? 0);
             else if (_ether == EtherStep.Evolve) _evolveChoice = Wrap(_evolveChoice, Evolutions().Count);
             else _etherTarget = Wrap(_etherTarget, members.Count);
@@ -920,6 +1075,172 @@ public sealed class FieldMenuSession
             }
             return;
         }
+        if (MenuOpen && _items != ItemsStep.None && _state != null)
+        {
+            var owned = OwnedItems();
+            if (_items == ItemsStep.List)
+            {
+                if (_itemsCursor < owned.Count && _state.Units?.Item(owned[_itemsCursor]) is { Flags: not 0 })
+                {
+                    ConfirmSoundRequested?.Invoke();
+                    _items = ItemsStep.Target;
+                    _itemsTarget = 0;
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
+            else if (_items == ItemsStep.Target && _itemsCursor < owned.Count)
+            {
+                int itemId = owned[_itemsCursor];
+                var members = Members();
+                if (_itemsTarget < members.Count && _state.Units?.Item(itemId) is { } use && _state.RemoveItem(itemId, 1))
+                {
+                    var v = _state.Vitals(members[_itemsTarget]);
+                    if ((use.Flags & 0x1) != 0) v.Hp = Math.Min(v.MaxHp, v.Hp + 50 * use.Amount);
+                    if ((use.Flags & 0x2) != 0) v.Ep = Math.Min(v.MaxEp, v.Ep + 10 * use.Amount);
+                    ConfirmSoundRequested?.Invoke();
+                    _items = ItemsStep.List;
+                    _itemsCursor = Math.Clamp(_itemsCursor, 0, Math.Max(0, OwnedItems().Count - 1));
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
+            return;
+        }
+        if (MenuOpen && _skills != SkillsStep.None && _state != null)
+        {
+            var v = _state.Vitals(EtherUser(Members()));
+            if (_skills == SkillsStep.Menu)
+            {
+                ConfirmSoundRequested?.Invoke();
+                _skills = _skillsCursor == 0 ? SkillsStep.Extract : SkillsStep.Set;
+                _skillsSlot = 0;
+                _skillsPick = 0;
+            }
+            else if (_skills == SkillsStep.Extract)
+            {
+                int acc = _skillsSlot < 3 ? v.Accessories[_skillsSlot] : 0;
+                int sk = acc > 0 && _state.Units != null ? _state.Units.AccessorySkill(acc) : 0;
+                const int extractCost = 60;
+                if (sk > 0 && !v.ExtractedSkills.Contains(sk) && v.SkillPoints >= extractCost)
+                {
+                    v.SkillPoints -= extractCost;
+                    v.ExtractedSkills.Add(sk);
+                    ConfirmSoundRequested?.Invoke();
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
+            else if (_skills == SkillsStep.Set)
+            {
+                if (_skillsPick < v.ExtractedSkills.Count)
+                {
+                    int sk = v.ExtractedSkills[_skillsPick];
+                    int existing = Array.IndexOf(v.EquippedSkills, sk);
+                    if (existing >= 0) v.EquippedSkills[existing] = 0;
+                    else
+                    {
+                        int free = Array.IndexOf(v.EquippedSkills, 0);
+                        v.EquippedSkills[free >= 0 ? free : 0] = sk;
+                    }
+                    ConfirmSoundRequested?.Invoke();
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
+            return;
+        }
+        if (MenuOpen && _agwsView && _state != null)
+        {
+            ConfirmSoundRequested?.Invoke();
+            return;
+        }
+        if (MenuOpen && _partyView && _state != null)
+        {
+            var members = Members();
+            if (_partySwap < 0)
+            {
+                ConfirmSoundRequested?.Invoke();
+                _partySwap = _partyCursor;
+            }
+            else
+            {
+                if (_partySwap != _partyCursor && _partySwap < members.Count && _partyCursor < members.Count)
+                    SwitchLeader();
+                ConfirmSoundRequested?.Invoke();
+                _partySwap = -1;
+            }
+            return;
+        }
+        if (MenuOpen && _umnMenuView && _state != null)
+        {
+            if (_umnMenuCursor == 0)
+            {
+                if (_state.MailBox.Count > 0 && Mails?.Invoke(_state.MailBox[^1]) is { } mail)
+                {
+                    ConfirmSoundRequested?.Invoke();
+                    _umnMenuView = false;
+                    _mail = mail;
+                    _folder = true;
+                    _folderCursor = 0;
+                    _mailFrom = _frame;
+                    _umnEye = MailEye;
+                    _umnTurn = Vector3.Zero;
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
+            else if (_umnMenuCursor == 2 && _state.EvsReturn is { } ret && (_hasPlace?.Invoke(ret.Place) ?? true))
+            {
+                ConfirmSoundRequested?.Invoke();
+                CloseMenu();
+                EvsReturnRequested?.Invoke(ret.Place);
+            }
+            else ConfirmSoundRequested?.Invoke();
+            return;
+        }
+        if (MenuOpen && _chars && !_charsPicking && _state != null)
+        {
+            var v = _state.Vitals(EtherUser(Members()));
+            if (_charsSub == CharsSubStep.None)
+            {
+                if (_charsCursor == 0) { ConfirmSoundRequested?.Invoke(); _charsSub = CharsSubStep.Equip; _charsSubCursor = 0; }
+                else if (_charsCursor == 1)
+                {
+                    for (int s = 0; s < 3; s++) v.Accessories[s] = 0;
+                    ConfirmSoundRequested?.Invoke();
+                }
+                else if (_charsCursor == 2) { ConfirmSoundRequested?.Invoke(); _charsSub = CharsSubStep.Stats; _charsSubCursor = 0; }
+            }
+            else if (_charsSub == CharsSubStep.Stats)
+            {
+                int cost = ParaUpCost(v.CharacterId, _charsSubCursor);
+                if (v.TechPoints >= cost)
+                {
+                    v.TechPoints -= cost;
+                    switch (_charsSubCursor)
+                    {
+                        case 0: v.Attack = Math.Min(999, v.Attack + 1); break;
+                        case 1: v.Defense = Math.Min(999, v.Defense + 1); break;
+                        case 2: v.EtherAttack = Math.Min(999, v.EtherAttack + 1); break;
+                        case 3: v.EtherDefense = Math.Min(999, v.EtherDefense + 1); break;
+                        case 4: v.Dexterity = Math.Min(99, v.Dexterity + 1); break;
+                        case 5: v.Evasion = Math.Min(99, v.Evasion + 1); break;
+                        case 6: v.MaxHp = Math.Min(9999, v.MaxHp + 10); v.Hp = Math.Min(v.MaxHp, v.Hp + 10); break;
+                        case 7: v.MaxEp = Math.Min(99, v.MaxEp + 1); v.Ep = Math.Min(v.MaxEp, v.Ep + 1); break;
+                    }
+                    ConfirmSoundRequested?.Invoke();
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
+            else if (_charsSub == CharsSubStep.Equip)
+            {
+                if (_charsSubCursor >= 2 && _charsSubCursor < 5 && _state.Units != null)
+                {
+                    int slot = _charsSubCursor - 2;
+                    var defAcc = _state.Units.DefaultEquip(v.CharacterId).Accessories[slot];
+                    v.Accessories[slot] = v.Accessories[slot] == 0 ? defAcc : 0;
+                    ConfirmSoundRequested?.Invoke();
+                }
+                else ConfirmSoundRequested?.Invoke();
+            }
+            return;
+        }
         if (MenuOpen && _chars && _charsPicking)
         {
             ConfirmSoundRequested?.Invoke();
@@ -1007,12 +1328,26 @@ public sealed class FieldMenuSession
                     _etherCursor = 0;
                     _etherIn = _frame;
                     break;
-                // Use opens the member's list; Cancel goes back to the pick. Set is not built yet.
+                // Use opens the member's list; Set toggles battle ether slots; Use E.Pts opens the tree; Cancel goes back.
                 case EtherStep.Menu when _etherCursor == 0 && ethers.Count > 0:
                     ConfirmSoundRequested?.Invoke();
                     _ether = EtherStep.List;
                     _etherChoice = 0;
                     break;
+                case EtherStep.Menu when _etherCursor == 1 && ethers.Count > 0:
+                    ConfirmSoundRequested?.Invoke();
+                    _ether = EtherStep.Set;
+                    _etherChoice = 0;
+                    break;
+                case EtherStep.Set when _etherChoice < ethers.Count:
+                {
+                    int eth = ethers[_etherChoice];
+                    var battle = _state.Vitals(user).BattleEthers;
+                    if (battle.Contains(eth)) { battle.Remove(eth); ConfirmSoundRequested?.Invoke(); }
+                    else if (battle.Count < 12) { battle.Add(eth); ConfirmSoundRequested?.Invoke(); }
+                    else RefuseSoundRequested?.Invoke();
+                    break;
+                }
                 case EtherStep.Menu when _etherCursor == (EtherMenu?.Entries.Length ?? 4) - 1:
                     _ether = EtherStep.Pick;
                     break;
@@ -1133,7 +1468,15 @@ public sealed class FieldMenuSession
         if (_save is SaveStep.Confirm) { CancelSoundRequested?.Invoke(); _save = SaveStep.Files; return; }
         if (_save is SaveStep.Checking or SaveStep.Saving) return;
         CancelSoundRequested?.Invoke();
-        if (_chars && _charsPicking) _chars = false;
+        if (_items == ItemsStep.Target) _items = ItemsStep.List;
+        else if (_items == ItemsStep.List) _items = ItemsStep.None;
+        else if (_skills is SkillsStep.Extract or SkillsStep.Set) _skills = SkillsStep.Menu;
+        else if (_skills == SkillsStep.Menu) _skills = SkillsStep.None;
+        else if (_agwsView) _agwsView = false;
+        else if (_partyView) { if (_partySwap >= 0) _partySwap = -1; else _partyView = false; }
+        else if (_umnMenuView) _umnMenuView = false;
+        else if (_chars && !_charsPicking && _charsSub != CharsSubStep.None) _charsSub = CharsSubStep.None;
+        else if (_chars && _charsPicking) _chars = false;
         else if (_chars) _charsPicking = true;
         else if (_tech == TechStep.Pick) _tech = TechStep.Slots;
         else if (_tech == TechStep.Slots) _tech = TechStep.Menu;
@@ -1143,6 +1486,7 @@ public sealed class FieldMenuSession
         else if (_tech == TechStep.List) _tech = TechStep.Menu;
         else if (_tech == TechStep.Menu) _tech = TechStep.None;
         else if (_ether == EtherStep.Target) _ether = EtherStep.List;
+        else if (_ether == EtherStep.Set) _ether = EtherStep.Menu;
         else if (_ether is EtherStep.Evolve or EtherStep.Transfer) _ether = EtherStep.PointsMenu;
         else if (_ether == EtherStep.PointsMenu) _ether = EtherStep.Points;
         else if (_ether == EtherStep.Points) _ether = EtherStep.Menu;
@@ -1162,7 +1506,7 @@ public sealed class FieldMenuSession
     /// </summary>
     public void Present(IPortableFieldPresentation field, Func<string, RasterImage> loadImage, Func<string, bool> installed, RetailFontMetrics font, float near)
     {
-        if (!MenuOpen || _state == null || Entries.Length == 0) { Withdraw(); return; }
+        if ((!MenuOpen && !ShopOpen) || _state == null || Entries.Length == 0) { Withdraw(); return; }
         if (!ReferenceEquals(field, _screenField))
         {
             _pictures.Clear();
@@ -1207,7 +1551,13 @@ public sealed class FieldMenuSession
                 _umnCube.Show(field, frame, sights);
             }
         }
+        else if (ShopOpen) ShopWindows(screen);
         else if (_save != SaveStep.None && SaveMenu != null) SaveWindows(screen, SaveMenu);
+        else if (_items != ItemsStep.None) ItemsWindows(screen);
+        else if (_skills != SkillsStep.None) SkillsWindows(screen);
+        else if (_agwsView) AgwsWindows(screen);
+        else if (_partyView) PartyWindows(screen);
+        else if (_umnMenuView) UmnMenuWindows(screen);
         else if (_chars && CharsMenu != null) CharsWindows(screen, CharsMenu);
         else if (_tech != TechStep.None && TechMenu != null) TechWindows(screen, TechMenu);
         else if (_ether != EtherStep.None && EtherMenu != null) EtherWindows(screen, EtherMenu);
@@ -1895,7 +2245,241 @@ public sealed class FieldMenuSession
             string shown = RetailMenuScreen.Pad(stats[stat].Value, stats[stat].Digits);
             screen.Figures(shown, figures[column] - 11 * shown.Length, top + 1, large: true);
         }
+        if (_charsSub == CharsSubStep.Equip)
+        {
+            string arrow = $"menu_arrow_{_frame / 4 % 8}";
+            screen.Window(16, 66, 236, 150);
+            screen.Edge(16, 66, 236, 150);
+            string[] labels = { $"Weapon: #{v.WeaponId}", $"Armor: #{v.ArmorId}", $"Acc 1: {(v.Accessories[0] > 0 ? $"#{v.Accessories[0]}" : "---")}", $"Acc 2: {(v.Accessories[1] > 0 ? $"#{v.Accessories[1]}" : "---")}", $"Acc 3: {(v.Accessories[2] > 0 ? $"#{v.Accessories[2]}" : "---")}" };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                float top = 74 + 26 * i;
+                screen.Text(labels[i], 38, top, edged: true);
+                if (i == _charsSubCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, "Select an equipment slot to toggle or inspect.");
+            return;
+        }
+        if (_charsSub == CharsSubStep.Stats)
+        {
+            string arrow = $"menu_arrow_{_frame / 4 % 8}";
+            screen.Window(16, 66, 236, 230);
+            screen.Edge(16, 66, 236, 230);
+            string[] statNames = { "STR", "VIT", "EATK", "EDEF", "DEX", "EVA", "HP", "EP" };
+            int[] statVals = { v.Attack, v.Defense, v.EtherAttack, v.EtherDefense, v.Dexterity, v.Evasion, v.MaxHp, v.MaxEp };
+            for (int i = 0; i < 8; i++)
+            {
+                float top = 74 + 26 * i;
+                int cost = ParaUpCost(v.CharacterId, i);
+                screen.Text($"{statNames[i]} {statVals[i]} ({cost} T.Pts)", 38, top, v.TechPoints < cost ? new Vector4(0.5f, 0.5f, 0.5f, 1f) : null, edged: true);
+                if (i == _charsSubCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, $"Spend T.Pts to raise {v.Name}'s parameters (paraup.bin).");
+            return;
+        }
         HelpPanel(screen, _charsCursor < text.Help.Length ? text.Help[_charsCursor] : "");
+    }
+
+    private List<int> OwnedItems()
+    {
+        var owned = new List<int>();
+        if (_state == null) return owned;
+        for (int id = 1; id <= 0x48; id++)
+            if (_state.ItemCount(id) > 0) owned.Add(id);
+        return owned;
+    }
+
+    private int ParaUpCost(int characterId, int statIndex)
+    {
+        int[] defaults = { 200, 140, 200, 180, 200, 180, 200, 200 };
+        if (ParaUpData != null && characterId >= 1 && statIndex is >= 0 and < 8)
+        {
+            int offset = (characterId - 1) * 16 + statIndex * 2;
+            if (offset + 2 <= ParaUpData.Length)
+            {
+                int val = BitConverter.ToUInt16(ParaUpData, offset);
+                if (val > 0) return val;
+            }
+        }
+        return defaults[Math.Clamp(statIndex, 0, defaults.Length - 1)];
+    }
+
+    private void ItemsWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        TitleBand(screen, "ITEMS");
+        var owned = OwnedItems();
+        screen.Window(16, 66, 260, 300);
+        screen.Edge(16, 66, 260, 300);
+        int first = Math.Clamp(_itemsCursor - 4, 0, Math.Max(0, owned.Count - 10));
+        for (int row = 0; row < 10 && first + row < owned.Count; row++)
+        {
+            int id = owned[first + row];
+            float top = 74 + 26 * row;
+            string name = ItemName?.Invoke(0, id) ?? $"Item #{id}";
+            screen.Text($"{name} x{_state.ItemCount(id)}", 38, top, edged: true);
+            if (first + row == _itemsCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+        }
+        if (owned.Count == 0) screen.Text("No items.", 38, 74, edged: true);
+        var members = Members();
+        for (int i = 0; i < members.Count; i++)
+        {
+            float top = 66 + 102 * i;
+            MemberWindow(screen, 286, top, members[i], "Target", exp: false);
+            if (_items == ItemsStep.Target && i == _itemsTarget) screen.Quad(arrow, 288, top + 30, 16, 16, white);
+        }
+        HelpPanel(screen, _items == ItemsStep.Target ? "Select a party member to use this item on." : "Select an item to use.");
+    }
+
+    private void SkillsWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var members = Members();
+        if (members.Count == 0) return;
+        var white = Vector4.One;
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        int user = EtherUser(members);
+        var v = _state.Vitals(user);
+        TitleBand(screen, "SKILLS");
+        PointsBand(screen, "S.Pts", v.SkillPoints);
+        MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+        screen.Window(16, 150, 478, 210);
+        screen.Edge(16, 150, 478, 210);
+        if (_skills == SkillsStep.Menu)
+        {
+            string[] opts = { "Extract Skill (from Accessories)", "Set Equipped Skills (3 Slots)" };
+            for (int i = 0; i < opts.Length; i++)
+            {
+                float top = 166 + 28 * i;
+                screen.Text(opts[i], 40, top, edged: true);
+                if (i == _skillsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, "Extract skills from worn accessories with S.Pts or equip up to 3 skills.");
+        }
+        else if (_skills == SkillsStep.Extract)
+        {
+            for (int s = 0; s < 3; s++)
+            {
+                int acc = v.Accessories[s];
+                int sk = acc > 0 && _state.Units != null ? _state.Units.AccessorySkill(acc) : 0;
+                bool known = sk > 0 && v.ExtractedSkills.Contains(sk);
+                float top = 166 + 28 * s;
+                string line = acc > 0 ? $"Slot {s + 1}: Acc #{acc} -> Skill #{sk} {(known ? "[EXTRACTED]" : "(60 S.Pts)")}" : $"Slot {s + 1}: (Empty)";
+                screen.Text(line, 40, top, edged: true);
+                if (s == _skillsSlot) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, "Press Circle to extract an accessory's skill using S.Pts.");
+        }
+        else
+        {
+            for (int i = 0; i < v.ExtractedSkills.Count && i < 6; i++)
+            {
+                int sk = v.ExtractedSkills[i];
+                bool eq = Array.IndexOf(v.EquippedSkills, sk) >= 0;
+                float top = 166 + 26 * i;
+                screen.Text($"Skill #{sk} {(eq ? "[EQUIPPED]" : "")}", 40, top, edged: true);
+                if (i == _skillsPick) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            if (v.ExtractedSkills.Count == 0) screen.Text("No extracted skills yet.", 40, 166, edged: true);
+            HelpPanel(screen, "Press Circle to equip or unequip extracted skills (up to 3 active in battle).");
+        }
+    }
+
+    private void AgwsWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var members = Members();
+        var white = Vector4.One;
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        TitleBand(screen, "A.G.W.S.");
+        screen.Window(16, 66, 478, 300);
+        screen.Edge(16, 66, 478, 300);
+        for (int i = 0; i < members.Count; i++)
+        {
+            var v = _state.Vitals(members[i]);
+            float top = 80 + 48 * i;
+            string frame = v.AgwsId > 0 ? $"A.G.W.S. Unit #{v.AgwsId}" : "No A.G.W.S. assigned";
+            screen.Text($"{v.Name}: {frame}", 40, top, edged: true);
+            if (i == _agwsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+        }
+        HelpPanel(screen, "View assigned A.G.W.S. units for each party member.");
+    }
+
+    private void PartyWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var members = Members();
+        var white = Vector4.One;
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        TitleBand(screen, "PARTY");
+        for (int i = 0; i < members.Count; i++)
+        {
+            float top = 66 + 102 * i;
+            MemberWindow(screen, 16, top, members[i], i == 0 ? "Leader" : "Combatant", exp: false);
+            if (i == _partyCursor) screen.Quad(arrow, 18, top + 30, 16, 16, white);
+        }
+        HelpPanel(screen, _partySwap >= 0 ? "Select another member to swap party order." : "Select a member to change party order / leader.");
+    }
+
+    private void UmnMenuWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        TitleBand(screen, "U.M.N.");
+        screen.Window(16, 66, 478, 160);
+        screen.Edge(16, 66, 478, 160);
+        string[] entries =
+        {
+            $"E-Mail ({_state.MailBox.Count} messages)",
+            $"Database ({_state.EtherTecIds.Count} Ether entries)",
+            _state.EvsReturn is { } ret ? $"E.V.S. (Return to Place {ret.Place})" : "E.V.S. (Unavailable)",
+        };
+        for (int i = 0; i < entries.Length; i++)
+        {
+            float top = 82 + 32 * i;
+            screen.Text(entries[i], 40, top, edged: true);
+            if (i == _umnMenuCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+        }
+        HelpPanel(screen, "Access U.M.N. E-Mail, Database, and E.V.S. simulation.");
+    }
+
+    private void ShopWindows(RetailMenuScreen screen)
+    {
+        if (_state == null) return;
+        var white = Vector4.One;
+        string arrow = $"menu_arrow_{_frame / 4 % 8}";
+        TitleBand(screen, _shopSelling ? "SHOP / SELL" : "SHOP / BUY");
+        screen.Window(16, 66, 330, 290);
+        screen.Edge(16, 66, 330, 290);
+        screen.Window(354, 66, 140, 72);
+        screen.Edge(354, 66, 140, 72);
+        screen.Text($"{_state.Gold} G", 368, 86, edged: true);
+        if (_shopSelling)
+        {
+            var sellable = SellableItems();
+            for (int i = 0; i < sellable.Count && i < 9; i++)
+            {
+                var (id, name, price) = sellable[i];
+                float top = 76 + 28 * i;
+                screen.Text($"{name} x{_state.ItemCount(id)}  ({price} G)", 38, top, edged: true);
+                if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+            }
+            if (sellable.Count == 0) screen.Text("No items to sell.", 38, 76, edged: true);
+        }
+        else
+        {
+            for (int i = 0; i < DefaultShopStock.Length; i++)
+            {
+                var item = DefaultShopStock[i];
+                float top = 76 + 28 * i;
+                screen.Text($"{item.Name}  {item.Cost} G  (x{_state.ItemCount(item.Id)})", 38, top, edged: true);
+                if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+            }
+        }
+        HelpPanel(screen, _status.Length > 0 ? _status : "Circle: Buy/Sell   Left/Right: Switch Buy/Sell   Cross: Exit");
     }
 
     /// <summary>
@@ -2239,6 +2823,23 @@ public sealed class FieldMenuSession
             }
             string help = _etherCursor < text.Help.Length ? text.Help[_etherCursor] : "";
             HelpPanel(screen, _etherCursor == 0 ? help + v.Name + text.HelpEnd : help);
+            return;
+        }
+
+        if (_ether == EtherStep.Set)
+        {
+            screen.Window(16, 66, 478, 290);
+            screen.Edge(16, 66, 478, 290);
+            for (int i = 0; i < v.Ethers.Count && i < 10; i++)
+            {
+                int eth = v.Ethers[i];
+                string eName = _state.EtherTexts is { } et && eth >= 1 && eth <= et.Length ? et[eth - 1].Name : $"Ether #{eth}";
+                bool set = v.BattleEthers.Contains(eth);
+                float top = 76 + 26 * i;
+                screen.Text($"{eName} {(set ? "[SET]" : "")}", 40, top, edged: true);
+                if (i == _etherChoice) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, "Press Circle to set or unset Ethers for battle.");
             return;
         }
 

@@ -146,6 +146,9 @@ public sealed class GameSession : IDisposable
         FieldMenu.Talks = _catalog.UmnTalk;
         FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
+        FieldMenu.ItemName = (kind, id) => _catalog.ItemName(kind, id);
+        FieldMenu.ParaUpData = _catalog.ParaUpData();
+        FieldMenu.ShopData = _catalog.ShopData();
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.UmnCubeSurfaces = _catalog.UmnCubeSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
@@ -589,8 +592,11 @@ public sealed class GameSession : IDisposable
                 if (Slots.Active) { if (action == GameAction.Cross) { Slots.Close(); return true; } return false; }
                 if (FieldMenu.ShopOpen)
                 {
+                    if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveShopCursor(action == GameAction.Up ? -1 : 1); return true; }
+                    if (action is GameAction.Left or GameAction.Right or GameAction.L1 or GameAction.R1) { FieldMenu.ToggleShopMode(); return true; }
+                    if (action == GameAction.Circle) { FieldMenu.ChooseShop(); return true; }
                     if (action is GameAction.Cross or GameAction.Start) { FieldMenu.CloseShop(); return true; }
-                    return false;
+                    return true;
                 }
                 if (action is GameAction.Start or GameAction.Triangle)
                 {

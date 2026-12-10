@@ -714,6 +714,13 @@ public sealed class RetailInstallation
                     InstallMusic(PlaceMusic.BattleSequences + jingle + ".SMD", PlaceMusic.SequenceAsset(jingle), ".smd");
                 InstallMusic(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SMD", PlaceMusic.SequenceAsset(PlaceMusic.UmnTrack), ".smd");
                 InstallMusic(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SWD", PlaceMusic.BankAsset(PlaceMusic.UmnTrack), ".swd");
+                // Retail menu & shop data tables (endou/*).
+                InstallMusic("endou/shop/shopdata.bin", "menu_shopdata", ".bin");
+                InstallMusic("endou/skill/skilldat.bin", "menu_skilldat", ".bin");
+                InstallMusic("endou/para/paraup.bin", "menu_paraup", ".bin");
+                InstallMusic("endou/umn/umntxt.bin", "menu_umntxt", ".bin");
+                InstallMusic("endou/umn/histree.bin", "menu_histree", ".bin");
+                InstallMusic("endou/savemap.bin", "menu_savemap", ".bin");
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);

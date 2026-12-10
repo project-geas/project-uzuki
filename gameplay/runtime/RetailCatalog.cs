@@ -206,6 +206,13 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>The sound effect sequences <paramref name="name"/> as the disc holds them; empty when the installation holds none.</summary>
     public byte[] SoundEffects(string name) => InstalledBytes(Installation.PlaceMusic.EffectAsset(name));
 
+    /// <summary>Retail menu &amp; shop tables (<c>endou/{shop/shopdata,skill/skilldat,para/paraup,umn/umntxt,umn/histree,savemap}.bin</c>).</summary>
+    public byte[] ShopData() => InstalledBytes("menu_shopdata");
+    public byte[] SkillData() => InstalledBytes("menu_skilldat");
+    public byte[] ParaUpData() => InstalledBytes("menu_paraup");
+    public byte[] UmnTextData() => InstalledBytes("menu_umntxt");
+    public byte[] UmnHistoryData() => InstalledBytes("menu_histree");
+
     /// <summary>Sony's <c>LIBSD.IRX</c>, the driver's own sound module.</summary>
     public byte[] Libsd() => InstalledBytes(Installation.PlaceMusic.LibsdAsset);
 
