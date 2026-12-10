@@ -4094,9 +4094,12 @@ public sealed class BattleSession
                     Put($"battle_cursor_{_statusFrame / 4 % 6}", spot.X - 18, spot.Y - 50, 36, 50);
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
-        // over Shion's head while her commands are up (884.5 s).
-        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && active != null && UnitIndex(active) is >= 0 and var acting
-            && targetScreen?.Invoke(acting, 1.3f) is { } over)
+        // over Shion's head while her commands are up (884.5 s), and the battle's message window is drawn over it while
+        // it shows its text, so the marker is dimmed under the box (the longplay's 900 s frame has it at (87, 90, 104)
+        // where the box alone reads (62, 81, 112)).
+        int acting = active != null ? UnitIndex(active) : -1;
+        ActingMarkerShown = target != null && mapOpen && !entering && !_menuOpen && _list == 0 && acting >= 0;
+        if (ActingMarkerShown && targetScreen?.Invoke(acting, 1.3f) is { } over)
             Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
@@ -4306,6 +4309,9 @@ public sealed class BattleSession
 
     /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>
     public int? MarkedUnit { get; private set; }
+
+    /// <summary>Whether the battle shows the acting member's marker over the member's head (menuActCurPut).</summary>
+    public bool ActingMarkerShown { get; private set; }
 
     /// <summary>
     /// The share of the battle window's colour over the scene under it, mixed in the values shown. The longplay's battle
