@@ -159,6 +159,7 @@ public sealed class GameSession : IDisposable
         FieldMenu.Closed += () => SetFieldOverlay(false);
         FieldMenu.SaveRequested += SaveGame;
         FieldMenu.LoadRequested += LoadGame;
+        FieldMenu.LoadCancelled += () => { if (Stage == GameStage.Continue) Play(GameStage.Title); };
         FieldMenu.SettingsRequested += _host.OpenSettings;
         FieldMenu.ReturnToTitleRequested += () => Play(GameStage.Title);
         FieldMenu.EvsReturnRequested += placeId => ShowField(placeId, 1);
@@ -202,7 +203,7 @@ public sealed class GameSession : IDisposable
     public bool SaveGame(int slot = 1)
     {
         if (_field.Place is not { } place) return false;
-        _field.State.SaveTo(SaveSlotPath(slot), place.Id, 1, _catalog.SavePlace(place.Map), _saveView);
+        _field.State.SaveTo(SaveSlotPath(slot), place.Id, _field.Entrance, _catalog.SavePlace(place.Map), _saveView);
         return true;
     }
 
@@ -610,8 +611,22 @@ public sealed class GameSession : IDisposable
                 }
                 return false;
 
-            case GameStage.NewGame:
             case GameStage.Continue:
+                if (FieldMenu.MenuOpen)
+                {
+                    if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveCursor(action == GameAction.Up ? -1 : 1); return true; }
+                    if (action == GameAction.Circle) { FieldMenu.Choose(); return true; }
+                    if (action == GameAction.Cross) { FieldMenu.Back(); return true; }
+                    return true;
+                }
+                if (action is GameAction.Start or GameAction.Circle or GameAction.Cross)
+                {
+                    Play(GameStage.Title);
+                    return true;
+                }
+                return false;
+
+            case GameStage.NewGame:
                 if (action is GameAction.Start or GameAction.Circle or GameAction.Cross)
                 {
                     Play(GameStage.Title);
@@ -667,6 +682,12 @@ public sealed class GameSession : IDisposable
                 _host.SetNoticeText("The story continues in a later version.");
                 break;
             case GameStage.Continue:
+                if (FieldMenu.SaveMenu != null && _field.Presentation != null)
+                {
+                    _host.ApplyStageView(GameStage.Field);
+                    FieldMenu.OpenLoad(_field.State);
+                    break;
+                }
                 if (LoadMostRecentSave()) break;
                 _host.SetNoticeText("No saved game found.");
                 break;

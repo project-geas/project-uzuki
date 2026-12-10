@@ -352,6 +352,7 @@ public sealed class FieldMenuSession
     public event Action? RefuseSoundRequested;
     public event Func<int, bool>? SaveRequested;
     public event Func<int, bool>? LoadRequested;
+    public event Action? LoadCancelled;
     public event Action<string>? MinigameRequested;
     public event Action? SettingsRequested;
     public event Action? ReturnToTitleRequested;
@@ -378,10 +379,24 @@ public sealed class FieldMenuSession
         RefreshMenu();
     }
 
+    private bool _saveLoading;
+    private const int LoadingFrames = 48;
+
     /// <summary>Opens the Save screen, as a save point does: the menu's backdrop with the card to choose.</summary>
     public void OpenSave(GameState state, int placeId, string mapName = "")
     {
         OpenMenu(state, placeId, mapName);
+        _saveLoading = false;
+        _save = SaveStep.Card;
+        _saveCard = 0;
+        _saveIn = 0;
+    }
+
+    /// <summary>Opens the retail 15-slot Memory Card Load screen (from Title Continue or Options -> Load).</summary>
+    public void OpenLoad(GameState state, int placeId = 0, string mapName = "")
+    {
+        OpenMenu(state, placeId, mapName);
+        _saveLoading = true;
         _save = SaveStep.Card;
         _saveCard = 0;
         _saveIn = 0;
@@ -419,7 +434,7 @@ public sealed class FieldMenuSession
             if (SaveHeaders?.Invoke(slot) is { } header) _saveFiles.Add((slot, header, header.Picture != null ? $"save_picture_{_saveReads}_{slot}" : ""));
             else if (free == 0) free = slot;
         }
-        if (free > 0) _saveFiles.Add((free, null, ""));
+        if (!_saveLoading && free > 0) _saveFiles.Add((free, null, ""));
         _saveCursor = Math.Clamp(_saveCursor, 0, Math.Max(0, _saveFiles.Count - 1));
     }
 
@@ -688,6 +703,15 @@ public sealed class FieldMenuSession
                 RefreshMenu();
                 break;
             case "load":
+                if (SaveMenu != null)
+                {
+                    ConfirmSoundRequested?.Invoke();
+                    _saveLoading = true;
+                    _save = SaveStep.Card;
+                    _saveCard = 0;
+                    _saveIn = _frame;
+                    break;
+                }
                 if (LoadRequested?.Invoke(_activeLoadSlot) == true)
                 {
                     ConfirmSoundRequested?.Invoke();
@@ -865,7 +889,9 @@ public sealed class FieldMenuSession
             {
                 case SaveStep.Card when _saveCard == 2:
                     ConfirmSoundRequested?.Invoke();
+                    bool wasLoading = _saveLoading;
                     CloseMenu();
+                    if (wasLoading) LoadCancelled?.Invoke();
                     break;
                 case SaveStep.Card:
                     ConfirmSoundRequested?.Invoke();
@@ -877,6 +903,9 @@ public sealed class FieldMenuSession
                     _save = SaveStep.Confirm;
                     _saveYes = false;
                     _saveIn = _frame;
+                    break;
+                case SaveStep.Files:
+                    RefuseSoundRequested?.Invoke();
                     break;
                 case SaveStep.Confirm:
                     ConfirmSoundRequested?.Invoke();
@@ -1092,7 +1121,14 @@ public sealed class FieldMenuSession
             CloseMenu();
             return;
         }
-        if (_save is SaveStep.Card) { CancelSoundRequested?.Invoke(); CloseMenu(); return; }
+        if (_save is SaveStep.Card)
+        {
+            CancelSoundRequested?.Invoke();
+            bool wasLoading = _saveLoading;
+            CloseMenu();
+            if (wasLoading) LoadCancelled?.Invoke();
+            return;
+        }
         if (_save is SaveStep.Files or SaveStep.Done) { CancelSoundRequested?.Invoke(); _save = SaveStep.Card; _saveIn = _frame; return; }
         if (_save is SaveStep.Confirm) { CancelSoundRequested?.Invoke(); _save = SaveStep.Files; return; }
         if (_save is SaveStep.Checking or SaveStep.Saving) return;
@@ -1619,10 +1655,19 @@ public sealed class FieldMenuSession
         var white = Vector4.One;
         // The steps that take time move on by themselves.
         if (_save == SaveStep.Checking && _frame - _saveSince >= CheckingFrames) { ListSaves(); _save = SaveStep.Files; }
-        if (_save == SaveStep.Saving && _frame - _saveSince >= SavingFrames && _saveCursor < _saveFiles.Count)
+        int transferFrames = _saveLoading ? LoadingFrames : SavingFrames;
+        if (_save == SaveStep.Saving && _frame - _saveSince >= transferFrames && _saveCursor < _saveFiles.Count)
         {
-            SaveRequested?.Invoke(_saveFiles[_saveCursor].Slot);
             int slot = _saveFiles[_saveCursor].Slot;
+            if (_saveLoading)
+            {
+                _save = SaveStep.None;
+                _saveLoading = false;
+                CloseMenu();
+                LoadRequested?.Invoke(slot);
+                return;
+            }
+            SaveRequested?.Invoke(slot);
             ListSaves();
             _saveCursor = Math.Max(0, _saveFiles.FindIndex(file => file.Slot == slot));
             _save = SaveStep.Done;
@@ -1635,7 +1680,8 @@ public sealed class FieldMenuSession
                 if (message.EndsWith(card[..overlap], StringComparison.Ordinal)) return message + card[overlap..];
             return message + card;
         }
-        TitleBand(screen, _save == SaveStep.Card ? text.Title : text.Title + (_saveCard < text.Suffixes.Length ? text.Suffixes[_saveCard] : ""), 334);
+        string heading = _saveLoading ? "LOAD" : text.Title;
+        TitleBand(screen, _save == SaveStep.Card ? heading : heading + (_saveCard < text.Suffixes.Length ? text.Suffixes[_saveCard] : ""), 334);
 
         string help = "";
         bool marker = false;
@@ -1661,7 +1707,7 @@ public sealed class FieldMenuSession
                     SaveBar(screen, (_frame - _saveSince) / (float)CheckingFrames);
                     help = Named(text.Checking) + text.Notice;
                 }
-                else help = text.PickCard;
+                else help = _saveLoading ? "Select MEMORY CARD slot to load." : text.PickCard;
                 break;
             }
             case SaveStep.Files:
@@ -1669,7 +1715,9 @@ public sealed class FieldMenuSession
                 int first = Math.Clamp(_saveCursor - 1, 0, Math.Max(0, _saveFiles.Count - 3));
                 for (int row = 0; row < 3 && first + row < _saveFiles.Count; row++)
                     SaveFile(screen, text, 52 + 112 * row, first + row, first + row == _saveCursor);
-                help = text.PickFile;
+                help = _saveLoading
+                    ? (_saveFiles.Count == 0 ? "Load failed. Save data does not exist." : "Select the data you wish to load.")
+                    : text.PickFile;
                 break;
             }
             default:
@@ -1687,24 +1735,28 @@ public sealed class FieldMenuSession
                     screen.Window(x, 225, 205, 97);
                     screen.Edge(x, 225, 205, 97);
                     screen.Quad("", x + 2, 262, 201, 1, new Vector4(0.62f, 0.62f, 0.64f, 1f));
-                    screen.Text(text.Question, x + (205 - screen.TextWidth(text.Question)) / 2, 230, edged: true);
+                    string question = _saveLoading ? "Load this data?" : text.Question;
+                    screen.Text(question, x + (205 - screen.TextWidth(question)) / 2, 230, edged: true);
                     for (int answer = 0; answer < 2 && answer < text.Answers.Length; answer++)
                     {
                         float top = 276 + 24 * answer, left = x + (205 - screen.TextWidth(text.Answers[answer])) / 2;
                         screen.Text(text.Answers[answer], left, top, edged: true);
                         if (_saveYes == (answer == 0)) screen.Quad($"menu_arrow_{_frame / 4 % 8}", left - 18, top + 2, 16, 16, white);
                     }
-                    help = fresh ? Named(text.NewData) + "." : text.Overwrite;
+                    help = _saveLoading
+                        ? Named("Load selected data from Memory Card (PS2) in ") + "."
+                        : fresh ? Named(text.NewData) + "." : text.Overwrite;
                 }
                 else if (_save == SaveStep.Saving)
                 {
-                    screen.Text(text.Busy, 256 - screen.TextWidth(text.Busy) / 2, 252, edged: true);
-                    SaveBar(screen, (_frame - _saveSince) / (float)SavingFrames);
-                    help = Named(text.Saving) + text.Notice;
+                    string busy = _saveLoading ? "Loading..." : text.Busy;
+                    screen.Text(busy, 256 - screen.TextWidth(busy) / 2, 252, edged: true);
+                    SaveBar(screen, (_frame - _saveSince) / (float)transferFrames);
+                    help = (_saveLoading ? Named("Loading from Memory Card (PS2) in MEMORY CARD ") : Named(text.Saving)) + text.Notice;
                 }
                 else
                 {
-                    help = text.Complete;
+                    help = _saveLoading ? "Load complete!" : text.Complete;
                     marker = true;
                 }
                 break;

@@ -396,6 +396,7 @@ public sealed class FieldMapState
 
     /// <summary>The place the field shows.</summary>
     public FieldPlace? Place { get; private set; }
+    public int Entrance => _entrance;
 
     private IPortableFieldPresentation? _portableField;
 
