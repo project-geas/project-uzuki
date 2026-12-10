@@ -360,6 +360,19 @@ public partial class GameplayRender : Node
             poker.Close();
             await Frames(2);
 
+            // 9. The next story battle (stage 9002), the one the scene SCE010B01 jumps to on the map it sets (the
+            // location 40, MC_VOK25, the dark room the longplay's battle at 3243 s is fought in): its Drones, the
+            // green label of the one under the cursor, and the command list over the room.
+            title.Field.State.SetLocation(40);
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9002, 0);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9002.");
+            for (int wait = 0; wait < 240 && !title.Session.Battle.Active; wait++) await Frames(1);
+            if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9002 did not start BattleEncounter.");
+            // The units enter (286 frames) and the heading plays out (240 frames), as in the tutorial's battle.
+            await Frames(286 + 240);
+            GD.Print($"Battle 9002: {title.Session.Battle.Enemies.Count} enemies ({string.Join(", ", title.Session.Battle.Enemies.Select(e => e.Name))}), acting member {title.Session.Battle.Acting?.CharacterId}");
+            await Capture(Path.Combine(outDir, "saga-live-3e-battle9002.png"), "Battle9002");
+
             // Clean up temp save
             if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));
 
