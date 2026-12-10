@@ -38,6 +38,18 @@ This document summarizes the live gameplay systems implemented in `gameplay/runt
 - **Encounters**: Covers both field enemy encounters and all 16 forced story boss battles (`9001..9026`), driven by Godot-free `BattleSession` over `IUIOverlay`.
 - **Battle Window**: The battle's message window is the retail's `WindowDX` box, mixed with the scene under it: its fill (6, 33, 72) and its lighter lines (28, 55, 93) two thirds opaque over whatever lies behind, so the longplay's window reads (44, 64, 95) over the simulation room's wall (900 s) and (10, 28, 54) over the hangar's dark wall (1680 s).
 - **Acting Member's Marker**: The retail's `menuActCurPut` marker stands over the acting member's head, 1.3 m above it, while the member's commands are up (the longplay's 884.5 s); the battle's message window is drawn over it while it shows its text, so the marker reads dimmed under the box (the longplay's 900 s frame).
+- **The Tutorial Battle in the Longplay**: The retail's tutorial runs from the simulator's floor to the fight, and the port draws each of its moments as the longplay shows them:
+
+  | Longplay | The retail | The port |
+  | --- | --- | --- |
+  | 13:29.4 | Place 210 (MC_VOK21, the simulator's dome) fades in from black, and its window types the first page, "Virtual Tutorial" (one letter at 809.7 s, the whole page at 810.0 s), which turns white with its gold arrow at 810.3 s. | The same page on the same floor, with the same arrow. |
+  | 13:32 | The second page: "During quests, you'll trigger a battle when you come in contact with an enemy. Here you'll need to talk to KOS-MOS, select from the menu, then approach the soldier to start the battle." | The same page, typed a letter at a time. |
+  | 13:50 | KOS-MOS's "Target input complete." and the menu (Normal Attacks / Tech Attacks / Sub-Menus / Switch to Real Combat). | The same window and the same menu. |
+  | 14:00 | Allen's "You want to move on to real combat? All right then, I'll transport you to your original location after the battle is over. Are you ready?" and the Yes/No menu. | The same. |
+  | 14:06.8 | The scene SCE010B00 on the dome: the camera pulls back over the floor, the three ghosts materialise, and it jumps to stage 9001. | The same scene, drawn shot for shot (see `docs/SCRIPTS.md`). |
+  | 14:45 | The battle over the same floor: the two status sheets (Shion 14/14, KOS-MOS 20/20), the green "Attack Drone" label, the command list (Knuckle / Firecracker / Menu), the stock window with the three faces, and the tutorial's four messages. | The same interface at the same moment, with the same four messages (the battle's think file 001 holds them). |
+
+  What the longplay still shows against the port is the video's own blur: it spreads the letters of its frames and softens the edges of its figures, while the port draws the disc's own font pictures. The units stand where the retail's stand: the tutorial's Drone takes 819 to 920 across the 1280-wide frame, where the longplay's takes 840 to 910, and the two status sheets, the "Attack Drone" label, the command list and the stock window stand where the retail's stand.
 - **Turn-Based Mechanics**:
   - **Event Slot**: Cycles retail bonuses (`Critical`, `Boost`, `Skill`, `PointsX2`).
   - **Boost**: Spend boost gauge to insert extra immediate turns.

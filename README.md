@@ -147,6 +147,14 @@ the longplay's shot by shot:
 gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/scene_render.tscn -- --install-root=/path/to/install --scene=SCE01001 --ticks=5380 --out=/path/to/open.png --shots=59,299,1139
 ```
 
+The gameplay check drives the game itself and writes what it sees: the title, place 210's tutorial window, the field
+menu's screens, the tutorial battle (stage 9001) with its messages, the attack, the victory and the result screen, and
+the poker table, so that each of them can be matched against the longplay's own:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/gameplay_render.tscn -- --install-root=/path/to/install --out-dir=/path/to/captures
+```
+
 ---
 
 ## Documentation Index
