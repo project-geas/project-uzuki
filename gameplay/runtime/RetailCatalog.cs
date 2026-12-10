@@ -203,6 +203,9 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>The sound set <paramref name="name"/> as the disc holds it; empty when the installation holds none.</summary>
     public byte[] SoundSet(string name) => InstalledBytes(Installation.PlaceMusic.BankAsset(name));
 
+    /// <summary>The sound effect sequences <paramref name="name"/> as the disc holds them; empty when the installation holds none.</summary>
+    public byte[] SoundEffects(string name) => InstalledBytes(Installation.PlaceMusic.EffectAsset(name));
+
     /// <summary>Sony's <c>LIBSD.IRX</c>, the driver's own sound module.</summary>
     public byte[] Libsd() => InstalledBytes(Installation.PlaceMusic.LibsdAsset);
 

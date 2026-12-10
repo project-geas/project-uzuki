@@ -12,14 +12,29 @@ public static class PlaceMusic
     /// <summary>The disc's directory of the places' music sequences.</summary>
     public const string Sequences = "sound/smd/";
 
-    /// <summary>The disc's directory of the places' sample banks.</summary>
+    /// <summary>The disc's directory of the places' sample banks and sound effects.</summary>
     public const string Banks = "sound/sed/";
+
+    /// <summary>The disc's directory of the battle music sequences and sample banks.</summary>
+    public const string BattleSequences = "yamamoto/snd/smd/";
+
+    /// <summary>The retail battle music tracks (normal, final boss, boss) and battle jingles.</summary>
+    public static readonly string[] BattleTracks = { "BATTLE1", "BATTLE2", "BATTLE3" };
+
+    /// <summary>The retail battle jingles (victory and defeat), played with <c>BATTLE1.SWD</c>.</summary>
+    public static readonly string[] BattleJingles = { "JINGLE1", "JINGLE2" };
+
+    /// <summary>The retail U.M.N. mode music sequence and sample bank (<c>sound/smd/Umnmode.{SMD,SWD}</c>).</summary>
+    public const string UmnTrack = "Umnmode";
 
     /// <summary>The installed name of the music sequence <paramref name="name"/>.</summary>
     public static string SequenceAsset(string name) => "music_" + name.ToLowerInvariant();
 
     /// <summary>The installed name of the sample bank <paramref name="name"/>.</summary>
     public static string BankAsset(string name) => "soundset_" + name.ToLowerInvariant();
+
+    /// <summary>The installed name of the sound effect sequences <paramref name="name"/>.</summary>
+    public static string EffectAsset(string name) => "soundeffect_" + name.ToLowerInvariant();
 
     /// <summary>The installed name of the driver's own sound module, Sony's <c>LIBSD.IRX</c>.</summary>
     public const string LibsdAsset = "sound_libsd";

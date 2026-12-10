@@ -70,7 +70,70 @@ public partial class MusicContracts : Node
                 GD.Print($"  the fade of 1000: silent after {seconds:F1} seconds");
             }
 
-            GD.Print("MUSIC_CONTRACTS_OK: the game's own sound driver plays a place's music, loops it and fades it out");
+            // Battle BGM (BATTLE1/2/3), Victory/Defeat jingles (JINGLE1/2), U.M.N. mode BGM (Umnmode), and place .SED SFX.
+            byte[] libsd = image.ReadFile("IOP/LIBSD.IRX"), ssd = image.ReadFile("IOP/SSD.IRX");
+            foreach (string track in PlaceMusic.BattleTracks)
+            {
+                byte[] bSeq = archive.Read(PlaceMusic.BattleSequences + track + ".SMD");
+                byte[] bBank = archive.Read(PlaceMusic.BattleSequences + track + ".SWD");
+                int wantBank = BitConverter.ToUInt16(bSeq, 28);
+                int gotBank = BitConverter.ToUInt16(bBank, 18);
+                if (wantBank != gotBank)
+                    throw new InvalidOperationException($"{track}.SMD wants bank {wantBank} but {track}.SWD has {gotBank}.");
+                using var sound = new RetailSound(new GodotPs2IopAudioSandbox(), libsd, ssd);
+                sound.AddBank(bBank);
+                int h = sound.AddSequence(bSeq);
+                sound.StartSequence(h, 127);
+                double lvl = Level(sound.Render(RetailMusic.Rate * 3));
+                if (lvl < 100) throw new InvalidOperationException($"{track} is silent (level {lvl:F0}).");
+                GD.Print($"  {track} (bank {gotBank}): level {lvl:F0}");
+            }
+            foreach (string jingle in PlaceMusic.BattleJingles)
+            {
+                byte[] jSeq = archive.Read(PlaceMusic.BattleSequences + jingle + ".SMD");
+                int wantBank = BitConverter.ToUInt16(jSeq, 28);
+                string matchBank = "";
+                foreach (string track in PlaceMusic.BattleTracks)
+                    if (BitConverter.ToUInt16(archive.Read(PlaceMusic.BattleSequences + track + ".SWD"), 18) == wantBank) { matchBank = track; break; }
+                if (matchBank.Length == 0)
+                    throw new InvalidOperationException($"{jingle}.SMD wants bank {wantBank} not found in BATTLE1..3.SWD.");
+                using var sound = new RetailSound(new GodotPs2IopAudioSandbox(), libsd, ssd);
+                sound.AddBank(archive.Read(PlaceMusic.BattleSequences + matchBank + ".SWD"));
+                int h = sound.AddSequence(jSeq);
+                sound.StartSequence(h, 127);
+                double lvl = Level(sound.Render(RetailMusic.Rate * 3));
+                if (lvl < 100) throw new InvalidOperationException($"{jingle} is silent (level {lvl:F0}).");
+                GD.Print($"  {jingle} (bank {wantBank} via {matchBank}.SWD): level {lvl:F0}");
+            }
+            {
+                byte[] uSeq = archive.Read(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SMD");
+                byte[] uBank = archive.Read(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SWD");
+                using var sound = new RetailSound(new GodotPs2IopAudioSandbox(), libsd, ssd);
+                sound.AddBank(uBank);
+                int h = sound.AddSequence(uSeq);
+                sound.StartSequence(h, 127);
+                double lvl = Level(sound.Render(RetailMusic.Rate * 3));
+                if (lvl < 100) throw new InvalidOperationException($"Umnmode is silent (level {lvl:F0}).");
+                GD.Print($"  Umnmode (bank {BitConverter.ToUInt16(uBank, 18)}): level {lvl:F0}");
+            }
+            {
+                byte[] envBank = archive.Read(PlaceMusic.Banks + "ENV_ELS01.SWD");
+                byte[] envSed = archive.Read(PlaceMusic.Banks + "ENV_ELS01.SED");
+                using var sound = new RetailSound(new GodotPs2IopAudioSandbox(), libsd, ssd);
+                sound.AddBank(envBank);
+                int eh = sound.AddEffects(envSed);
+                double maxLvl = 0;
+                foreach (int num in SystemSounds.Numbers(envSed))
+                {
+                    sound.PlayEffect(eh, num);
+                    maxLvl = Math.Max(maxLvl, Level(sound.Render(RetailMusic.Rate)));
+                    if (maxLvl >= 100) break;
+                }
+                if (maxLvl < 100) throw new InvalidOperationException($"ENV_ELS01.SED is silent (level {maxLvl:F0}).");
+                GD.Print($"  ENV_ELS01.SED field SFX: level {maxLvl:F0}");
+            }
+
+            GD.Print("MUSIC_CONTRACTS_OK: the game's own sound driver plays place, battle, jingle, U.M.N. music and field .SED SFX");
             GetTree().Quit(0);
         }
         catch (Exception error)

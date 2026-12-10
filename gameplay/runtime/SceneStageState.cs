@@ -187,6 +187,12 @@ public sealed class SceneStageState
     /// </summary>
     public int RenderLevel { get; private set; }
 
+    /// <summary>Audio callbacks wired by the session host for cutscene BGM and SFX playback.</summary>
+    public Action<int, int>? OnSequencePlay { get; set; }
+    public Action<int, int>? OnSequenceStop { get; set; }
+    public Action<int, int>? OnEffectPlay { get; set; }
+    public Action<int>? OnEffectStop { get; set; }
+
     /// <summary>The last sound effect id started by <c>Sound.effectPlay</c> during this cutscene.</summary>
     public int LastSoundEffect { get; private set; }
     public int SceneMovieId { get; private set; } = -1;
@@ -553,8 +559,12 @@ public sealed class SceneStageState
         natives["xeno/Chr.setShadow(II)V"] = static (_, _) => { };
         natives["xeno/Chr.shadow_map_id(I)V"] = static (_, _) => { };
         natives["xeno/Chr.shadow_map_reset()V"] = static (_, _) => { };
-        natives["xeno/Sound.effectPlay(III)V"] = (_, call) => LastSoundEffect = call.Ints[0];
-        natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; };
+        natives["xeno/Sound.effectPlay(III)V"] = (_, call) => { LastSoundEffect = call.Ints[0]; OnEffectPlay?.Invoke(call.Ints[0], call.Ints[1]); };
+        natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; OnEffectStop?.Invoke(call.Ints[0]); };
+        natives["xeno/Sound.sequencePlay(II)V"] = (_, call) => OnSequencePlay?.Invoke(call.Ints[0], call.Ints[1]);
+        natives["xeno/Sound.sequencePlay(I)V"] = (_, call) => OnSequencePlay?.Invoke(call.Ints[0], 127);
+        natives["xeno/Sound.sequenceStop(II)V"] = (_, call) => OnSequenceStop?.Invoke(call.Ints[0], call.Ints[1]);
+        natives["xeno/Sound.sequenceStop(I)V"] = (_, call) => OnSequenceStop?.Invoke(call.Ints[0], 0);
         natives["xeno/Chr.shadow_clip_scale(F)V"] = static (_, _) => { };
         natives["xeno/Chr.setMotionFlags(IZ)V"] = (_, call) => SetMotionFlags(call.This, call.Ints[0], call.Ints[1] != 0);
         natives["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) =>

@@ -347,6 +347,9 @@ public sealed class FieldMenuSession
 
     public event Action? Closed;
     public event Action? ConfirmSoundRequested;
+    public event Action? CursorSoundRequested;
+    public event Action? CancelSoundRequested;
+    public event Action? RefuseSoundRequested;
     public event Func<int, bool>? SaveRequested;
     public event Func<int, bool>? LoadRequested;
     public event Action<string>? MinigameRequested;
@@ -747,31 +750,36 @@ public sealed class FieldMenuSession
     {
         if (_folder && _state != null)
         {
-            _folderCursor = Math.Clamp(_folderCursor + step, 0, Math.Max(0, _state.MailBox.Count - 1));
+            int next = Math.Clamp(_folderCursor + step, 0, Math.Max(0, _state.MailBox.Count - 1));
+            if (next != _folderCursor) CursorSoundRequested?.Invoke();
+            _folderCursor = next;
             return;
         }
         if (_mail != null)
         {
-            _mailTop = Math.Clamp(_mailTop + step, 0, Math.Max(0, MailLines(_mail).Count - MailRows));
+            int next = Math.Clamp(_mailTop + step, 0, Math.Max(0, MailLines(_mail).Count - MailRows));
+            if (next != _mailTop) CursorSoundRequested?.Invoke();
+            _mailTop = next;
             return;
         }
         if (_save != SaveStep.None)
         {
             // The card list skips the second card, which the game never uses; the question flips between its answers.
-            if (_save == SaveStep.Card) _saveCard = _saveCard == 0 ? 2 : 0;
-            else if (_save == SaveStep.Files && _saveFiles.Count > 0) _saveCursor = ((_saveCursor + step) % _saveFiles.Count + _saveFiles.Count) % _saveFiles.Count;
-            else if (_save == SaveStep.Confirm) _saveYes = !_saveYes;
+            if (_save == SaveStep.Card) { _saveCard = _saveCard == 0 ? 2 : 0; CursorSoundRequested?.Invoke(); }
+            else if (_save == SaveStep.Files && _saveFiles.Count > 0) { _saveCursor = ((_saveCursor + step) % _saveFiles.Count + _saveFiles.Count) % _saveFiles.Count; CursorSoundRequested?.Invoke(); }
+            else if (_save == SaveStep.Confirm) { _saveYes = !_saveYes; CursorSoundRequested?.Invoke(); }
             return;
         }
         if (_chars && _charsPicking)
         {
             TurnMember(step);
+            CursorSoundRequested?.Invoke();
             return;
         }
         if (_chars)
         {
             int entries = CharsMenu?.Entries.Length ?? 0;
-            if (entries > 0) _charsCursor = ((_charsCursor + step) % entries + entries) % entries;
+            if (entries > 0) { _charsCursor = ((_charsCursor + step) % entries + entries) % entries; CursorSoundRequested?.Invoke(); }
             return;
         }
         if (_tech != TechStep.None && _state != null)
@@ -783,25 +791,28 @@ public sealed class FieldMenuSession
             else if (_tech == TechStep.Confirm) _techYes = !_techYes;
             else if (_tech == TechStep.Slots) _techSlot = Wrap(_techSlot, Slots.Length);
             else if (_tech == TechStep.Pick) { _techPick = Wrap(_techPick, _state.Vitals(EtherUser(Members())).TechAttacks.Count); _techRefusal = ""; }
+            CursorSoundRequested?.Invoke();
             return;
         }
         if (_ether != EtherStep.None && _state != null)
         {
             var members = Members();
             int Wrap(int at, int count) => count == 0 ? 0 : ((at + step) % count + count) % count;
-            if (_ether == EtherStep.Pick) { TurnMember(step); return; }
+            if (_ether == EtherStep.Pick) { TurnMember(step); CursorSoundRequested?.Invoke(); return; }
             if (_ether == EtherStep.Menu) _etherCursor = Wrap(_etherCursor, EtherMenu?.Entries.Length ?? 0);
             else if (_ether is EtherStep.List or EtherStep.Points) _etherChoice = Wrap(_etherChoice, _state.Vitals(EtherUser(members)).Ethers.Count);
             else if (_ether == EtherStep.PointsMenu) _pointsCursor = Wrap(_pointsCursor, EtherMenu?.PointEntries.Length ?? 0);
             else if (_ether == EtherStep.Evolve) _evolveChoice = Wrap(_evolveChoice, Evolutions().Count);
             else _etherTarget = Wrap(_etherTarget, members.Count);
             _pointsRefusal = "";
+            CursorSoundRequested?.Invoke();
             return;
         }
         int count = CurrentList().Length;
         if (!MenuOpen || count == 0) return;
         _cursor = ((_cursor + step) % count + count) % count;
         _status = "";
+        CursorSoundRequested?.Invoke();
     }
 
     /// <summary>Whether the talk's last page is done and its close-ups are shutting.</summary>
@@ -1001,6 +1012,7 @@ public sealed class FieldMenuSession
                     if (cost <= 0 || RetailEtherTree.Owner(ether) != user || _state.Vitals(user).EtherPoints < (evolving ? cost : cost / 2))
                     {
                         _pointsRefusal = EtherMenu?.NotEnough ?? "";
+                        RefuseSoundRequested?.Invoke();
                         break;
                     }
                     ConfirmSoundRequested?.Invoke();
@@ -1080,10 +1092,11 @@ public sealed class FieldMenuSession
             CloseMenu();
             return;
         }
-        if (_save is SaveStep.Card) { CloseMenu(); return; }
-        if (_save is SaveStep.Files or SaveStep.Done) { _save = SaveStep.Card; _saveIn = _frame; return; }
-        if (_save is SaveStep.Confirm) { _save = SaveStep.Files; return; }
+        if (_save is SaveStep.Card) { CancelSoundRequested?.Invoke(); CloseMenu(); return; }
+        if (_save is SaveStep.Files or SaveStep.Done) { CancelSoundRequested?.Invoke(); _save = SaveStep.Card; _saveIn = _frame; return; }
+        if (_save is SaveStep.Confirm) { CancelSoundRequested?.Invoke(); _save = SaveStep.Files; return; }
         if (_save is SaveStep.Checking or SaveStep.Saving) return;
+        CancelSoundRequested?.Invoke();
         if (_chars && _charsPicking) _chars = false;
         else if (_chars) _charsPicking = true;
         else if (_tech == TechStep.Pick) _tech = TechStep.Slots;

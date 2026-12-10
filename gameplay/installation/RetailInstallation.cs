@@ -705,6 +705,15 @@ public sealed class RetailInstallation
                     File.WriteAllBytes(Path.Combine(stage, installed), data.Read(member));
                     files[asset] = installed;
                 }
+                foreach (string track in PlaceMusic.BattleTracks)
+                {
+                    InstallMusic(PlaceMusic.BattleSequences + track + ".SMD", PlaceMusic.SequenceAsset(track), ".smd");
+                    InstallMusic(PlaceMusic.BattleSequences + track + ".SWD", PlaceMusic.BankAsset(track), ".swd");
+                }
+                foreach (string jingle in PlaceMusic.BattleJingles)
+                    InstallMusic(PlaceMusic.BattleSequences + jingle + ".SMD", PlaceMusic.SequenceAsset(jingle), ".smd");
+                InstallMusic(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SMD", PlaceMusic.SequenceAsset(PlaceMusic.UmnTrack), ".smd");
+                InstallMusic(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SWD", PlaceMusic.BankAsset(PlaceMusic.UmnTrack), ".swd");
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);
@@ -764,7 +773,10 @@ public sealed class RetailInstallation
                         places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["sound_sets"] =
                             new JsonArray(place.SoundSets.Select(name => (JsonNode)name).ToArray());
                         foreach (string set in place.SoundSets)
+                        {
                             InstallMusic(PlaceMusic.Banks + set + ".SWD", PlaceMusic.BankAsset(set), ".swd");
+                            InstallMusic(PlaceMusic.Banks + set + ".SED", PlaceMusic.EffectAsset(set), ".sed");
+                        }
                     }
                     var motions = new JsonObject();
                     foreach (var (buffer, pack) in place.Motions)

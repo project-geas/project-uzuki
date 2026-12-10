@@ -2786,6 +2786,15 @@ public sealed class FieldMapState
         _music?.Update(delta);
     }
 
+    /// <summary>Creates a fresh PS2 IOP audio sandbox from the host when available.</summary>
+    public IPs2IopAudioSandbox? CreateAudioSandbox() => _sandboxProvider?.Invoke();
+
+    /// <summary>Pauses or resumes the current place's music (for battles or U.M.N. mode).</summary>
+    public void SetMusicPaused(bool paused)
+    {
+        if (_music != null) _music.Paused = paused;
+    }
+
     private IAudioHost? _audio;
 
     /// <summary>
@@ -3391,8 +3400,14 @@ public sealed class FieldMapState
         if (_catalog == null || _catalog.SoundMoveWav.Length == 0) return;
         _audio ??= _audioProvider?.Invoke();
         if (_audio == null) return;
-        // The id names the set (its high half: 0 the system's REGIST, 1 the field's REGISTCF) and the sound in it.
-        var wav = (id >> 16) == 1 ? _catalog.FieldSound(id & 0xffff) : _catalog.SystemSound(id & 0xffff);
+        int bank = id >> 16, number = id & 0xffff;
+        // High half 0 = resident REGIST, 1 = field REGISTCF, 2+ = place's loadse sound sets in the live IOP driver.
+        if (bank >= 2)
+        {
+            _music?.PlayEffect(bank - 2, number);
+            return;
+        }
+        var wav = bank == 1 ? _catalog.FieldSound(number) : _catalog.SystemSound(number);
         if (wav.Length == 0) return;
         float linear = Math.Clamp(volume / 127f, 0.05f, 1f);
         // Each sound plays in its own voice, as the driver's do: a shot does not cut off the aim's sound.
@@ -5108,7 +5123,7 @@ public sealed class FieldMapState
         // driver's own loop keeps it playing for as long as the place is shown.
         _music?.Dispose();
         _music = null;
-        if (found.Music.Count > 0 && _sandboxProvider != null)
+        if ((found.Music.Count > 0 || found.SoundSets.Count > 0) && _sandboxProvider != null)
         {
             _audio ??= _audioProvider?.Invoke();
             if (_audio != null) _music = new RetailMusic(_sandboxProvider(), catalog, found.Music, found.SoundSets, _audio);

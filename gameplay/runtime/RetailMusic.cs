@@ -25,6 +25,8 @@ public sealed class RetailMusic : IDisposable
     private readonly RetailSound _sound;
     private readonly IPcmAudioOutput _output;
     private readonly int[] _handles;
+    private readonly int[] _effects;
+    private bool _paused;
 
     /// <summary>
     /// Boots the driver's modules, gives it the place's sound sets and its music, and plays the music the place plays
@@ -38,10 +40,14 @@ public sealed class RetailMusic : IDisposable
     public RetailMusic(IPs2IopAudioSandbox sandbox, RetailCatalog catalog, IReadOnlyList<PlaceMusicTrack> music, IReadOnlyList<string> sets, IAudioHost audio)
     {
         _sound = new RetailSound(sandbox, catalog.Libsd(), catalog.Ssd());
-        foreach (string set in sets)
+        _effects = new int[sets.Count];
+        for (int index = 0; index < sets.Count; index++)
         {
-            byte[] bank = catalog.SoundSet(set);
+            _effects[index] = -1;
+            byte[] bank = catalog.SoundSet(sets[index]);
             if (bank.Length > 0) _sound.AddBank(bank);
+            byte[] sed = catalog.SoundEffects(sets[index]);
+            if (sed.Length > 0) _effects[index] = _sound.AddEffects(sed);
         }
         _handles = new int[music.Count];
         for (int slot = 0; slot < music.Count; slot++)
@@ -54,6 +60,21 @@ public sealed class RetailMusic : IDisposable
         _output = audio.CreatePcmOutput(Rate, 0.5f);
         for (int slot = 0; slot < music.Count; slot++)
             if (music[slot].Plays) Play(slot, 127);
+    }
+
+    /// <summary>Pauses or resumes pushing driver output without disposing the loaded banks and sequences.</summary>
+    public bool Paused
+    {
+        get => _paused;
+        set => _paused = value;
+    }
+
+    /// <summary>Plays a sound effect from loaded sound set slot <paramref name="setSlot"/>.</summary>
+    public bool PlayEffect(int setSlot, int number)
+    {
+        if ((uint)setSlot >= (uint)_effects.Length || _effects[setSlot] < 0) return false;
+        _sound.PlayEffect(_effects[setSlot], number);
+        return true;
     }
 
     /// <summary>Plays a slot's music at the volume the game asks for, 127 being the loudest.</summary>
@@ -70,13 +91,20 @@ public sealed class RetailMusic : IDisposable
         _sound.PauseSequence(_handles[slot], fade);
     }
 
+    /// <summary>Stops a slot's music immediately.</summary>
+    public void StopNow(int slot)
+    {
+        if ((uint)slot >= (uint)_handles.Length || _handles[slot] < 0) return;
+        _sound.StopSequence(_handles[slot]);
+    }
+
     /// <summary>
     /// Plays the sound the driver has made, as much of it as the time that has passed. The driver only moves on when
     /// it is played, so the music keeps its own time.
     /// </summary>
     public void Update(double delta)
     {
-        if (!_output.HasDevice) return;
+        if (_paused || !_output.HasDevice) return;
         int frames = (int)(Rate * delta);
         if (frames <= 0 || !_output.CanPushFrames(frames)) return;
         byte[] pcm = _sound.Render(frames);
