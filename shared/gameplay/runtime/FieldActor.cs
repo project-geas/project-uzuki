@@ -45,8 +45,55 @@ public sealed class FieldActor
     /// <summary>The flags the script gave the actor.</summary>
     public int Flags { get; set; }
 
+    /// <summary>
+    /// The filter the character is drawn with (<c>Chr.setFilter</c>, 0x300250): the retail's two filters are the two
+    /// functions its own drawing calls (ACT_filterGuno at 0x30b8c0 for the number 2 and ACT_filterStealth at
+    /// 0x30b918 for the number 3), and the number the script gives names one of them; zero when the character is
+    /// drawn whole.
+    /// </summary>
+    public int Filter { get; set; }
+
+    /// <summary>
+    /// The filter's four numbers (<c>Chr.setFilterParam</c>, 0x300368): the retail writes the first four numbers of
+    /// the array the script gives into the character, at 0x9c0 to 0x9cc of its own block.
+    /// </summary>
+    public Vector4 FilterParams { get; set; }
+
+    /// <summary>
+    /// The two numbers the script stops the character's hair with (<c>Chr.hairStop</c>, 0x301010): the retail writes
+    /// them into the character's own hair words, at 0x754 and 0x758 of its block.
+    /// </summary>
+    public (int First, int Second) HairStop { get; set; }
+
+    /// <summary>
+    /// The offset the character's place in the drawing order is moved by (<c>Chr.setSortOffset</c>, 0x3004e8, and
+    /// <c>Unit.setSortOffset</c>, 0x304bf8): the retail keeps it in the character's own block, at 0x9e0 for a
+    /// character and at 0x2ec for a unit.
+    /// </summary>
+    public float SortOffset { get; set; }
+
+    /// <summary>
+    /// The actor that holds the model the character is drawn with (<c>Chr.setPeer</c>, 0x3008f0): the retail writes
+    /// the peer into the character's own peer field and the character into the peer's own field at 0x4c0. The
+    /// field's characters are the map's own units, and each of them holds its own model.
+    /// </summary>
+    public FieldActor? Peer { get; set; }
+
     /// <summary>The motion flags set or cleared by <c>Chr.setMotionFlags</c> (0x3001d0).</summary>
     public int MotionFlags { get; set; }
+
+    /// <summary>
+    /// Whether the character may fall off the edge of the ground it walks on (<c>Chr.setEdgeFall</c>): the retail
+    /// sets its own bit 0x8 in the character's own word of flags, the halfword at 0x4d0 of the character
+    /// (<c>Java_xeno_Chr_setEdgeFall__I</c>, 0x2ffdf8).
+    /// </summary>
+    public bool EdgeFall { get; set; }
+
+    /// <summary>
+    /// Whether the character rides the elevator (<c>Chr.setElevatorMode</c>): the retail sets its own bit 0x20 in
+    /// the same word (<c>Java_xeno_Chr_setElevatorMode__I</c>, 0x3000a8).
+    /// </summary>
+    public bool ElevatorMode { get; set; }
 
     /// <summary>
     /// The render level the actor is drawn with, as the retail's own word. The retail keeps the word in the actor and

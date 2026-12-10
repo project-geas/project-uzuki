@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using Godot;
 using Wol.Games.Saga.Runtime;
+using Wol.Engine.Imaging;
 using Wol.Engine.World;
 
 namespace Wol.Games.Saga.Tests;
@@ -233,6 +234,12 @@ public partial class FieldContracts : Node
             var missing = new List<int>();
             var unfinished = new List<string>();
             var withoutPlayer = new List<int>();
+            var edgeFalls = new List<int>();
+            var elevatorModes = new List<int>();
+            var filtered = new List<int>();
+            var hairStops = new List<int>();
+            var sorted = new List<int>();
+            var offsets = new List<float>();
             var controlledPlaces = new List<int>();
             var boxPlaces = new List<(int Place, int Serial)>();
             foreach (var place in content.Places.Values)
@@ -252,6 +259,19 @@ public partial class FieldContracts : Node
                 if (field.HasControl) controlled++; else controlledPlaces.Add(place.Id);
                 if (field.Window is { Open: true }) windows.Add(place.Id);
                 if (field.Menu is { Items.Count: > 0 }) menus.Add(place.Id);
+                // The places whose scripts put the player in the retail's own flags of the character: the edge fall
+                // and the elevator mode.
+                if (field.PlayerCharacter.EdgeFall) edgeFalls.Add(place.Id);
+                if (field.PlayerCharacter.ElevatorMode) elevatorModes.Add(place.Id);
+                // The places whose scripts filter a character, stop a character's hair, or move a character's place
+                // in the drawing order.
+                if (field.ScriptActors.Any(actor => actor.Filter != 0)) filtered.Add(place.Id);
+                if (field.ScriptActors.Any(actor => actor.HairStop != default)) hairStops.Add(place.Id);
+                if (field.ScriptActors.Any(actor => actor.SortOffset != 0f))
+                {
+                    sorted.Add(place.Id);
+                    offsets.Add(field.ScriptActors.First(actor => actor.SortOffset != 0f).SortOffset);
+                }
                 foreach (var itemBox in field.ItemBoxes) boxPlaces.Add((place.Id, itemBox.GetArgument(2, 2)));
                 if (field.Script != null) foreach (var (signature, count) in field.Script.Unpresented) unpresented[signature] = unpresented.GetValueOrDefault(signature) + count;
                 foreach (int id in field.Missing) if (!missing.Contains(id)) missing.Add(id);
@@ -267,6 +287,24 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"The stage scripts should put the player on a point in the {mapped} places whose map holds points, not {players}: {string.Join(", ", withoutPlayer)}.");
             // Every model the stage scripts name is one the installation holds.
             if (missing.Count != 0) throw new InvalidOperationException($"The stage scripts should name {missing.Count} models the disc does not hold: {string.Join(", ", missing)}.");
+            // The places whose scripts put the player in the retail's own flags of the character: the edge fall (the
+            // retail's bit 0x8 of the player's own word of flags) in the five places that name it, and the elevator
+            // mode (its bit 0x20) in the thirty-six that do.
+            if (edgeFalls.Count != 5)
+                throw new InvalidOperationException($"The stage scripts should put the player in the edge fall in 5 places, not {edgeFalls.Count}: {string.Join(", ", edgeFalls)}.");
+            if (elevatorModes.Count != 36)
+                throw new InvalidOperationException($"The stage scripts should put the player in the elevator mode in 36 places, not {elevatorModes.Count}: {string.Join(", ", elevatorModes)}.");
+            if (unpresented.ContainsKey("xeno/Chr.setEdgeFall(I)V") || unpresented.ContainsKey("xeno/Chr.setElevatorMode(I)V"))
+                throw new InvalidOperationException("The stage scripts should not call the two natives the field does not carry out.");
+            // The places whose scripts stop a character's hair (the retail's own two numbers in the character's own
+            // hair words) and the places whose scripts move a character in the drawing order (the retail's own
+            // offset, which it cuts to a whole number before it keeps it).
+            if (hairStops.Count != 1 || hairStops[0] != 1802)
+                throw new InvalidOperationException($"The stage scripts should stop a character's hair in the place 1802 alone, not in {string.Join(", ", hairStops)}.");
+            if (sorted.Count != 2 || sorted[0] != 1712 || sorted[1] != 1713)
+                throw new InvalidOperationException($"The stage scripts should move a character in the drawing order in the places 1712 and 1713, not in {string.Join(", ", sorted)}.");
+            if (offsets.Any(offset => offset != 1410065408f))
+                throw new InvalidOperationException($"The stage scripts should move the characters in the drawing order by 1410065408, not by {string.Join(", ", offsets)}.");
 
             // A place whose map watches more than one part of the map with different cameras: the camera follows the
             // player into the zone it walks into.
@@ -306,6 +344,11 @@ public partial class FieldContracts : Node
             GD.Print($"FIELD_CONTRACTS_OK: {menus.Count} places open the retail's menu: {string.Join(", ", menus)}");
             GD.Print($"FIELD_CONTRACTS_OK: {boxPlaces.Count} item boxes (place:serial): {string.Join(", ", boxPlaces.Select(found => $"{found.Place}:{found.Serial}"))}");
             GD.Print($"FIELD_CONTRACTS_OK: the places load the faces of their characters: {dressed.Faces.Count} in the place 322");
+            GD.Print($"FIELD_CONTRACTS_OK: the player is in the edge fall in {edgeFalls.Count} places: {string.Join(", ", edgeFalls)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the player is in the elevator mode in {elevatorModes.Count} places: {string.Join(", ", elevatorModes)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places that filter a character: {string.Join(", ", filtered)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places that stop a character's hair: {string.Join(", ", hairStops)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places that move a character in the drawing order: {string.Join(", ", sorted)}");
             int calls = 0;
             foreach (var count in unpresented.Values) calls += count;
             GD.Print($"FIELD_CONTRACTS_OK: the field's scripts call {unpresented.Count} natives that are not carried out, {calls} times: {string.Join(", ", unpresented.Keys)}");
@@ -318,6 +361,26 @@ public partial class FieldContracts : Node
             if (testWindow.TakeSignal() != FieldWindow.ConfirmKey)
                 throw new InvalidOperationException("FieldWindow did not signal confirm key after Press.");
             GD.Print("FIELD_CONTRACTS_OK: FieldWindow preserves speaker labels and waitkey signals");
+            // The retail's message window is mixed with the scene under it, so the colour it shows is its own fill and
+            // its lighter lines over whatever lies behind: over the tutorial room's white floor the longplay's reads
+            // (63, 81, 106) and (74, 91, 119) (815 s), and over the Elsa's cabin (43, 55, 76) and (53, 67, 88)
+            // (22800 s). The video's own compression moves a reading by a unit or two, so the box is held to four.
+            var (windowFill, windowLines) = FieldMapState.WindowColours;
+            foreach (var (under, shown, lighter) in new[]
+            {
+                ((224, 232, 237), (63, 81, 106), (74, 91, 119)),
+                ((119, 108, 96), (43, 55, 76), (53, 67, 88)),
+            })
+            {
+                var dark = Mixed(windowFill, under);
+                var light = Mixed(windowLines, under);
+                if (Math.Abs(dark.Item1 - shown.Item1) > 4 || Math.Abs(dark.Item2 - shown.Item2) > 4 || Math.Abs(dark.Item3 - shown.Item3) > 4
+                    || Math.Abs(light.Item1 - lighter.Item1) > 4 || Math.Abs(light.Item2 - lighter.Item2) > 4 || Math.Abs(light.Item3 - lighter.Item3) > 4)
+                    throw new InvalidOperationException($"The window's box over ({under.Item1}, {under.Item2}, {under.Item3}) should read "
+                        + $"({shown.Item1}, {shown.Item2}, {shown.Item3}) and ({lighter.Item1}, {lighter.Item2}, {lighter.Item3}), but reads "
+                        + $"({dark.Item1}, {dark.Item2}, {dark.Item3}) and ({light.Item1}, {light.Item2}, {light.Item3}).");
+            }
+            GD.Print("FIELD_CONTRACTS_OK: the field's window is mixed with the scene under it as the retail's reads");
             // A cleared window keeps its speaker until the script gives another label, as ST0010's MWS pages show "Allen"
             // on the page after his first clear() (longplay 3112 s); an empty label() ends the speaker's turn.
             var turns = new FieldWindow();
@@ -451,6 +514,15 @@ public partial class FieldContracts : Node
             // off sideways at its top onto the balcony's landing, 9.04 m up (Ladder_Main).
             field.State.Reset();
             field.Show(content, 230);
+            // The place's script shows the balcony's eight lights and asks for 150 frames of effect, as the retail's
+            // progressEffect does (sefProgressEffect at 0x2e7198 runs the effect scheduler once for each of the frames
+            // it is given), so the lights stand whole at once and do not grow over the place's first two seconds.
+            for (int frame = 0; frame < 8 && !field.Core.EffectFrames.Any(frames => frames > 0); frame++)
+                await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+            var lit = field.Core.EffectFrames.Where(frames => frames > 0).ToArray();
+            if (lit.Length < 8 || lit.Min() < 150)
+                throw new InvalidOperationException($"Place 230's eight lights should stand whole, having run the 150 frames the script asked for: [{string.Join(",", field.Core.EffectFrames)}].");
+            GD.Print($"FIELD_CONTRACTS_OK: place 230's {lit.Length} lights stand whole, having run the 150 frames the script asked for");
             for (int frame = 0; frame < 6000 && !(field.HasControl && field.Window is not { Open: true }); frame++)
             {
                 // The tutorial's windows and its question are answered as they come.
@@ -499,6 +571,20 @@ public partial class FieldContracts : Node
             GD.PrintErr("FIELD_CONTRACTS_FAILED: " + error.ToString());
             GetTree().Quit(1);
         }
+    }
+
+    /// <summary>
+    /// A colour of the retail's message window as the screen shows it: the box's own colour mixed with the scene under
+    /// it in the values the PS2 shows.
+    /// </summary>
+    /// <param name="fill">The box's own colour and how much of it is opaque.</param>
+    /// <param name="under">The colour of the scene the box lies over.</param>
+    private static (int Red, int Green, int Blue) Mixed(Rgba32 fill, (int Red, int Green, int Blue) under)
+    {
+        float alpha = fill.Alpha / 255f;
+        return ((int)MathF.Round(fill.Red * alpha + under.Red * (1f - alpha)),
+            (int)MathF.Round(fill.Green * alpha + under.Green * (1f - alpha)),
+            (int)MathF.Round(fill.Blue * alpha + under.Blue * (1f - alpha)));
     }
 
     /// <summary>

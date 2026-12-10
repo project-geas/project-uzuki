@@ -254,7 +254,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     void IGameSessionHost.ShowFieldPlace(int place, int entrance)
     {
         _fieldMount = _host.CreateStageMount("Field", inSubViewport: false);
-        _field.Show(_catalog, place, entrance, _fieldMount.Field, _fieldMount.EffectsOverlay, LoadRasterImage, () => _host.Audio);
+        _field.Show(_catalog, place, entrance, _fieldMount.Field, _fieldMount.EffectsOverlay, LoadRasterImage, () => _host.Audio,
+            () => _host.InstallHost.CreateAudioSandbox());
     }
 
     void IGameSessionHost.SetFieldControl(bool enabled)

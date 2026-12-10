@@ -40,9 +40,36 @@ New Game runs the scripts after the opening movies on the 30-a-second script clo
 - Its realtime part then plays the voice stream and shows the message window's English text in the retail proportional font (white letters with a two-pixel `0x181818` outline, 480 × 86 at (16, 20), three lines 26 pixels apart).
 - After its 5380 ticks the script jumps to field place 210, entering playable field gameplay.
 
-The realtime part is drawn in the place the script names (`MC_VOK23`), with the characters it places, the camera it moves and the light it sets. The camera's angles are the retail's own — its heading counts from +Z towards +X, and its tilt is positive when it looks down (see [SCRIPTS.md](SCRIPTS.md)) — and the characters are drawn through their skeletons, posed by the motions the script plays.
+The realtime part is drawn in the place the script names (`MC_VOK23`), with the characters it places, the camera it moves and the light it sets. The camera's angles are the retail's own — its heading counts from +Z towards +X, and its tilt is positive when it looks up (see [SCRIPTS.md](SCRIPTS.md)) — and the characters are drawn through their skeletons, posed by the motions the script plays.
 
 The characters' models are drawn in the retail's own groups, and the script shows and hides the groups it names. It swaps Shion's front hair for the ornament beside it and back, and at the end it hides the groups of her body one after another, so that only her hair is left standing.
+
+## The opening scene in the longplay
+
+The longplay holds the retail's own copy of the scene after the opening movies: its realtime part runs from 10:26.0 to 13:25.3, and the tutorial battle that follows it begins at 13:28. The script's clock is 30 ticks a second, so tick 0 of the realtime part is 10:26.0 of the longplay and tick 5380 is 13:25.3. The dialogue fixes the two ends of it: the first line, "Morning, KOS-MOS. / How do you feel?", stands at tick 59 (10:28.0) and the last, "Affirmative.", at tick 5254 (13:13.5).
+
+| Tick | Longplay | The retail's shot |
+|---|---|---|
+| 59 | 10:28.0 | the close-up: KOS-MOS's helmet in front, Shion's face behind it — "Morning, KOS-MOS. / How do you feel?" |
+| 299 | 10:36.0 | KOS-MOS's back in the foreground, Shion facing the camera, the fire behind her — "Well, how about / introducing yourself?" |
+| 1139 | 11:04.0 | the wide shot of the yard, the burnt car between the two — "All right, that's good enough." |
+| 1269 | 11:08.3 | Shion's back — "All I have for you today are the usual startup tests..." |
+| 1664 | 11:21.5 | Shion's face, close — "Do you feel sad...or anything?" |
+| 2709 | 11:56.3 | KOS-MOS facing the camera, Shion's back at the right — "I guess you're right." |
+| 3229 | 12:13.6 | Shion close, three-quarters — "Of course, I'm happy that you're / awake...But the fact that" |
+| 4554 | 12:41.8 | the two of them by the fence — "All right, KOS-MOS, / shall we get started?" |
+| 5254 | 13:13.5 | KOS-MOS's face, close — "Affirmative." |
+| 5380 | 13:25.3 | the scene ends, and the script jumps to field place 210 |
+
+The port's clock is the script's own: its 46 messages stand at the ticks the retail's dialogue stands at, and the camera and the characters follow the script's numbers. The camera's first move is the retail's own spline — the place (-1.16, 1.4, 13.2) at its tick 1, (-1.15, 1.4, 13.14) at its tick 600, and the turn from -40.81 to -18.6 degrees — and the acts of the characters follow it: act 5 at tick 0, act 6 at 295, act 7 at 1270, act 8 at 1510, act 9 at 1645, act 10 at 1755, act 11 at 2645, act 12 at 3165, act 13 at 3225, act 14 at 3470, act 15 at 3855, act 16 at 3930, act 17 at 4020, act 18 at 4255, act 19 at 4810, act 20 at 5025 and act 21 at 5235.
+
+The port's picture is the retail's picture at 10:28 and at 11:21, and at 10:36, 11:04, 11:56 and 12:13 it is the same shot with the characters' own poses different: the arm of Shion at 10:36, and the way she stands at 11:04, 11:56 and 12:13. She turns while she plays a motion — the retail's Shion faces the camera at 11:04, has her back to it at 11:08 and stands in profile at 11:10, while the rotation her act gives her is fixed at -170 degrees for the whole of act 6 — and the port draws a character at the rotation its act gives it, without the turn the motion carries.
+
+The scene check photographs the scene at the ticks it is given, so that a whole scene can be compared with the longplay in one run:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/scene_render.tscn -- --install-root=/path/to/install --scene=SCE01001 --ticks=5380 --out=/path/to/open.png --shots=59,299,1139
+```
 
 ## The effects of the scene
 

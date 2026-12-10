@@ -217,14 +217,25 @@ public partial class GameplayRender : Node
             if (!title.Session.Battle.Confirm()) throw new InvalidOperationException($"The tutorial battle's second message should wait for the button, not: {title.Session.Battle.Message?.Text ?? "no message"}.");
             await Frames(30);
             if (!title.Session.Battle.Confirm()) throw new InvalidOperationException("The tutorial battle's third message should wait for the button.");
-            await Frames(30);
+            // The longplay's frame at 900 s catches the battle's third message two seconds in, its words typed to "Because
+            // the enemy in the middle has high HP, it is a". The message types a letter every two frames, so the capture
+            // waits ninety-six frames for the same words.
+            await Frames(96);
             if (title.Session.Battle.Message?.Text.Contains("enemy in the middle", StringComparison.Ordinal) != true)
                 throw new InvalidOperationException($"The tutorial battle should show its third message, not: {title.Session.Battle.Message?.Text}");
+            // The retail's acting member's marker (menuActCurPut) stands over the member while her commands are up (the
+            // longplay's 884.5 s); the battle's message window is drawn over it while it shows its text, so the marker is
+            // dimmed under the box (the longplay's 900 s frame).
+            if (!title.Session.Battle.ActingMarkerShown)
+                throw new InvalidOperationException("The battle should draw the acting member's marker over the member while its message shows.");
             await Capture(Path.Combine(outDir, "saga-live-3-battle.png"), "Battle");
             // Shion's and KOS-MOS's turns, then the stock's Drone takes its own: its think code picks a technique and a
             // member of the party, so the party is hurt before the turn comes back.
             // The player reads the tutorial's messages through before choosing, as the longplay does.
             for (int read = 0; read < 12 && title.Session.Battle.Message != null; read++) { title.Session.Battle.Confirm(); await Frames(30); }
+            // With the message gone the marker stands over the acting member again (the longplay's 920 s).
+            if (!title.Session.Battle.ActingMarkerShown)
+                throw new InvalidOperationException("The battle should show the acting member's marker once its message has gone.");
             int before = title.Session.Battle.Party.Sum(member => member.Hp);
             // As in the longplay (924 s), Shion turns to Drone F and fires Firecracker, her second command.
             for (int turn = 0; turn < title.Session.Battle.Enemies.Count && title.Session.Battle.Enemies[title.Session.Battle.TargetIndex].Name != "Drone F"; turn++)
@@ -348,6 +359,19 @@ public partial class GameplayRender : Node
             await Capture(Path.Combine(outDir, "saga-live-4-poker.png"), "Poker");
             poker.Close();
             await Frames(2);
+
+            // 9. The next story battle (stage 9002), the one the scene SCE010B01 jumps to on the map it sets (the
+            // location 40, MC_VOK25, the dark room the longplay's battle at 3243 s is fought in): its Drones, the
+            // green label of the one under the cursor, and the command list over the room.
+            title.Field.State.SetLocation(40);
+            title.Field.State.SaveTo(title.Session.SaveSlotPath(1), 9002, 0);
+            if (!title.Session.LoadGame(1)) throw new InvalidOperationException("Failed to load Place 9002.");
+            for (int wait = 0; wait < 240 && !title.Session.Battle.Active; wait++) await Frames(1);
+            if (!title.Session.Battle.Active) throw new InvalidOperationException("Place 9002 did not start BattleEncounter.");
+            // The units enter (286 frames) and the heading plays out (240 frames), as in the tutorial's battle.
+            await Frames(286 + 240);
+            GD.Print($"Battle 9002: {title.Session.Battle.Enemies.Count} enemies ({string.Join(", ", title.Session.Battle.Enemies.Select(e => e.Name))}), acting member {title.Session.Battle.Acting?.CharacterId}");
+            await Capture(Path.Combine(outDir, "saga-live-3e-battle9002.png"), "Battle9002");
 
             // Clean up temp save
             if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));

@@ -211,6 +211,51 @@ public sealed class SceneStageState
         /// so the level is carried and not acted on.
         /// </summary>
         public int RenderLevel { get; init; }
+
+        /// <summary>
+        /// The filter the character is drawn with (<c>Chr.setFilter</c>, 0x300250): the number 2 is the retail's own
+        /// Gunosys filter (the object at 0x30b8c0) and the number 3 its Stealth filter (0x30b918); zero when the
+        /// character is drawn whole.
+        /// </summary>
+        public int Filter { get; init; }
+
+        /// <summary>
+        /// The filter's four numbers (<c>Chr.setFilterParam</c>, 0x300368): the retail writes the first four numbers
+        /// of the array the script gives into the character, at 0x9c0 to 0x9cc of its own block. The first of them is
+        /// the transparency the character is drawn by.
+        /// </summary>
+        public Vector4 FilterParams { get; init; } = new Vector4(1f, 0f, 0f, 0f);
+
+        /// <summary>
+        /// The retail's own flags of the character's shape (<c>Chr.setSymmetryY</c>, 0x300468, and
+        /// <c>Chr.ignoreShape</c>, 0x301380): the symmetry about its middle (the bit 0x10) and the ignored shape
+        /// (0x400) of the word at 0x9a0 of the character's own block.
+        /// </summary>
+        public int ShapeFlags { get; init; }
+
+        /// <summary>
+        /// The two numbers the character's hair is stopped with (<c>Chr.hairStop</c>, 0x301010): the retail writes
+        /// them into the character's own hair words, at 0x754 and 0x758 of its block.
+        /// </summary>
+        public (int First, int Second) HairStop { get; init; }
+
+        /// <summary>
+        /// The offset the character's place in the drawing order is moved by (<c>Chr.setSortOffset</c>, 0x3004e8):
+        /// the retail keeps it in the character's own block, at 0x9e0 of it.
+        /// </summary>
+        public float SortOffset { get; init; }
+
+        /// <summary>
+        /// The scale the character's shadow is cut by (<c>Chr.shadow_clip_scale</c>, 0x300ed8): the retail keeps it
+        /// in the character's own block, at 0x670 of it.
+        /// </summary>
+        public float ShadowClipScale { get; init; }
+
+        /// <summary>
+        /// The hand the character holds its weapon with (<c>Chr.setHand</c>, 0x2fef50): the retail hands the number
+        /// to its own actor, which writes the hand into the model (ACT_setHand at 0x30b830).
+        /// </summary>
+        public int Hand { get; init; }
     }
 
     /// <summary>
@@ -518,19 +563,99 @@ public sealed class SceneStageState
             _motNoUpdate[call.This] = call.Ints[0] == 1;
         };
         natives["xeno/Chr.setCollision(Z)V"] = static (_, _) => { };
-        natives["xeno/Chr.setFilter(I)I"] = static (_, call) => call.Int = 0;
-        natives["xeno/Chr.setFilterParam([F)V"] = static (_, _) => { };
-        natives["xeno/Chr.setSymmetryY(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.hairStop(II)V"] = static (_, _) => { };
-        natives["xeno/Chr.setHand(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.setSortOffset(F)V"] = static (_, _) => { };
+        // The filter a character is drawn with (the retail's Java_xeno_Chr_setFilter__I, 0x300250): the retail's
+        // characters keep their flags in the word at the start of their own block, and the filter clears their bit
+        // 0x800 of it. The number 2 is the retail's own Gunosys filter (the object at 0x30b8c0) and the number 3 its
+        // Stealth filter (0x30b918); the number 0 takes the filter away and the number 1 keeps the one the character
+        // has. The retail answers -1 for the numbers 0 and 1 and 4 for the numbers 2 and 3.
+        natives["xeno/Chr.setFilter(I)I"] = (_, call) =>
+        {
+            string actor = ActorOf(call.This);
+            if (actor.Length == 0) { call.Int = 0; return; }
+            // The retail clears the bit 0x800 of the character's flags, whatever number the filter is given.
+            ClearFilterFlag(call.This);
+            switch (call.Ints[0])
+            {
+                case 0: SetFilter(actor, 0); call.Int = -1; break;
+                case 1: call.Int = -1; break;
+                case 2: SetFilter(actor, 2); call.Int = 4; break;
+                case 3: SetFilter(actor, 3); call.Int = 4; break;
+            }
+        };
+        // The filter's four numbers (the retail's Java_xeno_Chr_setFilterParam__aF, 0x300368): the retail writes the
+        // first four numbers of the array the script gives into the character, at 0x9c0 to 0x9cc of its own block,
+        // and the first of them is the transparency the character is drawn by.
+        natives["xeno/Chr.setFilterParam([F)V"] = (_, call) =>
+        {
+            string actor = ActorOf(call.This);
+            if (actor.Length == 0 || call.References[0] is not float[] numbers) return;
+            SetFilterParams(actor, numbers);
+        };
+        // The retail's own flags of a character's shape: the symmetry about its middle (the bit 0x10 of the word
+        // at 0x9a0 of the character's own block) and the ignored shape (0x400). The retail's setSymmetryY
+        // (Java_xeno_Chr_setSymmetryY__I, 0x300468) and its ignoreShape (Java_xeno_Chr_ignoreShape__I, 0x301380)
+        // set the bit and clear it when they are given zero.
+        natives["xeno/Chr.setSymmetryY(I)V"] = (_, call) => Words(call.This, character => character with
+        {
+            ShapeFlags = call.Ints[0] != 0 ? character.ShapeFlags | 0x10 : character.ShapeFlags & ~0x10
+        });
+        natives["xeno/Chr.ignoreShape(I)V"] = (_, call) => Words(call.This, character => character with
+        {
+            ShapeFlags = call.Ints[0] != 0 ? character.ShapeFlags | 0x400 : character.ShapeFlags & ~0x400
+        });
+        // The two numbers the character's hair is stopped with (Java_xeno_Chr_hairStop__II, 0x301010): the retail
+        // writes them into the character's own hair words, at 0x754 and 0x758 of its block.
+        natives["xeno/Chr.hairStop(II)V"] = (_, call) => Words(call.This, character => character with
+        {
+            HairStop = (call.Ints[0], call.Ints[1])
+        });
+        // The offset the character's place in the drawing order is moved by (Java_xeno_Chr_setSortOffset__F, 0x3004e8):
+        // the retail keeps it in the character's own block, at 0x9e0 of it.
+        natives["xeno/Chr.setSortOffset(F)V"] = (_, call) => Words(call.This, character => character with
+        {
+            SortOffset = call.Floats[0]
+        });
+        // The scale the character's shadow is cut by (Java_xeno_Chr_shadow_clip_scale__F, 0x300ed8): the retail keeps
+        // it in the character's own block, at 0x670 of it.
+        natives["xeno/Chr.shadow_clip_scale(F)V"] = (_, call) => Words(call.This, character => character with
+        {
+            ShadowClipScale = call.Floats[0]
+        });
+        // The hand the character holds its weapon with (Java_xeno_Chr_setHand__I, 0x2fef50): the retail hands the
+        // number to its own actor, which writes the hand into the model (ACT_setHand at 0x30b830).
+        natives["xeno/Chr.setHand(I)V"] = (_, call) => Words(call.This, character => character with
+        {
+            Hand = call.Ints[0]
+        });
+        // The retail's own setRotCNSParam (Java_xeno_Chr_setRotCNSParam__IFFFFF, 0x2ffcc8) looks its class field up
+        // and does nothing else, so the game does nothing with it either.
         natives["xeno/Chr.setRotCNSParam(IFFFFF)V"] = static (_, _) => { };
         natives["xeno/Chr.rotCNS(IFFF)V"] = (_, call) => FacePoint(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
         natives["xeno/Unit.setShadow(II)V"] = static (_, _) => { };
         natives["xeno/Unit.shadow_map_id(I)V"] = static (_, _) => { };
-        natives["xeno/Unit.setFilter(I)I"] = static (_, call) => call.Int = 0;
-        natives["xeno/Unit.setFilterParam([F)V"] = static (_, _) => { };
+        // The same filter for a unit (the retail's Java_xeno_Unit_setFilter__I, 0x304928): the retail keeps the
+        // filter of a unit in its own block, at 0x2e8 of it, where the number 2 is the Gunosys filter and the number
+        // 3 the Stealth one; any other number takes the filter away. The retail answers 3 for the number 2 and 4 for
+        // the number 3.
+        natives["xeno/Unit.setFilter(I)I"] = (_, call) =>
+        {
+            string actor = ActorOf(call.This);
+            if (actor.Length == 0) { call.Int = 0; return; }
+            switch (call.Ints[0])
+            {
+                case 2: SetFilter(actor, 2); call.Int = 3; break;
+                case 3: SetFilter(actor, 3); call.Int = 4; break;
+                default: SetFilter(actor, 0); break;
+            }
+        };
+        // The filter's four numbers for a unit (the retail's Java_xeno_Unit_setFilterParam__aF, 0x3049d0): the retail
+        // copies them into the unit's own block, at 0x2f0 of it, in the order the array holds them.
+        natives["xeno/Unit.setFilterParam([F)V"] = (_, call) =>
+        {
+            string actor = ActorOf(call.This);
+            if (actor.Length == 0 || call.References[0] is not float[] numbers) return;
+            SetFilterParams(actor, numbers);
+        };
         natives["xeno/Unit.setMonitorPrio(I)V"] = static (_, _) => { };
         natives["xeno/Unit.setAxis(FFFF)V"] = (_, call) =>
         {
@@ -1454,6 +1579,80 @@ public sealed class SceneStageState
             _characters[index] = _characters[index] with { Position = position, Rotation = rotation, Scale = scale, Visible = visible };
             return;
         }
+    }
+
+    /// <summary>
+    /// <summary>
+    /// Writes a character's own words back into the stage's own list of them.
+    /// </summary>
+    /// <param name="character">The character the script keeps.</param>
+    /// <param name="words">The words the character is given.</param>
+    private void Words(object? character, Func<Character, Character> words)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        for (int index = 0; index < _characters.Count; index++)
+        {
+            if (_characters[index].Actor != actor) continue;
+            _characters[index] = words(_characters[index]);
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Gives the character the filter the retail draws it with, and draws it that way.
+    /// </summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="filter">The retail's own filter: its Gunosys one or its Stealth one, or none at all.</param>
+    private void SetFilter(string actor, int filter)
+    {
+        int index = _characters.FindIndex(entry => entry.Actor == actor);
+        if (index < 0) return;
+        _characters[index] = _characters[index] with { Filter = filter };
+        DrawFilter(actor, _characters[index]);
+    }
+
+    /// <summary>
+    /// Gives the character the four numbers its filter is drawn by, and draws it with them.
+    /// </summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="numbers">The numbers the script gives.</param>
+    private void SetFilterParams(string actor, float[] numbers)
+    {
+        int index = _characters.FindIndex(entry => entry.Actor == actor);
+        if (index < 0) return;
+        _characters[index] = _characters[index] with
+        {
+            FilterParams = new Vector4(
+                numbers.Length > 0 ? numbers[0] : 0f, numbers.Length > 1 ? numbers[1] : 0f,
+                numbers.Length > 2 ? numbers[2] : 0f, numbers.Length > 3 ? numbers[3] : 0f)
+        };
+        DrawFilter(actor, _characters[index]);
+    }
+
+    /// <summary>
+    /// Clears the bit 0x800 of the flags the character holds, which the retail's own filter clears when it is given.
+    /// </summary>
+    /// <param name="character">The character the script keeps.</param>
+    private void ClearFilterFlag(object? character)
+    {
+        if (character != null && _flags.TryGetValue(character, out int flags)) _flags[character] = flags & ~0x800;
+    }
+
+    /// <summary>
+    /// Draws a character with the filter the retail draws it with. The retail's model draws each of its materials by
+    /// the transparency the script gave the character (nmlPacketAddBlockMaterial multiplies the material's own alpha
+    /// by it), so a character the script gave a transparency of 0.24 is drawn a quarter as strong as it would be, and
+    /// one the script gave no filter to is drawn whole.
+    /// </summary>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    /// <param name="character">The character the script keeps.</param>
+    private void DrawFilter(string actor, Character character)
+    {
+        float alpha = character.Filter == 0 ? 1f : Math.Clamp(character.FilterParams.X, 0f, 1f);
+        _portableField.SetActorColour(actor, new Vector4(1f, 1f, 1f, alpha));
+        // The face of a character is a model of its own, and the retail draws it with the same filter.
+        if (_faces.TryGetValue(actor, out var face)) _portableField.SetActorColour(face.Actor, new Vector4(1f, 1f, 1f, alpha));
     }
 
     /// <summary>

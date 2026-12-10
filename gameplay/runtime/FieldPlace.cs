@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+using System;
 using System.Collections.Generic;
 
 namespace Wol.Games.Saga.Runtime;
@@ -45,9 +46,20 @@ public sealed class FieldPlace
     /// <summary>The sound set each enemy of the place plays from (its <c>enese</c>), by the name the installation holds the enemy's model under.</summary>
     public IReadOnlyDictionary<string, string> EnemySounds { get; }
 
+    /// <summary>
+    /// The music the place loads (its <c>loadsmd</c>), in the order the file names them: the slot a script's
+    /// <c>Sound.sequencePlay</c> names is the number of the music in this list. A music the file skips is not loaded.
+    /// </summary>
+    public IReadOnlyList<PlaceMusicTrack> Music { get; }
+
+    /// <summary>The sound sets the place loads (its <c>loadse</c>), among which the one its music plays from.</summary>
+    public IReadOnlyList<string> SoundSets { get; }
+
     public FieldPlace(int id, string map, string stage, IReadOnlyList<string> actors, IReadOnlyDictionary<string, string> faces, IReadOnlyDictionary<int, string> motions, string enemies, IReadOnlyList<string> movies,
-        IReadOnlyDictionary<string, string>? enemySounds = null)
+        IReadOnlyDictionary<string, string>? enemySounds = null, IReadOnlyList<PlaceMusicTrack>? music = null, IReadOnlyList<string>? soundSets = null)
     {
+        Music = music ?? Array.Empty<PlaceMusicTrack>();
+        SoundSets = soundSets ?? Array.Empty<string>();
         EnemySounds = enemySounds ?? new Dictionary<string, string>();
         Movies = movies;
         Enemies = enemies;
@@ -59,3 +71,9 @@ public sealed class FieldPlace
         Faces = faces;
     }
 }
+
+/// <summary>
+/// One of the place's music sequences: the name the retail's file gives it, and whether it plays as the place is
+/// shown (the file's plus sign).
+/// </summary>
+public sealed record PlaceMusicTrack(string Name, bool Plays);

@@ -83,11 +83,12 @@ public sealed class FieldMapState
     private const float FollowFocusHeight = 1.2f;
 
     /// <summary>
-    /// The retail's message window, the battle's own (WindowDX): unedged, its lines taking turns dark and light on the
-    /// 224-line screen, mixed with the scene under it in the values the PS2 shows, a tenth of the scene showing through.
-    /// Over the tutorial room's white floor the longplay's reads (67, 87, 115) on average (809 s).
+    /// The retail's message window: unedged, its lines taking turns dark and light on the 224-line screen, mixed with
+    /// the scene under it in the values the PS2 shows. The longplay's reads (63, 81, 106) on its darker lines over the
+    /// tutorial room's white floor (815 s), (43, 60, 91) over the battle's grey ground (900 s) and (43, 55, 76) over
+    /// the Elsa's cabin (22800 s): a fill of (23, 43, 73) four fifths opaque, with the lighter lines (37, 56, 90).
     /// </summary>
-    private static readonly Rgba32 WindowFill = new(24, 47, 81, 230), WindowLines = new(54, 75, 108, 230);
+    private static readonly Rgba32 WindowFill = new(23, 43, 73, 204), WindowLines = new(37, 56, 90, 204);
 
     private readonly List<Actor> _actors = new();
     private readonly List<int> _missing = new();
@@ -222,6 +223,9 @@ public sealed class FieldMapState
     /// <summary>The number the engine knows the player by: the actor the game puts under the player's control.</summary>
     private int _playerId = -1;
 
+    /// <summary>The script's own object for the player, as the script made it the player.</summary>
+    private object? _playerPeer;
+
     /// <summary>The stage script's own camera: where it stands, how it is turned, how much it sees and how near it looks.</summary>
     private Vector3 _cameraTurn, _cameraPlace, _cameraView;
     private float _cameraFov = 60f, _cameraRoll, _cameraNear = 0.05f, _cameraFar = 10000f;
@@ -264,6 +268,8 @@ public sealed class FieldMapState
     private IScreenOverlay? _overlay;
     private Func<string, RasterImage>? _loadImage;
     private Func<IAudioHost>? _audioProvider;
+    private Func<IPs2IopAudioSandbox>? _sandboxProvider;
+    private RetailMusic? _music;
     private bool _visible = true;
 
     /// <summary>An effect of the field: where it stands, how it is turned, how big it is and the flags the retail keeps.</summary>
@@ -453,6 +459,14 @@ public sealed class FieldMapState
     /// <summary>The window the field's script has opened, with the message it shows.</summary>
     public FieldWindow? Window { get; private set; }
 
+    /// <summary>
+    /// The colours of the retail's message window: the fill of its box and the lighter lines that take turns with it
+    /// on the 224-line screen. The box is mixed with the scene under it, so the colour it shows depends on what lies
+    /// behind it: the longplay's tutorial window over the white floor (815 s) and its window over the Elsa's cabin
+    /// (22800 s) are the readings the game holds to.
+    /// </summary>
+    public static (Rgba32 Fill, Rgba32 Lines) WindowColours => (WindowFill, WindowLines);
+
     /// <summary>The menu the field's script has opened, with the choices it offers.</summary>
     public FieldMenu? Menu { get; private set; }
 
@@ -501,6 +515,13 @@ public sealed class FieldMapState
     public Actor? Player { get; private set; }
 
     /// <summary>
+    /// The player's own character: the state the retail's scripts give it. The retail's <c>Chr.setPlayer</c>
+    /// (0x2fcd48) creates the player's character with the model of the character that leads the party, so the calls
+    /// the scripts make on the player reach it; the field draws the player through the engine.
+    /// </summary>
+    public FieldActor PlayerCharacter { get; private set; } = new();
+
+    /// <summary>
     /// The character that leads the party when the game has named none: the retail's first character, Shion. The
     /// retail's field player is drawn with the model of the character that leads the party, and the stage scripts
     /// name the leader as the game goes on.
@@ -518,7 +539,8 @@ public sealed class FieldMapState
         IPortableFieldPresentation portableField,
         IScreenOverlay? overlay,
         Func<string, RasterImage> loadImage,
-        Func<IAudioHost>? audioProvider = null)
+        Func<IAudioHost>? audioProvider = null,
+        Func<IPs2IopAudioSandbox>? sandboxProvider = null)
     {
         // A field's script that jumps to another field leaves its picture to dissolve into the next (MapChangeFadeSet,
         // which command_loadmap calls unless an event scene has just ended); a jump to an event does not.
@@ -529,6 +551,7 @@ public sealed class FieldMapState
         _overlay = overlay;
         _radarPictures = false;
         _audioProvider = audioProvider;
+        _sandboxProvider = sandboxProvider;
         RunPlace(catalog, place, entrance);
         var found = Place ?? throw new InvalidOperationException($"The place {place} is not installed.");
 
@@ -2760,6 +2783,7 @@ public sealed class FieldMapState
         AdvanceEnemies(delta);
         ApplyShadows();
         UpdateRadar();
+        _music?.Update(delta);
     }
 
     private IAudioHost? _audio;
@@ -4733,6 +4757,9 @@ public sealed class FieldMapState
     /// <summary>Interaction radii on the field for <c>Chr.talkto</c> and <c>Chr.touchto</c>.</summary>
     public const float TalkDistance = 2.5f, TouchDistance = 1.2f;
 
+    /// <summary>The actors the place's script made: one for each of its own objects that holds one.</summary>
+    public IReadOnlyList<FieldActor> ScriptActors => _cast.Values.ToList();
+
     /// <summary>The actors the stage script bound a <c>Chr.talkto</c> handler to.</summary>
     public IReadOnlyList<FieldActor> TalkActors => _cast.Values.Where(actor => actor.TalkHandler.Length > 0).ToList();
 
@@ -5077,6 +5104,15 @@ public sealed class FieldMapState
         var found = catalog.Place(place) ?? throw new InvalidOperationException($"The place {place} is not installed.");
         Place = found;
         _catalog = catalog;
+        // The place's music: the retail plays the music its file marks with a plus sign as the place is shown, and the
+        // driver's own loop keeps it playing for as long as the place is shown.
+        _music?.Dispose();
+        _music = null;
+        if (found.Music.Count > 0 && _sandboxProvider != null)
+        {
+            _audio ??= _audioProvider?.Invoke();
+            if (_audio != null) _music = new RetailMusic(_sandboxProvider(), catalog, found.Music, found.SoundSets, _audio);
+        }
         State.Techs ??= catalog.TechTable();
         State.TechniqueTexts ??= catalog.TechniqueTexts();
         State.Units ??= catalog.Units();
@@ -5358,6 +5394,24 @@ public sealed class FieldMapState
             if (_effects.Remove(key, out var effect)) Undraw(effect);
     }
 
+    /// <summary>
+    /// Advances the field's effects the number of frames the script names, as the retail's progressEffect does
+    /// (sefProgressEffect at 0x2e7198 runs the effect scheduler once for each of the frames it is given). The places
+    /// use it to have a light or a glow stand whole at once: the balcony at place 230 shows eight of them and asks for
+    /// 150 frames, and their tracks grow over their first sixty, so the retail's lights are full size when the place
+    /// goes on.
+    /// </summary>
+    private void ProgressEffects(int frames)
+    {
+        if (frames <= 0) return;
+        foreach (var effect in _effects.Values)
+            for (int frame = 0; frame < frames; frame++)
+                effect.Sim.Step();
+    }
+
+    /// <summary>The frames the field's effects have run, the ones the scripts named by progressEffect.</summary>
+    public IReadOnlyList<int> EffectFrames => _effects.Values.Select(effect => effect.Sim.Frames).ToArray();
+
     private void StepEffects()
     {
         if (_portableField == null || _catalog == null) return;
@@ -5510,6 +5564,8 @@ public sealed class FieldMapState
         _loaded.Clear();
         _offRadar.Clear();
         _cast.Clear();
+        _playerPeer = null;
+        PlayerCharacter = new FieldActor();
         _touching.Clear();
         _splines.Clear();
         _cameraTransMove = null;
@@ -5593,7 +5649,15 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.getEntrance()I"] = (_, call) => call.Int = _entrance,
             // The stage script decides when the player has the control of its own actor.
             ["xeno/util/Runtime.setPlayerControl(Z)V"] = (_, call) => SetPlayerControl(call.Ints[0] != 0),
-            ["xeno/Chr.setPlayer()V"] = (scene, call) => { if (call.This is ScriptObject player) scene.Player = player; },
+            // The player is the character the script makes the player: the retail's own setPlayer creates it with
+            // the model of the character that leads the party, and the calls the scripts make on it reach it.
+            ["xeno/Chr.setPlayer()V"] = (scene, call) =>
+            {
+                if (call.This is not ScriptObject player) return;
+                scene.Player = player;
+                _playerPeer = player;
+                PlayerCharacter = new FieldActor();
+            },
             // Map visibility: negative hides/shows the whole map, non-negative toggles a map surface group (0x3051f8).
             ["xeno/Stage.setVisible(IZ)V"] = (_, call) => SetStageVisible(call.Ints[0], call.Ints[1] != 0),
             // The field's window: the message it shows, the key it waits for and the signal the player gives it.
@@ -5684,11 +5748,42 @@ public sealed class FieldMapState
             // The retail's own flags the field has no use for: the field's actors are drawn whole.
             ["xeno/Chr.setID(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Id = call.Ints[0]; },
             ["xeno/Chr.setCollision(Z)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Collision = call.Ints[0] != 0; },
-            ["xeno/Chr.setFilter(I)I"] = static (_, call) => call.Int = 0,
-            ["xeno/Chr.setFilterParam([F)V"] = static (_, _) => { },
+            // The filter a character is drawn with (the retail's Java_xeno_Chr_setFilter__I, 0x300250): the retail's
+            // characters keep their flags in the word at the start of their own block, and the filter clears their
+            // bit 0x800 of it, whatever number it is given. The filter itself is one of the two functions the retail's
+            // drawing calls (ACT_filterGuno at 0x30b8c0 for the number 2 and ACT_filterStealth at 0x30b918 for the
+            // number 3); the number 0 takes the filter away and the number 1 keeps the one the character has. The
+            // retail answers -1 for the numbers 0 and 1 and 4 for the numbers 2 and 3, and leaves its answer alone for
+            // any other number. The field's characters are drawn whole, so the game carries the filter and clears
+            // the bit as the retail does.
+            ["xeno/Chr.setFilter(I)I"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor) { call.Int = 0; return; }
+                actor.Flags &= ~0x800;
+                switch (call.Ints[0])
+                {
+                    case 0: actor.Filter = 0; call.Int = -1; break;
+                    case 1: call.Int = -1; break;
+                    case 2: actor.Filter = 2; call.Int = 4; break;
+                    case 3: actor.Filter = 3; call.Int = 4; break;
+                }
+            },
+            // The filter's four numbers (Java_xeno_Chr_setFilterParam__aF, 0x300368): the retail writes the first four
+            // numbers of the array the script gives into the character, at 0x9c0 to 0x9cc of its own block.
+            ["xeno/Chr.setFilterParam([F)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor || call.References[0] is not float[] numbers) return;
+                actor.FilterParams = new Vector4(
+                    numbers.Length > 0 ? numbers[0] : 0f, numbers.Length > 1 ? numbers[1] : 0f,
+                    numbers.Length > 2 ? numbers[2] : 0f, numbers.Length > 3 ? numbers[3] : 0f);
+            },
             ["xeno/Chr.setFlags(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Flags = call.Ints[0]; },
             ["xeno/Chr.setHand(I)V"] = static (_, _) => { },
-            ["xeno/Chr.setSortOffset(F)V"] = static (_, _) => { },
+            // The offset the character's place in the drawing order is moved by (Java_xeno_Chr_setSortOffset__F,
+            // 0x3004e8): the retail keeps it in the character's own block, at 0x9e0 of it. The engine draws the field
+            // with a depth buffer, so the order it keeps makes no picture of its own, and the game carries the
+            // offset.
+            ["xeno/Chr.setSortOffset(F)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.SortOffset = call.Floats[0]; },
             ["xeno/Chr.setSymmetryY(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.SymmetryY = call.Ints[0] != 0; },
             ["xeno/Chr.setShadow(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] != 0; },
             ["xeno/Chr.shadow_map_id(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] >= 0; },
@@ -5726,7 +5821,10 @@ public sealed class FieldMapState
             ["xeno/Unit.setMonitorPrio(I)V"] = static (_, _) => { },
             ["xeno/Unit.setPivot(FFF)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Pivot = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); },
             ["xeno/Unit.setShadow(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] != 0; },
-            ["xeno/Unit.setSortOffset(F)V"] = static (_, _) => { },
+            // The same offset for a unit (Java_xeno_Unit_setSortOffset__F, 0x304bf8): the retail keeps it in the
+            // unit's own block, at 0x2ec of it, and cuts the number it is given to a whole number first (cvt.w.s),
+            // so the field's four calls, which give 1e10, keep 1410065408.
+            ["xeno/Unit.setSortOffset(F)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.SortOffset = (int)(uint)(long)call.Floats[0]; },
             ["xeno/Unit.shadow_map_id(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] >= 0; },
             ["xeno/Unit.rotX(IFZ)V"] = (_, call) => RotateAxis(call.This, 0, call.Floats[0], call.Ints[1] != 0),
             ["xeno/Unit.rotY(IFZ)V"] = (_, call) => RotateAxis(call.This, 1, call.Floats[0], call.Ints[1] != 0),
@@ -5743,15 +5841,30 @@ public sealed class FieldMapState
             ["xeno/Chr.renderCommand(I)V"] = (_, call) => Level(call.This, call.Ints[0]),
             ["xeno/Chr.talkto(Ljava/lang/String;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.TalkHandler = call.References[0] as string ?? ""; },
             ["xeno/Chr.touchto(Ljava/lang/String;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.TouchHandler = call.References[0] as string ?? ""; },
-            ["xeno/Chr.hairStop(II)V"] = static (_, _) => { },
+            // The character's hair (Java_xeno_Chr_hairStop__II, 0x301010): the retail writes the two numbers into
+            // the character's own hair words, at 0x754 and 0x758 of its block. The field's characters are drawn whole,
+            // their hair with the model, so the game carries the numbers.
+            ["xeno/Chr.hairStop(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.HairStop = (call.Ints[0], call.Ints[1]); },
             ["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { },
             ["xeno/Chr.dispRadar(Z)V"] = (_, call) =>
             {
                 if (ActorOf(call.This) is not { } actor) return;
                 if (call.Ints[0] != 0) _offRadar.Remove(actor); else _offRadar.Add(actor);
             },
-            ["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = static (_, _) => { },
-            ["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = static (_, call) => call.Reference = null,
+            // The peer that holds the model's a character is drawn with (Java_xeno_Chr_setPeer__Ljava_lang_Object_,
+            // 0x3008f0): the retail writes the peer into the character's own peer field and the character into the
+            // peer's own field at 0x4c0. The field's scripts make a character for each of the map's own units, bind
+            // it to that unit's model and give it the unit's own place and turn; the field draws each of the map's
+            // units with its own model where the map holds it, so the binding leaves the picture as it is.
+            ["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor || call.References[0] is not { } peer) return;
+                actor.Peer = ActorOf(peer) ?? actor;
+            },
+            // The peer of a character's child (Java_xeno_Chr_childGetPeer__II, 0x300838): the retail answers with the
+            // child that holds a model, and only when the first number is 0x1000000; it answers nothing otherwise.
+            // The field's characters hold their own model.
+            ["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = (_, call) => call.Reference = call.Ints[0] == 0x1000000 ? call.This : null,
             ["xeno/Stage.renderCommand(I)V"] = (_, call) => RenderLevel = call.Ints[0],
             ["xeno/Stage.clrBackBuffer()V"] = static (_, _) => { },
             ["xeno/Stage.setEffectRender(I)V"] = (_, call) => SetEffectRender(call.Ints[0] != 0),
@@ -5865,7 +5978,7 @@ public sealed class FieldMapState
             ["xeno/util/Runtime.setDefocus(II[I)V"] = (_, call) => Defocus?.Set(call.Ints[0], call.Ints[1], call.References[0] as int[]),
             ["xeno/util/Runtime.setDefocusQuick(IIII)V"] = (_, call) => Defocus?.Quick(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]),
             ["xeno/util/Runtime.setDefocusParam(III)V"] = (_, call) => Defocus?.Number(call.Ints[0], call.Ints[1], call.Ints[2]),
-            ["xeno/util/Runtime.progressEffect(I)V"] = static (_, _) => { },
+            ["xeno/util/Runtime.progressEffect(I)V"] = (_, call) => ProgressEffects(call.Ints[0]),
             ["xeno/util/Runtime.mpeg2AfterCrossFade(I)V"] = static (_, _) => { },
             ["xeno/util/Runtime.CaptureEnd()V"] = static (_, _) => { },
             ["xeno/util/Runtime.disable(I)V"] = (_, call) => State.Disable(call.Ints[0]),
@@ -5941,6 +6054,11 @@ public sealed class FieldMapState
             ["xeno/Sound.streamPlay(IIII)V"] = (_, call) => PlayVoiceStream(call.Ints[0], call.Ints[1]),
             // The short form gives the stream and its rate, at full volume and centred: SCE01002 voices its scene so.
             ["xeno/Sound.streamPlay(II)V"] = (_, call) => PlayVoiceStream(call.Ints[0], call.Ints[1]),
+            // The place's music: a slot the retail's file names, and the volume or the fade the script asks for.
+            ["xeno/Sound.sequencePlay(II)V"] = (_, call) => _music?.Play(call.Ints[0], call.Ints[1]),
+            ["xeno/Sound.sequenceStop(II)V"] = (_, call) => _music?.Stop(call.Ints[0], call.Ints[1]),
+            ["xeno/Sound.sequencePlay(I)V"] = (_, call) => _music?.Play(call.Ints[0], 127),
+            ["xeno/Sound.sequenceStop(I)V"] = (_, call) => _music?.Stop(call.Ints[0], 0),
             ["xeno/Movie.init(I)V"] = (_, call) => { FieldMovieId = call.Ints[0]; FieldMovieFrames = 0; },
             ["xeno/Movie.update()V"] = (_, _) => { if (FieldMovieId >= 0) FieldMovieFrames++; },
             ["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/PlayControl")),
@@ -5957,6 +6075,14 @@ public sealed class FieldMapState
             // The flags the script gives the actor, the way it looks and the path it is started by.
             ["xeno/Chr.setFlags(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Flags = call.Ints[0]; },
             ["xeno/Chr.getFlags()I"] = (_, call) => call.Int = ActorOf(call)?.Flags ?? 0,
+            // The retail's own flags of the character: the edge fall (its bit 0x8) and the elevator mode (its bit
+            // 0x20) of the character's own word of flags, the halfword at 0x4d0 of the character (0x2ffdf8 and
+            // 0x3000a8). The retail's field carries the two bits and acts on neither: the word is written by the
+            // player's and the NPCs' own steps, which keep its bit 0x2 and clear its bits 0x1, and it is read in one
+            // place only, the aim map's unit look check, where the elevator bit's own write is overwritten before
+            // the check is made.
+            ["xeno/Chr.setEdgeFall(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.EdgeFall = call.Ints[0] != 0; },
+            ["xeno/Chr.setElevatorMode(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ElevatorMode = call.Ints[0] != 0; },
             ["xeno/Chr.look_default()V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Gaze.Target = GazeTarget.Default; },
             ["xeno/Chr.look_char(Ljava/lang/Object;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) { actor.Gaze.Target = GazeTarget.Character; actor.Gaze.Object = call.References[0]; } },
             ["xeno/Chr.look_unit(Ljava/lang/Object;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) { actor.Gaze.Target = GazeTarget.Unit; actor.Gaze.Object = call.References[0]; } },
@@ -6314,13 +6440,14 @@ public sealed class FieldMapState
     /// The actor a native addresses, as the script's own object holds it: the state the script gives the actor.
     /// </summary>
     /// <param name="call">The native's call.</param>
-    private FieldActor? ActorOf(NativeCall call) => call.This is { } peer && _cast.TryGetValue(peer, out var actor) ? actor : null;
+    private FieldActor? ActorOf(NativeCall call) => ActorOf(call.This);
 
     /// <summary>
     /// The actor a native addresses by the script's own object, which the native names as its argument.
     /// </summary>
     /// <param name="peer">The script's own object for the actor.</param>
-    private FieldActor? ActorOf(object? peer) => peer is { } held && _cast.TryGetValue(held, out var actor) ? actor : null;
+    private FieldActor? ActorOf(object? peer) => peer is { } held && _cast.TryGetValue(held, out var actor) ? actor
+        : peer is { } player && ReferenceEquals(player, _playerPeer) ? PlayerCharacter : null;
 
     /// <summary>
     /// Puts the actor where the script's own fields say it stands, as the retail's own setter does.
@@ -6452,6 +6579,8 @@ public sealed class FieldMapState
     public void StopAudio()
     {
         _audio?.StopAll();
+        _music?.Dispose();
+        _music = null;
     }
 
     /// <summary>

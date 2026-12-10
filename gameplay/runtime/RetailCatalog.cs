@@ -101,7 +101,18 @@ public sealed class RetailCatalog : IDisposable
                 var enemySounds = new Dictionary<string, string>(StringComparer.Ordinal);
                 if (entry["enemy_sounds"] is JsonNode sets)
                     foreach (var (model, set) in sets.AsObject()) enemySounds[model] = set!.GetValue<string>();
-                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "", movies, enemySounds);
+                // The place's music, in the order the retail's file names it, and the sound sets its music plays with.
+                var music = new List<PlaceMusicTrack>();
+                if (entry["music"] is JsonNode listedMusic)
+                    foreach (var track in listedMusic.AsArray())
+                    {
+                        var fields = track!.AsObject();
+                        music.Add(new PlaceMusicTrack((string)fields["name"]!, (bool?)fields["plays"] ?? false));
+                    }
+                var soundSets = new List<string>();
+                if (entry["sound_sets"] is JsonNode loadedSets)
+                    foreach (var set in loadedSets.AsArray()) soundSets.Add(set!.GetValue<string>()!);
+                loaded[number] = new FieldPlace(number, (string)entry["map"]!, (string)entry["stage"]!, actors, faces, motions, (string?)entry["enemies"] ?? "", movies, enemySounds, music, soundSets);
             }
             Places = loaded;
 
@@ -185,6 +196,27 @@ public sealed class RetailCatalog : IDisposable
     }
 
     private readonly Dictionary<string, byte[]> _battleSounds = new();
+
+    /// <summary>The music sequence <paramref name="name"/> as the disc holds it; empty when the installation holds none.</summary>
+    public byte[] MusicSequence(string name) => InstalledBytes(Installation.PlaceMusic.SequenceAsset(name));
+
+    /// <summary>The sound set <paramref name="name"/> as the disc holds it; empty when the installation holds none.</summary>
+    public byte[] SoundSet(string name) => InstalledBytes(Installation.PlaceMusic.BankAsset(name));
+
+    /// <summary>Sony's <c>LIBSD.IRX</c>, the driver's own sound module.</summary>
+    public byte[] Libsd() => InstalledBytes(Installation.PlaceMusic.LibsdAsset);
+
+    /// <summary>Square's <c>SSD.IRX</c>, the driver's own sequence driver.</summary>
+    public byte[] Ssd() => InstalledBytes(Installation.PlaceMusic.SsdAsset);
+
+    private readonly Dictionary<string, byte[]> _installedBytes = new(StringComparer.Ordinal);
+
+    private byte[] InstalledBytes(string asset)
+    {
+        if (!_assets.ContainsKey(asset)) return Array.Empty<byte>();
+        if (!_installedBytes.TryGetValue(asset, out byte[]? bytes)) _installedBytes[asset] = bytes = File.ReadAllBytes(Asset(asset));
+        return bytes;
+    }
 
     /// <summary>Resolves an installed asset, rejecting it unless its SHA-256 digest matches the manifest.</summary>
     public string Asset(string name)

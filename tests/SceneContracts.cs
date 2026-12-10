@@ -131,6 +131,87 @@ public partial class SceneContracts : Node
                 throw new InvalidOperationException($"A character should keep the render level the script gives it, not {drawn?.RenderLevel.ToString() ?? "none"}.");
             GD.Print("SCENE_CONTRACTS_OK: the stage and a character keep the render level the script gives them");
 
+            // The filter a character is drawn with: the retail's own Gunosys filter (the number 2) and its Stealth one
+            // (the number 3) are the two filters its drawing holds, and the filter clears the character's bit 0x800 of
+            // its flags. The retail answers -1 for the numbers 0 and 1 and 4 for the numbers 2 and 3.
+            var setFilter = natives["xeno/Chr.setFilter(I)I"]!;
+            var setFilterParam = natives["xeno/Chr.setFilterParam([F)V"]!;
+            var setFlags = natives["xeno/Chr.setFlags(I)V"]!;
+            var getFlags = natives["xeno/Chr.getFlags()I"]!;
+            string filteredActor = stage.ActorOf(held);
+            if (filteredActor.Length == 0) throw new InvalidOperationException("The script turned no character to filter.");
+            var filterCall = new NativeCall { This = held };
+            filterCall.Ints[0] = 2;
+            setFilter(script, filterCall);
+            if (filterCall.Int != 4) throw new InvalidOperationException($"The retail's filter of a character answers 4 for the number 2, not {filterCall.Int}.");
+            var filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.Filter != 2)
+                throw new InvalidOperationException($"A character should keep the filter the script gives it, not {filtered?.Filter.ToString() ?? "none"}.");
+            // The filter clears the bit 0x800 of the character's flags.
+            var flagsCall = new NativeCall { This = held };
+            flagsCall.Ints[0] = 0x800;
+            setFlags(script, flagsCall);
+            filterCall.Ints[0] = 2;
+            setFilter(script, filterCall);
+            var flagsRead = new NativeCall { This = held };
+            getFlags(script, flagsRead);
+            if (flagsRead.Int != 0)
+                throw new InvalidOperationException($"The filter should clear the bit 0x800 of the character's flags, not leave {flagsRead.Int}.");
+            // The four numbers of the filter: the retail writes them into the character, and the first of them is the
+            // transparency the character is drawn by.
+            var paramCall = new NativeCall { This = held };
+            paramCall.References[0] = new float[] { 0.24f, 38f, 50f, 0.85f };
+            setFilterParam(script, paramCall);
+            filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.FilterParams != new System.Numerics.Vector4(0.24f, 38f, 50f, 0.85f))
+                throw new InvalidOperationException($"A character should keep the filter's four numbers the script gives it, not {filtered?.FilterParams.ToString() ?? "none"}.");
+            // The character is drawn by that transparency: the retail's model draws each of its materials by it, so a
+            // character the script gave a transparency of 0.24 is drawn a quarter as strong as it is whole.
+            var ghostCall = new NativeCall { This = held };
+            ghostCall.References[0] = new float[] { 0.24f, 0f, 0f, 0f };
+            setFilterParam(script, ghostCall);
+            float ghost = AlphaOf(field, filteredActor);
+            if (Math.Abs(ghost - 0.24f) > 0.001f)
+                throw new InvalidOperationException($"A character with the Gunosys filter should be drawn by the transparency 0.24, not by {ghost}.");
+            // The filter taken away: the character is drawn whole again, and the retail answers -1.
+            filterCall.Ints[0] = 0;
+            setFilter(script, filterCall);
+            if (filterCall.Int != -1) throw new InvalidOperationException($"The retail's filter of a character answers -1 for the number 0, not {filterCall.Int}.");
+            filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.Filter != 0)
+                throw new InvalidOperationException($"A character should lose the filter the script takes away, not keep {filtered?.Filter.ToString() ?? "none"}.");
+            float wholeAgain = AlphaOf(field, filteredActor);
+            if (wholeAgain >= 0f)
+                throw new InvalidOperationException($"A character without a filter should be drawn whole, not by {wholeAgain}.");
+            GD.Print("SCENE_CONTRACTS_OK: a character keeps the retail's filter and the flags it clears, and is drawn by the transparency the script gives it");
+
+            // The retail's own words of a character: the flags of its shape, the two numbers its hair is stopped with,
+            // the offset its place in the drawing order is moved by, the scale its shadow is cut by and the hand it
+            // holds its weapon with.
+            var symmetry = natives["xeno/Chr.setSymmetryY(I)V"]!;
+            var ignoreShape = natives["xeno/Chr.ignoreShape(I)V"]!;
+            var hairStop = natives["xeno/Chr.hairStop(II)V"]!;
+            var sortOffset = natives["xeno/Chr.setSortOffset(F)V"]!;
+            var shadowClip = natives["xeno/Chr.shadow_clip_scale(F)V"]!;
+            var hand = natives["xeno/Chr.setHand(I)V"]!;
+            var words = new NativeCall { This = held };
+            words.Ints[0] = 1;
+            symmetry(script, words);
+            ignoreShape(script, words);
+            words.Ints[0] = 3; words.Ints[1] = 4;
+            hairStop(script, words);
+            words.Floats[0] = 1.5f;
+            sortOffset(script, words);
+            words.Floats[0] = 0.5f;
+            shadowClip(script, words);
+            words.Ints[0] = 2;
+            hand(script, words);
+            filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.ShapeFlags != 0x410 || filtered.HairStop != (3, 4) || filtered.SortOffset != 1.5f
+                || filtered.ShadowClipScale != 0.5f || filtered.Hand != 2)
+                throw new InvalidOperationException($"A character should keep the retail's own words the script gives it, not {filtered}.");
+            GD.Print("SCENE_CONTRACTS_OK: a character keeps the retail's own words of its shape, its hair, its order, its shadow and its hand");
+
             var call = new NativeCall { This = held };
             // The size is not even: a size that is the same on every axis would fit either side of the turn.
             call.Floats[0] = 0.5f; call.Floats[1] = 0.75f; call.Floats[2] = 1.25f;
@@ -470,6 +551,66 @@ public partial class SceneContracts : Node
                 throw new InvalidOperationException("The scene should draw its own map again, with the control room hidden.");
             GD.Print("SCENE_CONTRACTS_OK: Runtime.setLocation draws the map its number names in the scene's place, and back");
 
+            // The tutorial's ghosts: the three enemies of the simulator's scene (SCE010B00) are drawn as ghosts that
+            // materialise. The retail gives each of them its Gunosys filter (the number 2) and grows the
+            // transparency the filter is drawn by by 0.01 a pass, and the longplay shows them appear as thin slivers
+            // that grow and fade in (14:23.8 to 14:26 of the longplay).
+            var tutorial = new SceneStage { Presentations = static name => new FieldScene { Name = name }, Name = "Tutorial" };
+            AddChild(tutorial);
+            var tutorialPlace = content.PlaceOfStage("SCE010B00") ?? throw new InvalidOperationException("The installation holds no place for SCE010B00.");
+            tutorial.Show(content, tutorialPlace);
+            var tutorialNatives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
+            tutorial.Bind(tutorialNatives);
+            using var tutorialDocument = JsonDocument.Parse(content.StageScript("SCE010B00"));
+            var tutorialScript = new SceneScript(tutorialDocument.RootElement, tutorialNatives);
+            tutorialScript.Start();
+            if (tutorialScript.Movie is { }) tutorialScript.Finished();
+            var tutorialField = tutorial.GetNode<Wol.Engine.World.FieldScene>("Scene");
+            string[] ghosts = { "enemy/feso/feso_002", "enemy/feso/feso_001", "enemy/fema/fema_001" };
+            var materialised = new Dictionary<string, int>();
+            var lastTransparency = new Dictionary<string, float>();
+            var drawnBy = new Dictionary<string, float>();
+            for (int tick = 0; tick < 700; tick++)
+            {
+                tutorialScript.Advance();
+                tutorial.Advance(tutorialScript.Tick);
+                foreach (string ghostModel in ghosts)
+                {
+                    var character = tutorial.Characters.FirstOrDefault(entry => entry.Model == ghostModel);
+                    if (character == null || character.Filter != 2) continue;
+                    if (!materialised.ContainsKey(ghostModel)) materialised[ghostModel] = tick;
+                    float transparency = character.FilterParams.X;
+                    if (lastTransparency.TryGetValue(ghostModel, out float before) && transparency > before)
+                    {
+                        float step = transparency - before;
+                        if (Math.Abs(step - 0.01f) > 0.0001f)
+                            throw new InvalidOperationException($"The ghost {ghostModel} should grow its transparency by 0.01 a pass, not by {step}.");
+                    }
+                    lastTransparency[ghostModel] = transparency;
+                    // The ghost is drawn by that transparency: the retail's model draws each of its materials by it,
+                    // so a ghost at a third is drawn a third as strong as it would be whole.
+                    if (transparency > 0f && transparency < 1f && !drawnBy.ContainsKey(ghostModel))
+                    {
+                        float drawnAlpha = AlphaOf(tutorialField, character.Actor);
+                        if (Math.Abs(drawnAlpha - transparency) > 0.001f)
+                            throw new InvalidOperationException($"The ghost {ghostModel} should be drawn by the transparency {transparency}, not by {drawnAlpha}.");
+                        drawnBy[ghostModel] = drawnAlpha;
+                    }
+                }
+            }
+            if (materialised.Count != ghosts.Length)
+                throw new InvalidOperationException($"The scene should give its filter to all three of its ghosts, not to {materialised.Count} of them.");
+            if (drawnBy.Count != ghosts.Length)
+                throw new InvalidOperationException($"The scene should draw all three of its ghosts by their transparency, not {drawnBy.Count} of them.");
+            foreach (string ghostModel in ghosts)
+                if (Math.Abs(lastTransparency[ghostModel] - 1f) > 0.0001f)
+                    throw new InvalidOperationException($"The ghost {ghostModel} should be whole at the end, not at a transparency of {lastTransparency[ghostModel]}.");
+            // The ghosts materialise one after another: the longplay shows the two soldiers first and the crab last.
+            var order = materialised.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray();
+            if (!order.SequenceEqual(ghosts))
+                throw new InvalidOperationException($"The ghosts should materialise one after another, not {string.Join(", ", order)}.");
+            GD.Print("SCENE_CONTRACTS_OK: the tutorial's ghosts are given the retail's filter, grow their transparency by 0.01 a pass and are drawn by it");
+
             GetTree().Quit(0);
         }
         catch (Exception error)
@@ -477,6 +618,29 @@ public partial class SceneContracts : Node
             GD.PrintErr("SCENE_CONTRACTS_FAILED: " + error.ToString());
             GetTree().Quit(1);
         }
+    }
+
+    /// <summary>
+    /// The alpha an actor's own surfaces are drawn by, as the engine draws them: a surface lit by a vertex light is
+    /// faded by its own shader, which carries the alpha in the "wol_alpha" uniform of the pass that draws its colour;
+    /// -1 when the surface is drawn whole.
+    /// </summary>
+    /// <param name="field">The field the scene is drawn in.</param>
+    /// <param name="actor">The actor the character is drawn in.</param>
+    private static float AlphaOf(FieldScene field, string actor)
+    {
+        foreach (var child in field.Actors[actor].FindChildren("*", "MeshInstance3D", true, false))
+        {
+            var instance = (MeshInstance3D)child;
+            if (instance.Mesh == null) continue;
+            for (int surface = 0; surface < instance.Mesh.GetSurfaceCount(); surface++)
+            {
+                if (instance.GetSurfaceOverrideMaterial(surface) is not ShaderMaterial faded) continue;
+                if (faded.NextPass is not ShaderMaterial shown) continue;
+                return (float)shown.GetShaderParameter("wol_alpha").AsDouble();
+            }
+        }
+        return -1f;
     }
 
     /// <summary>Writes a float field of an object the script holds, as the script writes it.</summary>

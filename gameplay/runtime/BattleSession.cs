@@ -4094,9 +4094,12 @@ public sealed class BattleSession
                     Put($"battle_cursor_{_statusFrame / 4 % 6}", spot.X - 18, spot.Y - 50, 36, 50);
         // The acting member's marker (menuActCurPut, from objDispEnCur while an enemy is aimed at): 16 by 16, centred on
         // the member's first null point raised 1.3, its eight frames turning a frame every two. The longplay's stands
-        // over Shion's head while her commands are up (884.5 s).
-        if (target != null && mapOpen && !entering && !_menuOpen && _list == 0 && active != null && UnitIndex(active) is >= 0 and var acting
-            && targetScreen?.Invoke(acting, 1.3f) is { } over)
+        // over Shion's head while her commands are up (884.5 s), and the battle's message window is drawn over it while
+        // it shows its text, so the marker is dimmed under the box (the longplay's 900 s frame has it at (87, 90, 104)
+        // where the box alone reads (62, 81, 112)).
+        int acting = active != null ? UnitIndex(active) : -1;
+        ActingMarkerShown = target != null && mapOpen && !entering && !_menuOpen && _list == 0 && acting >= 0;
+        if (ActingMarkerShown && targetScreen?.Invoke(acting, 1.3f) is { } over)
             Put($"battle_turn_{_statusFrame / 2 % 8}", over.X - 8, over.Y - 8, 16, 16);
         // The chosen target's name (monsNameDisp, from objDispEnCur): a green bar 161 by 24 at 8, 92, the name centred
         // on 16 letters from 2 across and 3 down.
@@ -4307,8 +4310,24 @@ public sealed class BattleSession
     /// <summary>The unit the target cursor stands on, whose floor the cursor's marker turns on (curPutSub), or null.</summary>
     public int? MarkedUnit { get; private set; }
 
-    /// <summary>The share of the message window's colour over the scene under it, mixed in the values shown.</summary>
-    private const float WindowShare = 0.9f;
+    /// <summary>Whether the battle shows the acting member's marker over the member's head (menuActCurPut).</summary>
+    public bool ActingMarkerShown { get; private set; }
+
+    /// <summary>
+    /// The share of the battle window's colour over the scene under it, mixed in the values shown. The longplay's battle
+    /// windows read (44, 64, 95) over the simulation room's wall (900 s) and (10, 28, 54) over the hangar's dark wall
+    /// (1680 s): both hold for this share and the two colours below, and for no other.
+    /// </summary>
+    public const float WindowShare = 0.65f;
+
+    /// <summary>The battle window's own fill, in the PS2's 0-255 scale.</summary>
+    private static readonly System.Numerics.Vector4 WindowFill = new(6 / 255f, 33 / 255f, 72 / 255f, WindowShare);
+
+    /// <summary>The battle window's lighter lines, in the PS2's 0-255 scale.</summary>
+    private static readonly System.Numerics.Vector4 WindowLines = new(28 / 255f, 55 / 255f, 93 / 255f, WindowShare);
+
+    /// <summary>The battle window's colours, the fill and the lines, as the PS2 mixes them over the scene under them.</summary>
+    public static (System.Numerics.Vector4 Fill, System.Numerics.Vector4 Lines) WindowColours => (WindowFill, WindowLines);
 
     /// <summary>
     /// Draws the battle's message window: the window where MSGPOS put it, and its text through eMessage in the game's
@@ -4323,12 +4342,12 @@ public sealed class BattleSession
         const float Across = 320f / 512f, Down = 224f / 448f;
         void Quad(string picture, float x, float y, float width, float height, System.Numerics.Vector4 tint, System.Numerics.Vector4? uv = null, string blend = "mix") =>
             _statusQuads.Add(new PortableScreenQuad(picture, new System.Numerics.Vector2(x * Across, y * Down), new System.Numerics.Vector2(width * Across, height * Down), UvRect: uv, Tint: tint, Blend: blend));
-        // The PS2 mixes the window with what lies under it in the values it shows, a tenth of the scene showing through:
+        // The PS2 mixes the window with what lies under it in the values it shows, a third of the scene showing through:
         // the longplay's window is as much lighter over the floor than over the wall (900 s).
-        Quad("", window.X, window.Y, window.Width, window.Height, new System.Numerics.Vector4(24 / 255f, 47 / 255f, 81 / 255f, WindowShare), blend: "display");
+        Quad("", window.X, window.Y, window.Width, window.Height, WindowFill, blend: "display");
         // A line of the screen is two of the frame's, so the light lines start on an even one.
         for (float line = MathF.Ceiling(window.Y / 2f) * 2f + 2f; line + 2 <= window.Y + window.Height; line += 4)
-            Quad("", window.X, line, window.Width, 2, new System.Numerics.Vector4(54 / 255f, 75 / 255f, 108 / 255f, WindowShare), blend: "display");
+            Quad("", window.X, line, window.Width, 2, WindowLines, blend: "display");
         var font = _catalog.SystemFont;
         var lines = MessageLayout.Layout(window.Lettering.Trim('\r', '\n'), font, (int)window.Width - 6, Math.Max(1, ((int)window.Height - 6) / font.CellHeight));
         var edge = new System.Numerics.Vector4(0x18 / 255f, 0x18 / 255f, 0x18 / 255f, 1f);
@@ -4913,9 +4932,9 @@ public sealed class BattleSession
         var screen = new RetailMenuScreen(_statusQuads, _statusImages, _catalog?.SystemFont);
         void Box(float x, float y, float width, float height, string title)
         {
-            screen.Quad("", x, y, width, height, new System.Numerics.Vector4(24 / 255f, 47 / 255f, 81 / 255f, WindowShare), blend: "display");
+            screen.Quad("", x, y, width, height, WindowFill, blend: "display");
             for (float line = MathF.Ceiling(y / 2f) * 2f + 2f; line + 2 <= y + height; line += 4)
-                screen.Quad("", x, line, width, 2, new System.Numerics.Vector4(54 / 255f, 75 / 255f, 108 / 255f, WindowShare), blend: "display");
+                screen.Quad("", x, line, width, 2, WindowLines, blend: "display");
             screen.Letters(title, x + ListTitleIn, y - ListTitleUp);
         }
         const float X = 16, Y = 108, Width = 468, Height = 112, HelpY = Y + 0xf0, HelpWidth = 312, HelpHeight = 64;

@@ -165,6 +165,34 @@ if (combatant.IsAgws || combatant.Pilot != null)
     throw new InvalidOperationException("A party member should not start as an A.G.W.S.");
 if (BattleRules.FormatEnemyName("enemy/gnosis_cyclops", 2) != "GNOSIS CYCLOPS")
     throw new InvalidOperationException("BattleRules.FormatEnemyName contract failed.");
+// The battle's message window is mixed with the scene under it, so the colour it shows is its own fill and its lighter
+// lines over whatever lies behind: over the simulation room's wall the longplay's reads (44, 64, 95) and (57, 77, 107)
+// (900 s), and over the hangar's dark wall (10, 28, 54) and (25, 42, 69) (1680 s). The video's own compression moves a
+// reading by a unit or two, so the box is held to four.
+var (battleWindowFill, battleWindowLines) = BattleSession.WindowColours;
+foreach (var (under, shown, lighter) in new[]
+{
+    ((113, 121, 137), (44, 64, 95), (57, 77, 107)),
+    ((18, 15, 20), (10, 28, 54), (25, 42, 69)),
+})
+{
+    var dark = Mixed(battleWindowFill, under);
+    var light = Mixed(battleWindowLines, under);
+    if (Math.Abs(dark.Item1 - shown.Item1) > 4 || Math.Abs(dark.Item2 - shown.Item2) > 4 || Math.Abs(dark.Item3 - shown.Item3) > 4
+        || Math.Abs(light.Item1 - lighter.Item1) > 4 || Math.Abs(light.Item2 - lighter.Item2) > 4 || Math.Abs(light.Item3 - lighter.Item3) > 4)
+        throw new InvalidOperationException($"The battle's window over ({under.Item1}, {under.Item2}, {under.Item3}) should read "
+            + $"({shown.Item1}, {shown.Item2}, {shown.Item3}) and ({lighter.Item1}, {lighter.Item2}, {lighter.Item3}), but reads "
+            + $"({dark.Item1}, {dark.Item2}, {dark.Item3}) and ({light.Item1}, {light.Item2}, {light.Item3}).");
+}
+Console.WriteLine("SAGA_GAMEPLAY_CONTRACTS_OK: the battle's window is mixed with the scene under it as the retail's reads");
+
+static (int, int, int) Mixed(System.Numerics.Vector4 tint, (int Red, int Green, int Blue) under)
+{
+    float alpha = tint.W;
+    return ((int)MathF.Round(tint.X * alpha * 255f + under.Red * (1 - alpha)),
+        (int)MathF.Round(tint.Y * alpha * 255f + under.Green * (1 - alpha)),
+        (int)MathF.Round(tint.Z * alpha * 255f + under.Blue * (1 - alpha)));
+}
 
 var joker = new PokerCard(PokerSuit.Joker, 15);
 static PokerCard C(PokerSuit s, int r) => new(s, r);
@@ -258,7 +286,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 136 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
+    || RetailInstallation.Schema != 137 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 7a. Verify the U.M.N.'s talk file reads as the retail's text maker reads it, on a made-up talk: each speech's speaker

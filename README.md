@@ -118,6 +118,9 @@ godot-dotnet --headless --path . res://tests/scene_contracts.tscn -- --install-r
 godot-dotnet --headless --path . res://tests/field_contracts.tscn -- --install-root=/path/to/install
 godot-dotnet --headless --path . res://tests/minigame_contracts.tscn -- --install-root=/path/to/install
 godot-dotnet --headless --path . res://tests/playthrough_contracts.tscn -- --install-root=/path/to/install
+
+# 6. The places' music, played by the retail's own sound driver
+godot-dotnet --headless --fixed-fps 60 --path . res://tests/music_contracts.tscn -- --disc=/path/to/disc.iso
 ```
 
 Rendering checks (`*_render.tscn`) run on an isolated headless compositor (`gamescope --backend headless ...`), never on the desktop:
@@ -128,6 +131,29 @@ gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fix
 
 The U.M.N. check writes the field as it stands under the U.M.N., then the mail screen and the talk, a frame every
 ten frames of each, so that a frame of the longplay's can be matched against the same moment of ours.
+
+The place check draws one place of the field as the game draws it; `--frames=N` runs the place's own script on for N
+frames before the shot, so the picture can be taken at the moment the longplay's is:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/place_render.tscn -- --install-root=/path/to/install --out=/path/to/capture.png --place=210 --camera=game --frames=600
+```
+
+The scene check draws a cutscene as the game draws it; `--ticks=N` runs the scene's own clock for N ticks (30 a second)
+and `--shots=A,B,C` writes a picture at each of those ticks of the same run, so that a whole scene can be compared with
+the longplay's shot by shot:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/scene_render.tscn -- --install-root=/path/to/install --scene=SCE01001 --ticks=5380 --out=/path/to/open.png --shots=59,299,1139
+```
+
+The gameplay check drives the game itself and writes what it sees: the title, place 210's tutorial window, the field
+menu's screens, the tutorial battle (stage 9001) with its messages, the attack, the victory and the result screen, and
+the poker table, so that each of them can be matched against the longplay's own:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/gameplay_render.tscn -- --install-root=/path/to/install --out-dir=/path/to/captures
+```
 
 ---
 

@@ -59,12 +59,14 @@ public partial class FieldMap : Node3D
     public void Choose() => Core.Choose();
     public FieldMapState.Point? PlayerPosition => Core.PlayerPosition;
     public FieldMapState.Actor? Player => Core.Player;
+    public FieldActor PlayerCharacter => Core.PlayerCharacter;
     public int LastSoundEffect => Core.LastSoundEffect;
     public FieldActor? DrillActor => Core.DrillActor;
     public bool DrillActive => Core.DrillActive;
     public bool MoveDrill(NumVector3 delta) => Core.MoveDrill(delta);
     public int DropDrill() => Core.DropDrill();
     public IReadOnlyList<FieldActor> BreakableActors => Core.BreakableActors;
+    public IReadOnlyList<FieldActor> ScriptActors => Core.ScriptActors;
     public IReadOnlyList<FieldActor> ItemBoxes => Core.ItemBoxes;
     public FieldActor? AimTarget => Core.AimTarget;
     public string PlayerNode => Core.PlayerNode;

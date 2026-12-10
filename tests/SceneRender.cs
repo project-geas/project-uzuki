@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Godot;
 using Wol.Engine.Display;
 using Wol.Games.Saga.Runtime;
@@ -33,6 +35,7 @@ public partial class SceneRender : Node
         string scaleActor = "";
         float scaleFactor = 1f;
         string scene = "";
+        var shots = new List<int>();
         foreach (string argument in OS.GetCmdlineUserArgs())
         {
             if (argument.StartsWith("--out=", StringComparison.Ordinal)) output = argument["--out=".Length..];
@@ -62,6 +65,10 @@ public partial class SceneRender : Node
                 scaleActor = parts[0];
                 scaleFactor = float.Parse(parts[1]);
             }
+            // The ticks the scene is photographed at: each picture is taken at its own tick, so that a whole scene
+            // can be compared with the retail's own shots in one run.
+            if (argument.StartsWith("--shots=", StringComparison.Ordinal))
+                foreach (string tick in argument["--shots=".Length..].Split(',')) shots.Add(int.Parse(tick));
         }
         try
         {
@@ -90,6 +97,7 @@ public partial class SceneRender : Node
                 script.Advance();
                 // The camera's smooth moves run on the script's own clock.
                 stage.Advance(script.Tick);
+                if (shots.Contains(i)) await Capture(ShotPath(output, i));
                 if (!trace) continue;
                 if (script.Message != lastMessage)
                 {
@@ -97,7 +105,7 @@ public partial class SceneRender : Node
                     GD.Print($"  tick {i}: message {lastMessage.Replace("\n", " / ")}");
                 }
                 var shot = field0.Camera.Position + " " + field0.Camera.RotationDegrees + " " + field0.Camera.Fov;
-                var cast = string.Join(" | ", stage.Characters.Select(character => $"{character.Actor} {character.Position} {character.Rotation}"));
+                var cast = string.Join(" | ", stage.Characters.Select(character => $"{character.Actor} {character.Position} {character.Rotation} filter {character.Filter} drawn {character.FilterParams.X}"));
                 if (shot == last && cast == lastCast) continue;
                 last = shot; lastCast = cast; GD.Print($"  tick {i}: {shot}");
                 GD.Print($"    {cast}");
@@ -234,6 +242,27 @@ public partial class SceneRender : Node
                     $"frames={effect.Sim.Frames} definition={effect.Sim.Definition?.Name ?? "none"} slots={effect.Sim.Definition?.Slots.Count ?? 0} " +
                     $"at {effect.Position} group={effect.GroupId} " +
                     $"turn {effect.Rotation} size {effect.Size} flags {effect.Flags}");
+            var picture = await Capture(output);
+            GD.Print($"SCENE_RENDER_OK: {picture.Width}x{picture.Height} lit_pixels={picture.Lit} file={output}");
+            GetTree().Quit(picture.Lit > 0 ? 0 : 1);
+        }
+        catch (Exception error)
+        {
+            GD.PrintErr("SCENE_RENDER_FAILED: " + error.ToString());
+            GetTree().Quit(1);
+        }
+
+        /// <summary>
+        /// Takes the picture of the screen as it is drawn and writes it out: the screen is drawn a few times first, so
+        /// that the picture holds what the scene draws at that moment.
+        /// </summary>
+        async Task<(int Width, int Height, int Lit)> Capture(string path)
+        {
+            for (int frame = 0; frame < 3; frame++)
+            {
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            }
             using var drawn = GetViewport().GetTexture().GetImage();
             // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
             if (GetViewport().UseHdr2D)
@@ -245,14 +274,15 @@ public partial class SceneRender : Node
             for (int y = 0; y < drawn.GetHeight(); y++)
                 for (int x = 0; x < drawn.GetWidth(); x++)
                     if (drawn.GetPixel(x, y).R > 0.05f) lit++;
-            drawn.SavePng(output);
-            GD.Print($"SCENE_RENDER_OK: {drawn.GetWidth()}x{drawn.GetHeight()} lit_pixels={lit} file={output}");
-            GetTree().Quit(lit > 0 ? 0 : 1);
+            drawn.SavePng(path);
+            return (drawn.GetWidth(), drawn.GetHeight(), lit);
         }
-        catch (Exception error)
+
+        /// <summary>The picture of a tick of the scene, beside the picture the run writes out.</summary>
+        static string ShotPath(string path, int tick)
         {
-            GD.PrintErr("SCENE_RENDER_FAILED: " + error.ToString());
-            GetTree().Quit(1);
+            string folder = Path.GetDirectoryName(path) ?? "";
+            return Path.Combine(folder, Path.GetFileNameWithoutExtension(path) + "_t" + tick + ".png");
         }
     }
 }
