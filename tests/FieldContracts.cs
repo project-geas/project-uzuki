@@ -236,6 +236,10 @@ public partial class FieldContracts : Node
             var withoutPlayer = new List<int>();
             var edgeFalls = new List<int>();
             var elevatorModes = new List<int>();
+            var filtered = new List<int>();
+            var hairStops = new List<int>();
+            var sorted = new List<int>();
+            var offsets = new List<float>();
             var controlledPlaces = new List<int>();
             var boxPlaces = new List<(int Place, int Serial)>();
             foreach (var place in content.Places.Values)
@@ -259,6 +263,15 @@ public partial class FieldContracts : Node
                 // and the elevator mode.
                 if (field.PlayerCharacter.EdgeFall) edgeFalls.Add(place.Id);
                 if (field.PlayerCharacter.ElevatorMode) elevatorModes.Add(place.Id);
+                // The places whose scripts filter a character, stop a character's hair, or move a character's place
+                // in the drawing order.
+                if (field.ScriptActors.Any(actor => actor.Filter != 0)) filtered.Add(place.Id);
+                if (field.ScriptActors.Any(actor => actor.HairStop != default)) hairStops.Add(place.Id);
+                if (field.ScriptActors.Any(actor => actor.SortOffset != 0f))
+                {
+                    sorted.Add(place.Id);
+                    offsets.Add(field.ScriptActors.First(actor => actor.SortOffset != 0f).SortOffset);
+                }
                 foreach (var itemBox in field.ItemBoxes) boxPlaces.Add((place.Id, itemBox.GetArgument(2, 2)));
                 if (field.Script != null) foreach (var (signature, count) in field.Script.Unpresented) unpresented[signature] = unpresented.GetValueOrDefault(signature) + count;
                 foreach (int id in field.Missing) if (!missing.Contains(id)) missing.Add(id);
@@ -283,6 +296,15 @@ public partial class FieldContracts : Node
                 throw new InvalidOperationException($"The stage scripts should put the player in the elevator mode in 36 places, not {elevatorModes.Count}: {string.Join(", ", elevatorModes)}.");
             if (unpresented.ContainsKey("xeno/Chr.setEdgeFall(I)V") || unpresented.ContainsKey("xeno/Chr.setElevatorMode(I)V"))
                 throw new InvalidOperationException("The stage scripts should not call the two natives the field does not carry out.");
+            // The places whose scripts stop a character's hair (the retail's own two numbers in the character's own
+            // hair words) and the places whose scripts move a character in the drawing order (the retail's own
+            // offset, which it cuts to a whole number before it keeps it).
+            if (hairStops.Count != 1 || hairStops[0] != 1802)
+                throw new InvalidOperationException($"The stage scripts should stop a character's hair in the place 1802 alone, not in {string.Join(", ", hairStops)}.");
+            if (sorted.Count != 2 || sorted[0] != 1712 || sorted[1] != 1713)
+                throw new InvalidOperationException($"The stage scripts should move a character in the drawing order in the places 1712 and 1713, not in {string.Join(", ", sorted)}.");
+            if (offsets.Any(offset => offset != 1410065408f))
+                throw new InvalidOperationException($"The stage scripts should move the characters in the drawing order by 1410065408, not by {string.Join(", ", offsets)}.");
 
             // A place whose map watches more than one part of the map with different cameras: the camera follows the
             // player into the zone it walks into.
@@ -324,6 +346,9 @@ public partial class FieldContracts : Node
             GD.Print($"FIELD_CONTRACTS_OK: the places load the faces of their characters: {dressed.Faces.Count} in the place 322");
             GD.Print($"FIELD_CONTRACTS_OK: the player is in the edge fall in {edgeFalls.Count} places: {string.Join(", ", edgeFalls)}");
             GD.Print($"FIELD_CONTRACTS_OK: the player is in the elevator mode in {elevatorModes.Count} places: {string.Join(", ", elevatorModes)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places that filter a character: {string.Join(", ", filtered)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places that stop a character's hair: {string.Join(", ", hairStops)}");
+            GD.Print($"FIELD_CONTRACTS_OK: the places that move a character in the drawing order: {string.Join(", ", sorted)}");
             int calls = 0;
             foreach (var count in unpresented.Values) calls += count;
             GD.Print($"FIELD_CONTRACTS_OK: the field's scripts call {unpresented.Count} natives that are not carried out, {calls} times: {string.Join(", ", unpresented.Keys)}");

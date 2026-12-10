@@ -4757,6 +4757,9 @@ public sealed class FieldMapState
     /// <summary>Interaction radii on the field for <c>Chr.talkto</c> and <c>Chr.touchto</c>.</summary>
     public const float TalkDistance = 2.5f, TouchDistance = 1.2f;
 
+    /// <summary>The actors the place's script made: one for each of its own objects that holds one.</summary>
+    public IReadOnlyList<FieldActor> ScriptActors => _cast.Values.ToList();
+
     /// <summary>The actors the stage script bound a <c>Chr.talkto</c> handler to.</summary>
     public IReadOnlyList<FieldActor> TalkActors => _cast.Values.Where(actor => actor.TalkHandler.Length > 0).ToList();
 
@@ -5745,11 +5748,41 @@ public sealed class FieldMapState
             // The retail's own flags the field has no use for: the field's actors are drawn whole.
             ["xeno/Chr.setID(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Id = call.Ints[0]; },
             ["xeno/Chr.setCollision(Z)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Collision = call.Ints[0] != 0; },
-            ["xeno/Chr.setFilter(I)I"] = static (_, call) => call.Int = 0,
-            ["xeno/Chr.setFilterParam([F)V"] = static (_, _) => { },
+            // The filter a character is drawn with (the retail's Java_xeno_Chr_setFilter__I, 0x300250): the retail's
+            // characters keep their flags in the word at the start of their own block, and the filter clears their
+            // bit 0x800 of it. The filter itself is one of two objects the retail's drawing holds (0x30ffb8c0 for the
+            // number 2 and 0x30ffb918 for the number 3); the number 0 takes the filter away and the number 1 keeps
+            // the one the character has. The retail answers -1 for the numbers 0 and 1, 4 for the numbers 2 and 3,
+            // and the character's own flags for any other number. The field's characters are drawn whole, so the
+            // game carries the filter and clears the bit as the retail does.
+            ["xeno/Chr.setFilter(I)I"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor) { call.Int = 0; return; }
+                switch (call.Ints[0])
+                {
+                    case 0: actor.Filter = 0; actor.Flags &= ~0x800; call.Int = -1; break;
+                    case 1: actor.Flags &= ~0x800; call.Int = -1; break;
+                    case 2: actor.Filter = 2; actor.Flags &= ~0x800; call.Int = 4; break;
+                    case 3: actor.Filter = 3; actor.Flags &= ~0x800; call.Int = 4; break;
+                    default: call.Int = actor.Flags; break;
+                }
+            },
+            // The filter's four numbers (Java_xeno_Chr_setFilterParam__aF, 0x300368): the retail writes the first four
+            // numbers of the array the script gives into the character, at 0x9c0 to 0x9cc of its own block.
+            ["xeno/Chr.setFilterParam([F)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor || call.References[0] is not float[] numbers) return;
+                actor.FilterParams = new Vector4(
+                    numbers.Length > 0 ? numbers[0] : 0f, numbers.Length > 1 ? numbers[1] : 0f,
+                    numbers.Length > 2 ? numbers[2] : 0f, numbers.Length > 3 ? numbers[3] : 0f);
+            },
             ["xeno/Chr.setFlags(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Flags = call.Ints[0]; },
             ["xeno/Chr.setHand(I)V"] = static (_, _) => { },
-            ["xeno/Chr.setSortOffset(F)V"] = static (_, _) => { },
+            // The offset the character's place in the drawing order is moved by (Java_xeno_Chr_setSortOffset__F,
+            // 0x3004e8): the retail keeps it in the character's own block, at 0x9e0 of it. The engine draws the field
+            // with a depth buffer, so the order it keeps makes no picture of its own, and the game carries the
+            // offset.
+            ["xeno/Chr.setSortOffset(F)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.SortOffset = call.Floats[0]; },
             ["xeno/Chr.setSymmetryY(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.SymmetryY = call.Ints[0] != 0; },
             ["xeno/Chr.setShadow(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] != 0; },
             ["xeno/Chr.shadow_map_id(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] >= 0; },
@@ -5787,7 +5820,10 @@ public sealed class FieldMapState
             ["xeno/Unit.setMonitorPrio(I)V"] = static (_, _) => { },
             ["xeno/Unit.setPivot(FFF)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Pivot = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); },
             ["xeno/Unit.setShadow(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] != 0; },
-            ["xeno/Unit.setSortOffset(F)V"] = static (_, _) => { },
+            // The same offset for a unit (Java_xeno_Unit_setSortOffset__F, 0x304bf8): the retail keeps it in the
+            // unit's own block, at 0x2ec of it, and cuts the number it is given to a whole number first (cvt.w.s),
+            // so the field's four calls, which give 1e10, keep 1410065408.
+            ["xeno/Unit.setSortOffset(F)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.SortOffset = (int)(uint)(long)call.Floats[0]; },
             ["xeno/Unit.shadow_map_id(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] >= 0; },
             ["xeno/Unit.rotX(IFZ)V"] = (_, call) => RotateAxis(call.This, 0, call.Floats[0], call.Ints[1] != 0),
             ["xeno/Unit.rotY(IFZ)V"] = (_, call) => RotateAxis(call.This, 1, call.Floats[0], call.Ints[1] != 0),
@@ -5804,15 +5840,30 @@ public sealed class FieldMapState
             ["xeno/Chr.renderCommand(I)V"] = (_, call) => Level(call.This, call.Ints[0]),
             ["xeno/Chr.talkto(Ljava/lang/String;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.TalkHandler = call.References[0] as string ?? ""; },
             ["xeno/Chr.touchto(Ljava/lang/String;)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.TouchHandler = call.References[0] as string ?? ""; },
-            ["xeno/Chr.hairStop(II)V"] = static (_, _) => { },
+            // The character's hair (Java_xeno_Chr_hairStop__II, 0x301010): the retail writes the two numbers into
+            // the character's own hair words, at 0x754 and 0x758 of its block. The field's characters are drawn whole,
+            // their hair with the model, so the game carries the numbers.
+            ["xeno/Chr.hairStop(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.HairStop = (call.Ints[0], call.Ints[1]); },
             ["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { },
             ["xeno/Chr.dispRadar(Z)V"] = (_, call) =>
             {
                 if (ActorOf(call.This) is not { } actor) return;
                 if (call.Ints[0] != 0) _offRadar.Remove(actor); else _offRadar.Add(actor);
             },
-            ["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = static (_, _) => { },
-            ["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = static (_, call) => call.Reference = null,
+            // The peer that holds the model's a character is drawn with (Java_xeno_Chr_setPeer__Ljava_lang_Object_,
+            // 0x3008f0): the retail writes the peer into the character's own peer field and the character into the
+            // peer's own field at 0x4c0. The field's scripts make a character for each of the map's own units, bind
+            // it to that unit's model and give it the unit's own place and turn; the field draws each of the map's
+            // units with its own model where the map holds it, so the binding leaves the picture as it is.
+            ["xeno/Chr.setPeer(Ljava/lang/Object;)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor || call.References[0] is not { } peer) return;
+                actor.Peer = ActorOf(peer) ?? actor;
+            },
+            // The peer of a character's child (Java_xeno_Chr_childGetPeer__II, 0x300838): the retail answers with the
+            // child that holds a model, and only when the first number is 0x1000000; it answers nothing otherwise.
+            // The field's characters hold their own model.
+            ["xeno/Chr.childGetPeer(II)Ljava/lang/Object;"] = (_, call) => call.Reference = call.Ints[0] == 0x1000000 ? call.This : null,
             ["xeno/Stage.renderCommand(I)V"] = (_, call) => RenderLevel = call.Ints[0],
             ["xeno/Stage.clrBackBuffer()V"] = static (_, _) => { },
             ["xeno/Stage.setEffectRender(I)V"] = (_, call) => SetEffectRender(call.Ints[0] != 0),
