@@ -97,7 +97,7 @@ public partial class SceneRender : Node
                     GD.Print($"  tick {i}: message {lastMessage.Replace("\n", " / ")}");
                 }
                 var shot = field0.Camera.Position + " " + field0.Camera.RotationDegrees + " " + field0.Camera.Fov;
-                var cast = string.Join(" | ", stage.Characters.Select(character => $"{character.Actor} {character.Position} {character.Rotation}"));
+                var cast = string.Join(" | ", stage.Characters.Select(character => $"{character.Actor} {character.Position} {character.Rotation} filter {character.Filter} drawn {character.FilterParams.X}"));
                 if (shot == last && cast == lastCast) continue;
                 last = shot; lastCast = cast; GD.Print($"  tick {i}: {shot}");
                 GD.Print($"    {cast}");

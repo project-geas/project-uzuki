@@ -551,6 +551,66 @@ public partial class SceneContracts : Node
                 throw new InvalidOperationException("The scene should draw its own map again, with the control room hidden.");
             GD.Print("SCENE_CONTRACTS_OK: Runtime.setLocation draws the map its number names in the scene's place, and back");
 
+            // The tutorial's ghosts: the three enemies of the simulator's scene (SCE010B00) are drawn as ghosts that
+            // materialise. The retail gives each of them its Gunosys filter (the number 2) and grows the
+            // transparency the filter is drawn by by 0.01 a pass, and the longplay shows them appear as thin slivers
+            // that grow and fade in (14:23.8 to 14:26 of the longplay).
+            var tutorial = new SceneStage { Presentations = static name => new FieldScene { Name = name }, Name = "Tutorial" };
+            AddChild(tutorial);
+            var tutorialPlace = content.PlaceOfStage("SCE010B00") ?? throw new InvalidOperationException("The installation holds no place for SCE010B00.");
+            tutorial.Show(content, tutorialPlace);
+            var tutorialNatives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
+            tutorial.Bind(tutorialNatives);
+            using var tutorialDocument = JsonDocument.Parse(content.StageScript("SCE010B00"));
+            var tutorialScript = new SceneScript(tutorialDocument.RootElement, tutorialNatives);
+            tutorialScript.Start();
+            if (tutorialScript.Movie is { }) tutorialScript.Finished();
+            var tutorialField = tutorial.GetNode<Wol.Engine.World.FieldScene>("Scene");
+            string[] ghosts = { "enemy/feso/feso_002", "enemy/feso/feso_001", "enemy/fema/fema_001" };
+            var materialised = new Dictionary<string, int>();
+            var lastTransparency = new Dictionary<string, float>();
+            var drawnBy = new Dictionary<string, float>();
+            for (int tick = 0; tick < 700; tick++)
+            {
+                tutorialScript.Advance();
+                tutorial.Advance(tutorialScript.Tick);
+                foreach (string ghostModel in ghosts)
+                {
+                    var character = tutorial.Characters.FirstOrDefault(entry => entry.Model == ghostModel);
+                    if (character == null || character.Filter != 2) continue;
+                    if (!materialised.ContainsKey(ghostModel)) materialised[ghostModel] = tick;
+                    float transparency = character.FilterParams.X;
+                    if (lastTransparency.TryGetValue(ghostModel, out float before) && transparency > before)
+                    {
+                        float step = transparency - before;
+                        if (Math.Abs(step - 0.01f) > 0.0001f)
+                            throw new InvalidOperationException($"The ghost {ghostModel} should grow its transparency by 0.01 a pass, not by {step}.");
+                    }
+                    lastTransparency[ghostModel] = transparency;
+                    // The ghost is drawn by that transparency: the retail's model draws each of its materials by it,
+                    // so a ghost at a third is drawn a third as strong as it would be whole.
+                    if (transparency > 0f && transparency < 1f && !drawnBy.ContainsKey(ghostModel))
+                    {
+                        float drawnAlpha = AlphaOf(tutorialField, character.Actor);
+                        if (Math.Abs(drawnAlpha - transparency) > 0.001f)
+                            throw new InvalidOperationException($"The ghost {ghostModel} should be drawn by the transparency {transparency}, not by {drawnAlpha}.");
+                        drawnBy[ghostModel] = drawnAlpha;
+                    }
+                }
+            }
+            if (materialised.Count != ghosts.Length)
+                throw new InvalidOperationException($"The scene should give its filter to all three of its ghosts, not to {materialised.Count} of them.");
+            if (drawnBy.Count != ghosts.Length)
+                throw new InvalidOperationException($"The scene should draw all three of its ghosts by their transparency, not {drawnBy.Count} of them.");
+            foreach (string ghostModel in ghosts)
+                if (Math.Abs(lastTransparency[ghostModel] - 1f) > 0.0001f)
+                    throw new InvalidOperationException($"The ghost {ghostModel} should be whole at the end, not at a transparency of {lastTransparency[ghostModel]}.");
+            // The ghosts materialise one after another: the longplay shows the two soldiers first and the crab last.
+            var order = materialised.OrderBy(entry => entry.Value).Select(entry => entry.Key).ToArray();
+            if (!order.SequenceEqual(ghosts))
+                throw new InvalidOperationException($"The ghosts should materialise one after another, not {string.Join(", ", order)}.");
+            GD.Print("SCENE_CONTRACTS_OK: the tutorial's ghosts are given the retail's filter, grow their transparency by 0.01 a pass and are drawn by it");
+
             GetTree().Quit(0);
         }
         catch (Exception error)
