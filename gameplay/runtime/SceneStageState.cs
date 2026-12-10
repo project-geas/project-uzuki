@@ -225,6 +225,37 @@ public sealed class SceneStageState
         /// the transparency the character is drawn by.
         /// </summary>
         public Vector4 FilterParams { get; init; } = new Vector4(1f, 0f, 0f, 0f);
+
+        /// <summary>
+        /// The retail's own flags of the character's shape (<c>Chr.setSymmetryY</c>, 0x300468, and
+        /// <c>Chr.ignoreShape</c>, 0x301380): the symmetry about its middle (the bit 0x10) and the ignored shape
+        /// (0x400) of the word at 0x9a0 of the character's own block.
+        /// </summary>
+        public int ShapeFlags { get; init; }
+
+        /// <summary>
+        /// The two numbers the character's hair is stopped with (<c>Chr.hairStop</c>, 0x301010): the retail writes
+        /// them into the character's own hair words, at 0x754 and 0x758 of its block.
+        /// </summary>
+        public (int First, int Second) HairStop { get; init; }
+
+        /// <summary>
+        /// The offset the character's place in the drawing order is moved by (<c>Chr.setSortOffset</c>, 0x3004e8):
+        /// the retail keeps it in the character's own block, at 0x9e0 of it.
+        /// </summary>
+        public float SortOffset { get; init; }
+
+        /// <summary>
+        /// The scale the character's shadow is cut by (<c>Chr.shadow_clip_scale</c>, 0x300ed8): the retail keeps it
+        /// in the character's own block, at 0x670 of it.
+        /// </summary>
+        public float ShadowClipScale { get; init; }
+
+        /// <summary>
+        /// The hand the character holds its weapon with (<c>Chr.setHand</c>, 0x2fef50): the retail hands the number
+        /// to its own actor, which writes the hand into the model (ACT_setHand at 0x30b830).
+        /// </summary>
+        public int Hand { get; init; }
     }
 
     /// <summary>
@@ -560,11 +591,44 @@ public sealed class SceneStageState
             if (actor.Length == 0 || call.References[0] is not float[] numbers) return;
             SetFilterParams(actor, numbers);
         };
-        natives["xeno/Chr.setSymmetryY(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.hairStop(II)V"] = static (_, _) => { };
-        natives["xeno/Chr.setHand(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.setSortOffset(F)V"] = static (_, _) => { };
+        // The retail's own flags of a character's shape: the symmetry about its middle (the bit 0x10 of the word
+        // at 0x9a0 of the character's own block) and the ignored shape (0x400). The retail's setSymmetryY
+        // (Java_xeno_Chr_setSymmetryY__I, 0x300468) and its ignoreShape (Java_xeno_Chr_ignoreShape__I, 0x301380)
+        // set the bit and clear it when they are given zero.
+        natives["xeno/Chr.setSymmetryY(I)V"] = (_, call) => Words(call.This, character => character with
+        {
+            ShapeFlags = call.Ints[0] != 0 ? character.ShapeFlags | 0x10 : character.ShapeFlags & ~0x10
+        });
+        natives["xeno/Chr.ignoreShape(I)V"] = (_, call) => Words(call.This, character => character with
+        {
+            ShapeFlags = call.Ints[0] != 0 ? character.ShapeFlags | 0x400 : character.ShapeFlags & ~0x400
+        });
+        // The two numbers the character's hair is stopped with (Java_xeno_Chr_hairStop__II, 0x301010): the retail
+        // writes them into the character's own hair words, at 0x754 and 0x758 of its block.
+        natives["xeno/Chr.hairStop(II)V"] = (_, call) => Words(call.This, character => character with
+        {
+            HairStop = (call.Ints[0], call.Ints[1])
+        });
+        // The offset the character's place in the drawing order is moved by (Java_xeno_Chr_setSortOffset__F, 0x3004e8):
+        // the retail keeps it in the character's own block, at 0x9e0 of it.
+        natives["xeno/Chr.setSortOffset(F)V"] = (_, call) => Words(call.This, character => character with
+        {
+            SortOffset = call.Floats[0]
+        });
+        // The scale the character's shadow is cut by (Java_xeno_Chr_shadow_clip_scale__F, 0x300ed8): the retail keeps
+        // it in the character's own block, at 0x670 of it.
+        natives["xeno/Chr.shadow_clip_scale(F)V"] = (_, call) => Words(call.This, character => character with
+        {
+            ShadowClipScale = call.Floats[0]
+        });
+        // The hand the character holds its weapon with (Java_xeno_Chr_setHand__I, 0x2fef50): the retail hands the
+        // number to its own actor, which writes the hand into the model (ACT_setHand at 0x30b830).
+        natives["xeno/Chr.setHand(I)V"] = (_, call) => Words(call.This, character => character with
+        {
+            Hand = call.Ints[0]
+        });
+        // The retail's own setRotCNSParam (Java_xeno_Chr_setRotCNSParam__IFFFFF, 0x2ffcc8) looks its class field up
+        // and does nothing else, so the game does nothing with it either.
         natives["xeno/Chr.setRotCNSParam(IFFFFF)V"] = static (_, _) => { };
         natives["xeno/Chr.rotCNS(IFFF)V"] = (_, call) => FacePoint(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
         natives["xeno/Unit.setShadow(II)V"] = static (_, _) => { };
@@ -1513,6 +1577,24 @@ public sealed class SceneStageState
         {
             if (_characters[index].Actor != actor) continue;
             _characters[index] = _characters[index] with { Position = position, Rotation = rotation, Scale = scale, Visible = visible };
+            return;
+        }
+    }
+
+    /// <summary>
+    /// <summary>
+    /// Writes a character's own words back into the stage's own list of them.
+    /// </summary>
+    /// <param name="character">The character the script keeps.</param>
+    /// <param name="words">The words the character is given.</param>
+    private void Words(object? character, Func<Character, Character> words)
+    {
+        string actor = ActorOf(character);
+        if (actor.Length == 0) return;
+        for (int index = 0; index < _characters.Count; index++)
+        {
+            if (_characters[index].Actor != actor) continue;
+            _characters[index] = words(_characters[index]);
             return;
         }
     }

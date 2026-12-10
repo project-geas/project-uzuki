@@ -185,6 +185,33 @@ public partial class SceneContracts : Node
                 throw new InvalidOperationException($"A character without a filter should be drawn whole, not by {wholeAgain}.");
             GD.Print("SCENE_CONTRACTS_OK: a character keeps the retail's filter and the flags it clears, and is drawn by the transparency the script gives it");
 
+            // The retail's own words of a character: the flags of its shape, the two numbers its hair is stopped with,
+            // the offset its place in the drawing order is moved by, the scale its shadow is cut by and the hand it
+            // holds its weapon with.
+            var symmetry = natives["xeno/Chr.setSymmetryY(I)V"]!;
+            var ignoreShape = natives["xeno/Chr.ignoreShape(I)V"]!;
+            var hairStop = natives["xeno/Chr.hairStop(II)V"]!;
+            var sortOffset = natives["xeno/Chr.setSortOffset(F)V"]!;
+            var shadowClip = natives["xeno/Chr.shadow_clip_scale(F)V"]!;
+            var hand = natives["xeno/Chr.setHand(I)V"]!;
+            var words = new NativeCall { This = held };
+            words.Ints[0] = 1;
+            symmetry(script, words);
+            ignoreShape(script, words);
+            words.Ints[0] = 3; words.Ints[1] = 4;
+            hairStop(script, words);
+            words.Floats[0] = 1.5f;
+            sortOffset(script, words);
+            words.Floats[0] = 0.5f;
+            shadowClip(script, words);
+            words.Ints[0] = 2;
+            hand(script, words);
+            filtered = stage.Characters.FirstOrDefault(entry => entry.Actor == filteredActor);
+            if (filtered == null || filtered.ShapeFlags != 0x410 || filtered.HairStop != (3, 4) || filtered.SortOffset != 1.5f
+                || filtered.ShadowClipScale != 0.5f || filtered.Hand != 2)
+                throw new InvalidOperationException($"A character should keep the retail's own words the script gives it, not {filtered}.");
+            GD.Print("SCENE_CONTRACTS_OK: a character keeps the retail's own words of its shape, its hair, its order, its shadow and its hand");
+
             var call = new NativeCall { This = held };
             // The size is not even: a size that is the same on every axis would fit either side of the turn.
             call.Floats[0] = 0.5f; call.Floats[1] = 0.75f; call.Floats[2] = 1.25f;
