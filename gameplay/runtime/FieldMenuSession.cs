@@ -869,13 +869,20 @@ public sealed class FieldMenuSession
         }
     }
 
+    private bool HasAgws() => _state != null && Members().Any(m => _state.Vitals(m).AgwsId > 0);
+
     /// <summary>The list the cursor stands in: the main menu's entries, the game options or the mini-games.</summary>
     private (string Name, string? Action)[] CurrentList()
     {
         if (_minigamesView) return Array.ConvertAll(GameEntries, entry => (entry.Name, (string?)entry.Action));
         if (_optionsView) return Array.ConvertAll(OptionEntries, entry => (entry.Name, (string?)entry.Action));
         var list = new (string, string?)[Entries.Length];
-        for (int index = 0; index < list.Length; index++) list[index] = (Entries[index].Name, index < EntryActions.Length ? EntryActions[index] : null);
+        for (int index = 0; index < list.Length; index++)
+        {
+            string? action = index < EntryActions.Length ? EntryActions[index] : null;
+            if (action == "agws" && !HasAgws()) action = null;
+            list[index] = (Entries[index].Name, action);
+        }
         return list;
     }
 
