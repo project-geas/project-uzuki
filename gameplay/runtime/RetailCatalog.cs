@@ -498,16 +498,23 @@ public sealed class RetailCatalog : IDisposable
     /// </summary>
     public sealed record SaveMenuText(string Title, string[] Suffixes, string[] Cards, string Select, string PickCard, string Checking,
         string Notice, string PickFile, string Overwrite, string NewData, string Saving, string Complete, string Question, string[] Answers,
-        string Busy, string NewFile, string LevelLabel, string Number, string Time, string Money);
+        string Busy, string NewFile, string LevelLabel, string Number, string Time, string Money,
+        string LoadTitle = "Load", string LoadPickCard = "Select MEMORY CARD slot to load.", string LoadPickFile = "Select the data you wish to load.",
+        string LoadConfirm = "Load selected data from Memory Card (PS2) in\nMEMORY CARD ", string Loading = "Loading from Memory Card (PS2) in MEMORY CARD ",
+        string LoadBusy = "Loading...", string LoadNoData = "Xenosaga save data does not exist\non Memory Card (PS2) in MEMORY CARD ");
 
-    /// <summary>The Save screen's words, or null before schema 58.</summary>
+    /// <summary>The Save and Load screens' words from SLUS_204.69, or null before schema 58.</summary>
     public SaveMenuText? SaveMenu()
     {
         if (InstalledPath("menu_save") is not { } path || File.ReadAllLines(path) is not { Length: >= 18 } l) return null;
         string Joined(string line) => line.Replace('\t', '\n');
         var words = l[17].Split('\t');
-        return new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
-            l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
+        return l.Length >= 25
+            ? new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
+                l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "",
+                l[18], l[19], l[20], Joined(l[21]), l[22], l[23], Joined(l[24]))
+            : new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
+                l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
     }
 
     /// <summary>An object Unit_CreateUwamono draws: its model, and where its part 1 stands when it has one (the item box's lid's hinge).</summary>

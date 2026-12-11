@@ -2030,7 +2030,7 @@ public sealed class FieldMenuSession
                 if (message.EndsWith(card[..overlap], StringComparison.Ordinal)) return message + card[overlap..];
             return message + card;
         }
-        string heading = _saveLoading ? "LOAD" : text.Title;
+        string heading = _saveLoading ? text.LoadTitle : text.Title;
         TitleBand(screen, _save == SaveStep.Card ? heading : heading + (_saveCard < text.Suffixes.Length ? text.Suffixes[_saveCard] : ""), 334);
 
         string help = "";
@@ -2057,7 +2057,7 @@ public sealed class FieldMenuSession
                     SaveBar(screen, (_frame - _saveSince) / (float)CheckingFrames);
                     help = Named(text.Checking) + text.Notice;
                 }
-                else help = _saveLoading ? "Select MEMORY CARD slot to load." : text.PickCard;
+                else help = _saveLoading ? text.LoadPickCard : text.PickCard;
                 break;
             }
             case SaveStep.Files:
@@ -2066,7 +2066,7 @@ public sealed class FieldMenuSession
                 for (int row = 0; row < 3 && first + row < _saveFiles.Count; row++)
                     SaveFile(screen, text, 52 + 112 * row, first + row, first + row == _saveCursor);
                 help = _saveLoading
-                    ? (_saveFiles.Count == 0 ? "Load failed. Save data does not exist." : "Select the data you wish to load.")
+                    ? (_saveFiles.Count == 0 ? Named(text.LoadNoData) + "." : text.LoadPickFile)
                     : text.PickFile;
                 break;
             }
@@ -2085,8 +2085,7 @@ public sealed class FieldMenuSession
                     screen.Window(x, 225, 205, 97);
                     screen.Edge(x, 225, 205, 97);
                     screen.Quad("", x + 2, 262, 201, 1, new Vector4(0.62f, 0.62f, 0.64f, 1f));
-                    string question = _saveLoading ? "Load this data?" : text.Question;
-                    screen.Text(question, x + (205 - screen.TextWidth(question)) / 2, 230, edged: true);
+                    screen.Text(text.Question, x + (205 - screen.TextWidth(text.Question)) / 2, 230, edged: true);
                     for (int answer = 0; answer < 2 && answer < text.Answers.Length; answer++)
                     {
                         float top = 276 + 24 * answer, left = x + (205 - screen.TextWidth(text.Answers[answer])) / 2;
@@ -2094,19 +2093,19 @@ public sealed class FieldMenuSession
                         if (_saveYes == (answer == 0)) screen.Quad($"menu_arrow_{_frame / 4 % 8}", left - 18, top + 2, 16, 16, white);
                     }
                     help = _saveLoading
-                        ? Named("Load selected data from Memory Card (PS2) in ") + "."
+                        ? Named(text.LoadConfirm) + "?"
                         : fresh ? Named(text.NewData) + "." : text.Overwrite;
                 }
                 else if (_save == SaveStep.Saving)
                 {
-                    string busy = _saveLoading ? "Loading..." : text.Busy;
+                    string busy = _saveLoading ? text.LoadBusy : text.Busy;
                     screen.Text(busy, 256 - screen.TextWidth(busy) / 2, 252, edged: true);
                     SaveBar(screen, (_frame - _saveSince) / (float)transferFrames);
-                    help = (_saveLoading ? Named("Loading from Memory Card (PS2) in MEMORY CARD ") : Named(text.Saving)) + text.Notice;
+                    help = (_saveLoading ? Named(text.Loading) : Named(text.Saving)) + text.Notice;
                 }
                 else
                 {
-                    help = _saveLoading ? "Load complete!" : text.Complete;
+                    help = text.Complete;
                     marker = true;
                 }
                 break;

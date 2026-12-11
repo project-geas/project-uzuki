@@ -309,6 +309,13 @@ public sealed class RetailInstallation
                         executable.String(0x4c48c8),
                         executable.String(0x4c48b8),
                         string.Join('\t', executable.String(0x4daa78), Bare(0x4daa70), Bare(0x4daa68)),
+                        executable.String(0x4daa10),
+                        executable.String(0x4c3e28),
+                        executable.String(0x4c3ed0),
+                        Split(executable.String(0x4c40a0)),
+                        executable.String(0x4c3fd0),
+                        executable.String(0x4c4898),
+                        Split(executable.String(0x4c4450)),
                     });
                     files["menu_save"] = "menu_save.txt";
                     // The places a save names (MenuSaveMapNameGet: data\endou\savemap.bin, 0x46 bytes a place, its two
