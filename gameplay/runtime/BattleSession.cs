@@ -2368,6 +2368,7 @@ public sealed class BattleSession
             {
                 var member = members[index];
                 if (units.Numbered(member.Unit) is not { } unit) continue;
+                _state?.EncounteredUnits.Add(member.Unit);
                 string name = member.Unit - 1 < names.Length && names[member.Unit - 1].Length > 0 ? names[member.Unit - 1] : enemyName;
                 _enemies.Add(new BattleCombatant(name, unit.Hp, unit.Ep, unit.Strength, unit.Vitality, member.Unit)
                     {
@@ -4793,6 +4794,8 @@ public sealed class BattleSession
         BattleCombatant next;
         if (actor.Pilot is { } pilot)
         {
+            if (_state != null && actor.CharacterId >= 17)
+                _state.Agws(actor.CharacterId).DamageHp = Math.Max(0, actor.MaxHp - actor.Hp);
             pilot.Ep = actor.Ep;
             pilot.Ap = actor.Ap;
             next = pilot;
@@ -4804,15 +4807,22 @@ public sealed class BattleSession
             if (_state?.Units is not { } units || units.Numbered(number) is not { } table) return;
             // The A.G.W.S. is made from its own record and its pilot (dataUnitInitSet's copy, number 0x11 and on):
             // the pilot's ether attack and defence, dexterity, evasion and EP (calcTotalParaMenuSub), then its frame's
-            // HP, vitality, ether defence and agility and its engine's strength on top (AgwsParts), minus W.AGL weight.
-            var parts = units.AgwsParts(number);
+            // HP, vitality, ether defence and agility and its engine's strength on top (LiveAgwsParts), minus W.AGL weight.
+            var loadout = _state.Agws(number);
+            var parts = _state.LiveAgwsParts(number);
             int wagl = 0;
-            for (int s = 0; s < 3; s++) wagl += units.WeaponWeight(units.AgwsWeapon(number, s));
+            for (int s = 0; s < loadout.Weapons.Length; s++) wagl += units.WeaponWeight(loadout.Weapons[s]);
+            int accStr = 0, accVit = 0, accEdef = 0;
+            for (int a = 0; a < loadout.Accessories.Length; a++)
+                if (loadout.Accessories[a] > 0 && units.Accessory(loadout.Accessories[a]) is { } acc)
+                { accStr += acc.Str; accVit += acc.Vit; accEdef += acc.Edef; }
             var pilotRecord = actor.Record ?? table;
+            int maxFhp = table.Hp + parts.Hp;
+            int curFhp = Math.Clamp(maxFhp - loadout.DamageHp, 1, maxFhp);
             var record = table with
             {
-                Hp = table.Hp + parts.Hp, Ep = actor.MaxEp, Strength = table.Strength + parts.Strength, Vitality = table.Vitality + parts.Vitality,
-                EtherAttack = pilotRecord.EtherAttack, EtherDefense = pilotRecord.EtherDefense + parts.EtherDefence, Agility = Math.Max(1, table.Agility + parts.Agility - wagl),
+                Hp = maxFhp, Ep = actor.MaxEp, Strength = table.Strength + parts.Strength + accStr, Vitality = table.Vitality + parts.Vitality + accVit,
+                EtherAttack = pilotRecord.EtherAttack, EtherDefense = pilotRecord.EtherDefense + parts.EtherDefence + accEdef, Agility = Math.Max(1, table.Agility + parts.Agility - wagl),
             };
             var raw = new byte[RetailUnitTable.RecordSize];
             for (int field = 0; field < raw.Length; field++) raw[field] = (byte)units.Field(number, field, 1);
@@ -4825,7 +4835,7 @@ public sealed class BattleSession
             raw[0x0c] = (byte)UnitParameter(slot, 6);
             raw[0x0d] = (byte)UnitParameter(slot, 7);
             raw[0x0e] = (byte)record.Agility;
-            next = new BattleCombatant(actor.Name, record.Hp, actor.MaxEp, record.Strength, record.Vitality, number, null, actor.Ep)
+            next = new BattleCombatant(actor.Name, record.Hp, actor.MaxEp, record.Strength, record.Vitality, number, curFhp, actor.Ep)
             {
                 Pilot = actor, Record = record, UnitRecord = raw, Agility = record.Agility, Ap = actor.Ap,
                 BoostGauge = actor.BoostGauge, BoostPoints = actor.BoostPoints,

@@ -176,6 +176,15 @@ public sealed class FieldActor
     /// <summary>Whether the actor casts a ground shadow (<c>Chr.setShadow</c>/<c>Unit.setShadow</c>).</summary>
     public bool ShadowEnabled { get; set; }
 
+    /// <summary>Shadow clip scale (<c>Chr.shadow_clip_scale</c>, 0x300ed8).</summary>
+    public float ShadowClipScale { get; set; } = 1f;
+
+    /// <summary>Weapon hand index (<c>Chr.setHand</c>, 0x2fef50).</summary>
+    public int Hand { get; set; }
+
+    /// <summary>Shape flags (<c>Chr.ignoreShape</c> bit 0x400, 0x301380).</summary>
+    public int ShapeFlags { get; set; }
+
     /// <summary>Whether skeletal motion advancement is paused (<c>Chr.setMotNoUpdate</c>).</summary>
     public bool MotionPaused { get; set; }
 

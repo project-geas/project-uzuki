@@ -429,6 +429,21 @@ state.SoundStereo = false;
 state.CursorMemory = false;
 state.Vibration = false;
 state.RadarDisplay = false;
+state.EncounteredUnits.Add(101);
+state.EncounteredUnits.Add(105);
+var agws17 = state.Agws(17);
+agws17.FrameId = 3;
+agws17.EngineId = 2;
+agws17.DamageHp = 250;
+agws17.Weapons[0] = 42;
+agws17.Accessories[0] = 15;
+var shionV = state.Vitals(1);
+shionV.WeaponId = 7;
+shionV.ArmorId = 12;
+shionV.AgwsId = 17;
+shionV.Accessories[0] = 9;
+shionV.EquippedSkills[0] = 4;
+if (!shionV.ExtractedSkills.Contains(4)) shionV.ExtractedSkills.Add(4);
 string cfgSave = Path.Combine(Path.GetTempPath(), $"saga_cfg_{Guid.NewGuid():N}.json");
 try
 {
@@ -437,8 +452,26 @@ try
     loadedCfg.LoadFrom(cfgSave);
     if (loadedCfg.SoundStereo || loadedCfg.CursorMemory || loadedCfg.Vibration || loadedCfg.RadarDisplay)
         throw new InvalidOperationException("GameState config toggles did not round-trip through SaveTo/LoadFrom.");
+    if (!loadedCfg.EncounteredUnits.Contains(101) || !loadedCfg.EncounteredUnits.Contains(105))
+        throw new InvalidOperationException("GameState.EncounteredUnits did not round-trip through SaveTo/LoadFrom.");
+    var loadedAgws = loadedCfg.Agws(17);
+    if (loadedAgws.FrameId != 3 || loadedAgws.EngineId != 2 || loadedAgws.DamageHp != 250 || loadedAgws.Weapons[0] != 42 || loadedAgws.Accessories[0] != 15)
+        throw new InvalidOperationException("GameState.AgwsLoadout did not round-trip through SaveTo/LoadFrom.");
+    var loadedShion = loadedCfg.Vitals(1);
+    if (loadedShion.WeaponId != 7 || loadedShion.ArmorId != 12 || loadedShion.AgwsId != 17 || loadedShion.Accessories[0] != 9 || loadedShion.EquippedSkills[0] != 4 || !loadedShion.ExtractedSkills.Contains(4))
+        throw new InvalidOperationException("CharacterVitals equipment/skills/AGWS did not round-trip through SaveTo/LoadFrom.");
 }
 finally { if (File.Exists(cfgSave)) File.Delete(cfgSave); }
+
+// Verify OV02.OVL UmnSimulationScriptNoTbl (7 retail EVS stages) & multi-quantity shop buy.
+if (FieldMenuSession.EvsStages.Length != 7 || FieldMenuSession.EvsStages[0].PlaceId != 239 || FieldMenuSession.EvsStages[0].Entry != 3 || FieldMenuSession.EvsStages[6].PlaceId != 2869)
+    throw new InvalidOperationException("FieldMenuSession.EvsStages did not match OV02.OVL UmnSimulationScriptNoTbl.");
+state.AddGold(1000);
+fieldMenuSession.OpenShop(state, 0);
+int beforeCount = state.ItemCount(1, 0);
+if (!fieldMenuSession.BuyShopItem(0, 3) || state.ItemCount(1, 0) != beforeCount + 3)
+    throw new InvalidOperationException("FieldMenuSession.BuyShopItem multi-quantity contract failed.");
+fieldMenuSession.CloseShop();
 
 var attract = new TitleAttractState();
 attract.Start();

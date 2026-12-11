@@ -85,11 +85,19 @@ public sealed class FieldMenuSession
     private CharsSubStep _charsSub;
     private int _charsSubCursor, _equipPickCursor;
 
-    private bool _agwsView, _partyView, _umnMenuView, _umnDbView, _umnPluginsView;
-    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor, _umnDbCursor, _umnPluginsCursor;
+    private enum AgwsSubStep { List, Menu, EquipSlot, EquipPick, UnequipSlot, Pilot }
+    private AgwsSubStep _agwsSub;
+    private int _agwsSubCursor, _agwsSlotCursor, _agwsPickCursor;
+    private bool _agwsView, _partyView, _umnMenuView, _umnDbView, _umnPluginsView, _umnEvsView;
+    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor, _umnDbCursor, _umnDbSub, _umnPluginsCursor, _umnEvsCursor;
 
+    private enum ShopMode { Buy, Sell, AgwsTuning }
+    private ShopMode _shopMode;
     private int _shopCursor;
-    private bool _shopSelling;
+    private int _shopCategory; // 0=All, 1..8 = retail shopdata.bin categories
+    private int _shopQuantity = 1;
+    private int _shopTuningSub; // 0=Menu (FHP Restoration / Buy Frame / Buy Generator), 1=FHP, 2=Frame, 3=Generator
+    private int _shopTuningAgws; // index into UnlockedAgwsUnits()
     private bool _shopConfirm;
     private bool _shopConfirmYes;
 
@@ -398,6 +406,8 @@ public sealed class FieldMenuSession
     public event Action? SettingsRequested;
     public event Action? ReturnToTitleRequested;
     public event Action<int>? EvsReturnRequested;
+    public event Action<int, int>? EvsEnterRequested;
+    public Func<int, string?>? EnemyName { get; set; }
 
     public void OpenMenu(GameState state, int placeId, string mapName = "", Func<int, bool>? hasPlace = null)
     {
@@ -418,8 +428,13 @@ public sealed class FieldMenuSession
         _skills = SkillsStep.None;
         _charsSub = CharsSubStep.None;
         _agwsView = false;
+        _agwsSub = AgwsSubStep.List;
         _partyView = false;
         _umnMenuView = false;
+        _umnDbView = false;
+        _umnDbSub = 0;
+        _umnPluginsView = false;
+        _umnEvsView = false;
         _chars = false;
         _save = SaveStep.None;
         _mail = null;
@@ -500,7 +515,11 @@ public sealed class FieldMenuSession
         MenuOpen = false;
         ShopOpen = true;
         _shopCursor = 0;
-        _shopSelling = false;
+        _shopMode = ShopMode.Buy;
+        _shopCategory = 0;
+        _shopQuantity = 1;
+        _shopTuningSub = 0;
+        _shopTuningAgws = 0;
         _shopConfirm = false;
         _shopConfirmYes = true;
         _frame = 0;
@@ -508,36 +527,102 @@ public sealed class FieldMenuSession
         RefreshShop();
     }
 
+    // Retail shop category names (SLUS_204.69 0x2c83e0..0x2c8458) mapped to shopdata.bin offsets & GetItemName kinds.
+    private static readonly (string Name, int Offset, int Kind, int Slots)[] ShopCategories =
+    {
+        ("Items", 0x000, 0, 20),
+        ("Character Weapons", 0x028, 1, 20),
+        ("Character Accessories", 0x050, 3, 20),
+        ("Character Ammo", 0x078, 2, 20),
+        ("A.G.W.S. Weapons", 0x0a0, 1, 20),
+        ("A.G.W.S. Accessories", 0x0c8, 3, 20),
+        ("A.G.W.S. Ammo", 0x0f0, 2, 20),
+        ("A.G.W.S.", 0x168, 4, 4),
+    };
+
+    private static readonly (string Title, string Help)[] AgwsTuningEntries =
+    {
+        ("FHP Restoration", "Restore A.G.W.S. FHP."),
+        ("Buy Frame", "Buy an A.G.W.S. Frame."),
+        ("Buy Generator", "Buy an A.G.W.S. Generator."),
+    };
+
+    /// <summary>True when the active shop carries frames (+0x118) or generators (+0x140) in <c>shopdata.bin</c> or A.G.W.S. are unlocked.</summary>
+    public bool ShopHasAgwsTuning()
+    {
+        if (ShopData is { Length: >= 0x170 } data && _shopId >= 0 && (_shopId + 1) * 0x170 <= data.Length)
+        {
+            int shopBase = _shopId * 0x170;
+            if (BitConverter.ToUInt16(data, shopBase + 0x118) != 0 || BitConverter.ToUInt16(data, shopBase + 0x140) != 0)
+                return true;
+        }
+        return HasAgws();
+    }
+
+    /// <summary>Frame (offset +0x118) or generator (offset +0x140) part ids stocked by the active shop.</summary>
+    public List<(int Id, string Name, int Price, string Stats)> ShopTuningParts(bool generator)
+    {
+        var list = new List<(int, string, int, string)>();
+        if (_state?.Units == null || ShopData is not { Length: >= 0x170 } data || _shopId < 0 || (_shopId + 1) * 0x170 > data.Length)
+            return list;
+        int shopBase = _shopId * 0x170 + (generator ? 0x140 : 0x118);
+        for (int i = 0; i < 20; i++)
+        {
+            int id = BitConverter.ToUInt16(data, shopBase + i * 2);
+            if (id == 0) break;
+            if (generator)
+            {
+                if (_state.Units.Engine(id) is not { } eng) continue;
+                list.Add((id, $"Generator #{id}", eng.Price, $"STR+{eng.Strength}"));
+            }
+            else
+            {
+                if (_state.Units.Frame(id) is not { } frm) continue;
+                list.Add((id, $"Frame #{id}", frm.Price, $"HP+{frm.Hp} VIT+{frm.Vitality} EDEF+{frm.EtherDefence}"));
+            }
+        }
+        return list;
+    }
+
     /// <summary>
     /// Stock of the active shop from <c>endou/shop/shopdata.bin</c> (MenuShopSortSet 0x2a36d0 / table 0x4c7738:
     /// 0x170 bytes per shop; +0x00 items, +0x28 weapons, +0x50 armor/acc, +0x78 bullets, +0xa0 AGWS weapons,
-    /// +0xc8 AGWS acc, +0xf0 AGWS bullets, 20 u16 slots each, 0-terminated). Falls back to <see cref="DefaultShopStock"/>
+    /// +0xc8 AGWS acc, +0xf0 AGWS bullets, +0x168 AGWS units). Falls back to <see cref="DefaultShopStock"/>
     /// only when shop data is not loaded (e.g. headless unit tests without an install).
     /// </summary>
-    public IReadOnlyList<ShopItem> ShopStock()
+    public IReadOnlyList<ShopItem> ShopStock(int categoryFilter = -1)
     {
+        int filter = categoryFilter >= 0 ? categoryFilter : _shopCategory;
         if (ShopData is not { Length: >= 0x170 } data || _shopId < 0 || (_shopId + 1) * 0x170 > data.Length)
             return DefaultShopStock;
         int shopBase = _shopId * 0x170;
         var stock = new List<ShopItem>();
-        // (offset within 0x170 record, GetItemName kind: 0=Item, 1=Weapon, 2=Bullet, 3=Armor/Accessory)
-        ReadOnlySpan<(int Offset, int Kind)> blocks = stackalloc (int, int)[]
+        int start = filter is >= 1 and <= 8 ? filter - 1 : 0;
+        int end = filter is >= 1 and <= 8 ? filter : ShopCategories.Length;
+        for (int ci = start; ci < end; ci++)
         {
-            (0x000, 0), (0x028, 1), (0x050, 3), (0x078, 2), (0x0a0, 1), (0x0c8, 3), (0x0f0, 2),
-        };
-        foreach (var (off, kind) in blocks)
-        {
-            for (int i = 0; i < 20; i++)
+            var (_, off, kind, slots) = ShopCategories[ci];
+            for (int i = 0; i < slots; i++)
             {
                 int id = BitConverter.ToUInt16(data, shopBase + off + i * 2);
                 if (id == 0) break;
+                if (kind == 4)
+                {
+                    int agwsIdx = id >= 17 ? id - 16 : id;
+                    string agwsName = agwsIdx > 0 && AgwsNames is { } ag && agwsIdx <= ag.Length && ag[agwsIdx - 1].Length > 0
+                        ? ag[agwsIdx - 1]
+                        : $"A.G.W.S. #{id}";
+                    int price = _state?.Units?.Frame(_state.Units.AgwsDefaultFrame(id))?.Price ?? 4000;
+                    stock.Add(new ShopItem(id, agwsName, Math.Max(1000, price * 5), kind));
+                    continue;
+                }
                 string name = ItemName?.Invoke(kind, id) ?? "";
                 if (name.Length == 0) continue;
-                int price = RetailBuyPrice(kind, id);
-                stock.Add(new ShopItem(id, name, price, kind));
+                int buyPrice = RetailBuyPrice(kind, id);
+                stock.Add(new ShopItem(id, name, buyPrice, kind));
             }
         }
-        return stock.Count > 0 ? stock : DefaultShopStock;
+        return stock.Count > 0 ? stock : (filter == 0 ? DefaultShopStock : stock);
     }
 
     private int RetailBuyPrice(int kind, int id)
@@ -563,17 +648,90 @@ public sealed class FieldMenuSession
             CursorSoundRequested?.Invoke();
             return;
         }
-        int count = _shopSelling ? SellableItems().Count : ShopStock().Count;
+        int count = _shopMode switch
+        {
+            ShopMode.Sell => SellableItems().Count,
+            ShopMode.AgwsTuning => _shopTuningSub switch
+            {
+                0 => AgwsTuningEntries.Length,
+                1 => UnlockedAgwsUnits().Count,
+                2 => ShopTuningParts(generator: false).Count,
+                3 => ShopTuningParts(generator: true).Count,
+                _ => 0,
+            },
+            _ => ShopStock().Count,
+        };
         if (count == 0) return;
         _shopCursor = ((_shopCursor + step) % count + count) % count;
+        _shopQuantity = 1;
         CursorSoundRequested?.Invoke();
     }
 
-    public void ToggleShopMode()
+    /// <summary>Handles Left/Right in the shop: toggles Yes/No or quantity when confirming, or switches Buy/Sell/Tuning mode.</summary>
+    public void AdjustShopHorizontal(int delta)
+    {
+        if (!ShopOpen || _state == null) return;
+        if (_shopConfirm)
+        {
+            _shopConfirmYes = !_shopConfirmYes;
+            CursorSoundRequested?.Invoke();
+            return;
+        }
+        if (_shopMode == ShopMode.Buy)
+        {
+            var stock = ShopStock();
+            if (_shopCursor >= 0 && _shopCursor < stock.Count && stock[_shopCursor].Kind != 4)
+            {
+                int cost = Math.Max(1, stock[_shopCursor].Cost);
+                int maxQty = Math.Clamp(_state.Gold / cost, 1, 99);
+                int next = Math.Clamp(_shopQuantity + delta, 1, maxQty);
+                if (next != _shopQuantity) { _shopQuantity = next; CursorSoundRequested?.Invoke(); return; }
+            }
+        }
+        else if (_shopMode == ShopMode.Sell)
+        {
+            var sellable = SellableItems();
+            if (_shopCursor >= 0 && _shopCursor < sellable.Count)
+            {
+                var (kind, id, _, _) = sellable[_shopCursor];
+                int maxQty = Math.Clamp(_state.ItemCount(id, kind), 1, 99);
+                int next = Math.Clamp(_shopQuantity + delta, 1, maxQty);
+                if (next != _shopQuantity) { _shopQuantity = next; CursorSoundRequested?.Invoke(); return; }
+            }
+        }
+        else if (_shopMode == ShopMode.AgwsTuning && _shopTuningSub is 2 or 3)
+        {
+            var unlocked = UnlockedAgwsUnits();
+            if (unlocked.Count > 1)
+            {
+                _shopTuningAgws = ((_shopTuningAgws + delta) % unlocked.Count + unlocked.Count) % unlocked.Count;
+                CursorSoundRequested?.Invoke();
+                return;
+            }
+        }
+        ToggleShopMode(delta);
+    }
+
+    /// <summary>Cycles retail shop category tabs (L1/R1) in Buy mode.</summary>
+    public void CycleShopCategory(int delta)
+    {
+        if (!ShopOpen || _shopConfirm) return;
+        if (_shopMode != ShopMode.Buy) { ToggleShopMode(delta); return; }
+        int total = ShopCategories.Length + 1; // 0 = All, 1..8 = categories
+        _shopCategory = ((_shopCategory + delta) % total + total) % total;
+        _shopCursor = 0;
+        _shopQuantity = 1;
+        CursorSoundRequested?.Invoke();
+    }
+
+    public void ToggleShopMode(int delta = 1)
     {
         if (!ShopOpen) return;
         _shopConfirm = false;
-        _shopSelling = !_shopSelling;
+        _shopQuantity = 1;
+        _shopTuningSub = 0;
+        int modes = ShopHasAgwsTuning() ? 3 : 2;
+        _shopMode = (ShopMode)((((int)_shopMode + delta) % modes + modes) % modes);
         _shopCursor = 0;
         CursorSoundRequested?.Invoke();
     }
@@ -581,9 +739,31 @@ public sealed class FieldMenuSession
     public void ChooseShop()
     {
         if (!ShopOpen || _state == null) return;
+        if (_shopMode == ShopMode.AgwsTuning && _shopTuningSub == 0)
+        {
+            if (_shopCursor == 0 && UnlockedAgwsUnits().Count == 0) { RefuseSoundRequested?.Invoke(); return; }
+            if (_shopCursor == 1 && (UnlockedAgwsUnits().Count == 0 || ShopTuningParts(false).Count == 0)) { RefuseSoundRequested?.Invoke(); return; }
+            if (_shopCursor == 2 && (UnlockedAgwsUnits().Count == 0 || ShopTuningParts(true).Count == 0)) { RefuseSoundRequested?.Invoke(); return; }
+            _shopTuningSub = _shopCursor + 1;
+            _shopCursor = 0;
+            _shopTuningAgws = 0;
+            ConfirmSoundRequested?.Invoke();
+            return;
+        }
         if (!_shopConfirm)
         {
-            int count = _shopSelling ? SellableItems().Count : ShopStock().Count;
+            int count = _shopMode switch
+            {
+                ShopMode.Sell => SellableItems().Count,
+                ShopMode.AgwsTuning => _shopTuningSub switch
+                {
+                    1 => UnlockedAgwsUnits().Count,
+                    2 => ShopTuningParts(false).Count,
+                    3 => ShopTuningParts(true).Count,
+                    _ => 0,
+                },
+                _ => ShopStock().Count,
+            };
             if (_shopCursor < 0 || _shopCursor >= count) { RefuseSoundRequested?.Invoke(); return; }
             _shopConfirm = true;
             _shopConfirmYes = true;
@@ -592,24 +772,59 @@ public sealed class FieldMenuSession
         }
         _shopConfirm = false;
         if (!_shopConfirmYes) { CancelSoundRequested?.Invoke(); return; }
-        if (_shopSelling)
+        if (_shopMode == ShopMode.Sell)
         {
             var sellable = SellableItems();
             if (_shopCursor < sellable.Count)
             {
                 var (kind, id, name, price) = sellable[_shopCursor];
-                if (_state.RemoveItem(id, 1, kind))
+                int qty = Math.Clamp(_shopQuantity, 1, Math.Max(1, _state.ItemCount(id, kind)));
+                if (_state.RemoveItem(id, qty, kind))
                 {
-                    _state.AddGold(price);
+                    int total = price * qty;
+                    _state.AddGold(total);
                     ConfirmSoundRequested?.Invoke();
-                    _status = $"Sold {name} for {price} G.";
+                    _status = $"Sold {qty} unit(s) of {name} for {total} G.";
+                    _shopQuantity = 1;
                     _shopCursor = Math.Clamp(_shopCursor, 0, Math.Max(0, SellableItems().Count - 1));
                 }
             }
             else RefuseSoundRequested?.Invoke();
             return;
         }
-        if (!BuyShopItem(_shopCursor)) RefuseSoundRequested?.Invoke();
+        if (_shopMode == ShopMode.AgwsTuning)
+        {
+            var unlocked = UnlockedAgwsUnits();
+            if (unlocked.Count == 0) { RefuseSoundRequested?.Invoke(); return; }
+            int agwsUnit = unlocked[Math.Clamp(_shopTuningSub == 1 ? _shopCursor : _shopTuningAgws, 0, unlocked.Count - 1)];
+            var loadout = _state.Agws(agwsUnit);
+            if (_shopTuningSub == 1)
+            {
+                int cost = Math.Max(0, loadout.DamageHp);
+                if (cost == 0) { _status = "FHP is already full."; RefuseSoundRequested?.Invoke(); return; }
+                if (!_state.RemoveGold(cost)) { _status = "Not enough Gold."; RefuseSoundRequested?.Invoke(); return; }
+                loadout.DamageHp = 0;
+                ConfirmSoundRequested?.Invoke();
+                _status = "FHP has been fully restored.";
+                return;
+            }
+            bool gen = _shopTuningSub == 3;
+            var parts = ShopTuningParts(gen);
+            if (_shopCursor >= 0 && _shopCursor < parts.Count)
+            {
+                var (partId, partName, price, _) = parts[_shopCursor];
+                if (!_state.RemoveGold(price)) { _status = "Not enough Gold."; RefuseSoundRequested?.Invoke(); return; }
+                if (gen) loadout.EngineId = partId;
+                else loadout.FrameId = partId;
+                ConfirmSoundRequested?.Invoke();
+                _status = $"{partName} purchased.";
+                return;
+            }
+            RefuseSoundRequested?.Invoke();
+            return;
+        }
+        if (!BuyShopItem(_shopCursor, _shopQuantity)) RefuseSoundRequested?.Invoke();
+        else _shopQuantity = 1;
     }
 
     private List<(int Kind, int Id, string Name, int SellPrice)> SellableItems()
@@ -637,6 +852,7 @@ public sealed class FieldMenuSession
     {
         if (!ShopOpen) return;
         if (_shopConfirm) { _shopConfirm = false; CancelSoundRequested?.Invoke(); return; }
+        if (_shopMode == ShopMode.AgwsTuning && _shopTuningSub != 0) { _shopTuningSub = 0; _shopCursor = 0; CancelSoundRequested?.Invoke(); return; }
         ShopOpen = false;
         _overlay?.Hide();
         Closed?.Invoke();
@@ -802,16 +1018,27 @@ public sealed class FieldMenuSession
         return true;
     }
 
-    public bool BuyShopItem(int index)
+    public bool BuyShopItem(int index, int quantity = 1)
     {
         var stock = ShopStock();
         if (_state == null || index < 0 || index >= stock.Count) return false;
         var item = stock[index];
-        if (_state.RemoveGold(item.Cost))
+        int qty = item.Kind == 4 ? 1 : Math.Clamp(quantity, 1, 99);
+        int totalCost = item.Cost * qty;
+        if (_state.RemoveGold(totalCost))
         {
-            _state.AddItem(item.Id, 1, item.Kind);
-            ConfirmSoundRequested?.Invoke();
-            _status = $"Purchased {item.Name} (owned: {_state.ItemCount(item.Id, item.Kind)}).";
+            if (item.Kind == 4)
+            {
+                _state.SetTakeAgws(item.Id, true);
+                ConfirmSoundRequested?.Invoke();
+                _status = $"{item.Name} purchased.";
+            }
+            else
+            {
+                _state.AddItem(item.Id, qty, item.Kind);
+                ConfirmSoundRequested?.Invoke();
+                _status = $"{qty} unit(s) of {item.Name} purchased (owned: {_state.ItemCount(item.Id, item.Kind)}).";
+            }
             RefreshShop();
             return true;
         }
@@ -1075,8 +1302,23 @@ public sealed class FieldMenuSession
         }
         if (_agwsView)
         {
-            int c = Members().Count;
-            if (c > 0) { _agwsCursor = ((_agwsCursor + step) % c + c) % c; CursorSoundRequested?.Invoke(); }
+            int c = _agwsSub switch
+            {
+                AgwsSubStep.List => Math.Max(1, UnlockedAgwsUnits().Count),
+                AgwsSubStep.Menu => AgwsMenuEntries.Length,
+                AgwsSubStep.EquipSlot or AgwsSubStep.UnequipSlot => AgwsSlotNames.Length,
+                AgwsSubStep.EquipPick => AgwsEquippableForSlot(_agwsSlotCursor).Count,
+                AgwsSubStep.Pilot => Members().Count + 1, // members + "Remove pilot"
+                _ => 0,
+            };
+            if (c > 0)
+            {
+                if (_agwsSub == AgwsSubStep.List) _agwsCursor = ((_agwsCursor + step) % c + c) % c;
+                else if (_agwsSub == AgwsSubStep.Menu) _agwsSubCursor = ((_agwsSubCursor + step) % c + c) % c;
+                else if (_agwsSub is AgwsSubStep.EquipSlot or AgwsSubStep.UnequipSlot) _agwsSlotCursor = ((_agwsSlotCursor + step) % c + c) % c;
+                else _agwsPickCursor = ((_agwsPickCursor + step) % c + c) % c;
+                CursorSoundRequested?.Invoke();
+            }
             return;
         }
         if (_partyView)
@@ -1089,10 +1331,20 @@ public sealed class FieldMenuSession
         {
             if (_umnPluginsView)
                 _umnPluginsCursor = ((_umnPluginsCursor + step) % 6 + 6) % 6;
+            else if (_umnEvsView)
+            {
+                int c = _state?.EvsReturn != null ? EvsStages.Length + 1 : EvsStages.Length;
+                _umnEvsCursor = ((_umnEvsCursor + step) % c + c) % c;
+            }
             else if (_umnDbView && _state != null)
             {
-                int c = Math.Max(1, _state.EtherTecIds.Count);
-                _umnDbCursor = ((_umnDbCursor + step) % c + c) % c;
+                if (_umnDbSub == 0)
+                    _umnDbCursor = ((_umnDbCursor + step) % UmnDatabaseEntries.Length + UmnDatabaseEntries.Length) % UmnDatabaseEntries.Length;
+                else
+                {
+                    int c = _umnDbSub == 1 ? Math.Max(1, _state.EncounteredUnits.Count) : Math.Max(1, _state.EtherTecIds.Count);
+                    _umnDbCursor = ((_umnDbCursor + step) % c + c) % c;
+                }
             }
             else
                 _umnMenuCursor = ((_umnMenuCursor + step) % 4 + 4) % 4;
@@ -1320,18 +1572,83 @@ public sealed class FieldMenuSession
         }
         if (MenuOpen && _agwsView && _state != null)
         {
-            var members = Members();
-            if (_agwsCursor < members.Count)
+            var unlocked = UnlockedAgwsUnits();
+            if (unlocked.Count == 0) { RefuseSoundRequested?.Invoke(); return; }
+            int unitId = unlocked[Math.Clamp(_agwsCursor, 0, unlocked.Count - 1)];
+            var loadout = _state.Agws(unitId);
+            if (_agwsSub == AgwsSubStep.List)
             {
-                var v = _state.Vitals(members[_agwsCursor]);
-                var unlocked = UnlockedAgwsUnits();
-                if (unlocked.Count > 0)
+                ConfirmSoundRequested?.Invoke();
+                _agwsSub = AgwsSubStep.Menu;
+                _agwsSubCursor = 0;
+            }
+            else if (_agwsSub == AgwsSubStep.Menu)
+            {
+                if (_agwsSubCursor == 0) { ConfirmSoundRequested?.Invoke(); _agwsSub = AgwsSubStep.EquipSlot; _agwsSlotCursor = 0; }
+                else if (_agwsSubCursor == 1) { ConfirmSoundRequested?.Invoke(); _agwsSub = AgwsSubStep.UnequipSlot; _agwsSlotCursor = 0; }
+                else if (_agwsSubCursor == 2) { ConfirmSoundRequested?.Invoke(); _agwsSub = AgwsSubStep.Pilot; _agwsPickCursor = 0; }
+                else { CancelSoundRequested?.Invoke(); _agwsSub = AgwsSubStep.List; }
+            }
+            else if (_agwsSub == AgwsSubStep.EquipSlot)
+            {
+                ConfirmSoundRequested?.Invoke();
+                _agwsSub = AgwsSubStep.EquipPick;
+                _agwsPickCursor = 0;
+            }
+            else if (_agwsSub == AgwsSubStep.EquipPick)
+            {
+                var choices = AgwsEquippableForSlot(_agwsSlotCursor);
+                if (_agwsPickCursor >= 0 && _agwsPickCursor < choices.Count)
                 {
-                    int idx = unlocked.IndexOf(v.AgwsId);
-                    v.AgwsId = idx + 1 < unlocked.Count ? unlocked[idx + 1] : 0;
+                    var (kind, id, _) = choices[_agwsPickCursor];
+                    if (_agwsSlotCursor < 6)
+                    {
+                        int prev = loadout.Weapons[_agwsSlotCursor];
+                        if (prev > 0) _state.AddItem(prev, 1, 1);
+                        if (id > 0) _state.RemoveItem(id, 1, 1);
+                        loadout.Weapons[_agwsSlotCursor] = id;
+                    }
+                    else
+                    {
+                        int accSlot = _agwsSlotCursor - 6;
+                        int prev = loadout.Accessories[accSlot];
+                        if (prev > 0) _state.AddItem(prev, 1, 3);
+                        if (id > 0) _state.RemoveItem(id, 1, 3);
+                        loadout.Accessories[accSlot] = id;
+                    }
                     ConfirmSoundRequested?.Invoke();
+                    _agwsSub = AgwsSubStep.EquipSlot;
                 }
-                else RefuseSoundRequested?.Invoke();
+            }
+            else if (_agwsSub == AgwsSubStep.UnequipSlot)
+            {
+                if (_agwsSlotCursor < 6)
+                {
+                    int prev = loadout.Weapons[_agwsSlotCursor];
+                    if (prev > 0) { _state.AddItem(prev, 1, 1); loadout.Weapons[_agwsSlotCursor] = 0; ConfirmSoundRequested?.Invoke(); }
+                    else RefuseSoundRequested?.Invoke();
+                }
+                else
+                {
+                    int accSlot = _agwsSlotCursor - 6;
+                    int prev = loadout.Accessories[accSlot];
+                    if (prev > 0) { _state.AddItem(prev, 1, 3); loadout.Accessories[accSlot] = 0; ConfirmSoundRequested?.Invoke(); }
+                    else RefuseSoundRequested?.Invoke();
+                }
+            }
+            else if (_agwsSub == AgwsSubStep.Pilot)
+            {
+                var members = Members();
+                // Clear any existing pilot of this A.G.W.S.
+                foreach (int mid in members)
+                {
+                    var mv = _state.Vitals(mid);
+                    if (mv.AgwsId == unitId) mv.AgwsId = 0;
+                }
+                if (_agwsPickCursor < members.Count)
+                    _state.Vitals(members[_agwsPickCursor]).AgwsId = unitId;
+                ConfirmSoundRequested?.Invoke();
+                _agwsSub = AgwsSubStep.Menu;
             }
             return;
         }
@@ -1366,7 +1683,45 @@ public sealed class FieldMenuSession
         }
         if (MenuOpen && _umnMenuView && _state != null)
         {
-            if (_umnDbView || _umnPluginsView) { ConfirmSoundRequested?.Invoke(); return; }
+            if (_umnPluginsView) { ConfirmSoundRequested?.Invoke(); return; }
+            if (_umnEvsView)
+            {
+                if (_state.EvsReturn is { } ret && _umnEvsCursor == EvsStages.Length)
+                {
+                    if (_hasPlace?.Invoke(ret.Place) ?? true)
+                    {
+                        ConfirmSoundRequested?.Invoke();
+                        CloseMenu();
+                        EvsReturnRequested?.Invoke(ret.Place);
+                    }
+                    else RefuseSoundRequested?.Invoke();
+                    return;
+                }
+                if (_umnEvsCursor >= 0 && _umnEvsCursor < EvsStages.Length)
+                {
+                    var stage = EvsStages[_umnEvsCursor];
+                    if (_hasPlace?.Invoke(stage.PlaceId) ?? true)
+                    {
+                        ConfirmSoundRequested?.Invoke();
+                        CloseMenu();
+                        EvsEnterRequested?.Invoke(stage.PlaceId, stage.Entry);
+                    }
+                    else RefuseSoundRequested?.Invoke();
+                }
+                return;
+            }
+            if (_umnDbView)
+            {
+                if (_umnDbSub == 0)
+                {
+                    if (_umnDbCursor == 2) { CancelSoundRequested?.Invoke(); _umnDbView = false; return; }
+                    ConfirmSoundRequested?.Invoke();
+                    _umnDbSub = _umnDbCursor + 1; // 1 = Gnosis, 2 = Keywords
+                    _umnDbCursor = 0;
+                }
+                else ConfirmSoundRequested?.Invoke();
+                return;
+            }
             if (_umnMenuCursor == 0)
             {
                 if (_state.MailBox.Count > 0 && Mails?.Invoke(_state.MailBox[^1]) is { } mail)
@@ -1386,13 +1741,14 @@ public sealed class FieldMenuSession
             {
                 ConfirmSoundRequested?.Invoke();
                 _umnDbView = true;
+                _umnDbSub = 0;
                 _umnDbCursor = 0;
             }
-            else if (_umnMenuCursor == 2 && _state.EvsReturn is { } ret && (_hasPlace?.Invoke(ret.Place) ?? true))
+            else if (_umnMenuCursor == 2)
             {
                 ConfirmSoundRequested?.Invoke();
-                CloseMenu();
-                EvsReturnRequested?.Invoke(ret.Place);
+                _umnEvsView = true;
+                _umnEvsCursor = 0;
             }
             else if (_umnMenuCursor == 3)
             {
@@ -1721,9 +2077,21 @@ public sealed class FieldMenuSession
         else if (_items == ItemsStep.List) _items = ItemsStep.None;
         else if (_skills is SkillsStep.Extract or SkillsStep.Set) _skills = SkillsStep.Menu;
         else if (_skills == SkillsStep.Menu) _skills = SkillsStep.None;
-        else if (_agwsView) _agwsView = false;
+        else if (_agwsView)
+        {
+            if (_agwsSub == AgwsSubStep.EquipPick) _agwsSub = AgwsSubStep.EquipSlot;
+            else if (_agwsSub is AgwsSubStep.EquipSlot or AgwsSubStep.UnequipSlot or AgwsSubStep.Pilot) _agwsSub = AgwsSubStep.Menu;
+            else if (_agwsSub == AgwsSubStep.Menu) _agwsSub = AgwsSubStep.List;
+            else _agwsView = false;
+        }
         else if (_partyView) { if (_partySwap >= 0) _partySwap = -1; else _partyView = false; }
-        else if (_umnMenuView) { if (_umnPluginsView) _umnPluginsView = false; else if (_umnDbView) _umnDbView = false; else _umnMenuView = false; }
+        else if (_umnMenuView)
+        {
+            if (_umnPluginsView) _umnPluginsView = false;
+            else if (_umnEvsView) _umnEvsView = false;
+            else if (_umnDbView) { if (_umnDbSub != 0) { _umnDbSub = 0; _umnDbCursor = 0; } else _umnDbView = false; }
+            else _umnMenuView = false;
+        }
         else if (_chars && !_charsPicking && _charsSub == CharsSubStep.EquipPick) _charsSub = CharsSubStep.Equip;
         else if (_chars && !_charsPicking && _charsSub != CharsSubStep.None) _charsSub = CharsSubStep.None;
         else if (_chars && _charsPicking) _chars = false;
@@ -2739,34 +3107,157 @@ public sealed class FieldMenuSession
         return list;
     }
 
+    // Retail A.G.W.S. menu strings from SLUS_204.69 0x2c7c20..0x2c7f38.
+    private static readonly (string Title, string Help)[] AgwsMenuEntries =
+    {
+        ("Equip", "Equip weapons and accessories."),
+        ("Unequip", "Unequip current weapons and accessories."),
+        ("Pilot", "Assign pilots to A.G.W.S."),
+        ("Cancel", "View weapons and accessories for A.G.W.S."),
+    };
+
+    private static readonly string[] AgwsSlotNames =
+    {
+        "R. Arm", "L. Arm", "R. Shoulder", "L. Shoulder", "R. Alt", "L. Alt",
+        "Accessory 1", "Accessory 2", "Accessory 3",
+    };
+
+    private List<(int Kind, int Id, string Name)> AgwsEquippableForSlot(int slot)
+    {
+        int kind = slot < 6 ? 1 : 3;
+        var list = new List<(int, int, string)> { (kind, 0, "---") };
+        if (_state == null) return list;
+        foreach (var (k, id, count) in _state.Inventory)
+        {
+            if (k != kind || count <= 0 || id <= 0) continue;
+            if (_state.Units != null)
+            {
+                if (kind == 1)
+                {
+                    // A.G.W.S. weapons clear the character flag 0x4000 in batdat.bin section 7.
+                    if (_state.Units.Weapon(id) is not { } w || (w.Flags & 0x4000) != 0) continue;
+                }
+                else
+                {
+                    if (_state.Units.Accessory(id) is not { } a || (a.Flags & 0x0800) != 0) continue;
+                }
+            }
+            string name = ItemName?.Invoke(kind, id) ?? "";
+            if (name.Length > 0) list.Add((kind, id, name));
+        }
+        return list;
+    }
+
+    private string AgwsPilotName(int agwsUnitId)
+    {
+        if (_state == null) return "---";
+        foreach (int mid in Members())
+        {
+            var v = _state.Vitals(mid);
+            if (v.AgwsId == agwsUnitId) return v.Name;
+        }
+        return "---";
+    }
+
     private void AgwsWindows(RetailMenuScreen screen)
     {
         if (_state == null) return;
-        var members = Members();
+        var unlocked = UnlockedAgwsUnits();
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, Entries.Length > 5 ? Entries[5].Name : "A.G.W.S.");
+        string title = _agwsSub switch
+        {
+            AgwsSubStep.EquipSlot or AgwsSubStep.EquipPick => "A.G.W.S. / Equip",
+            AgwsSubStep.UnequipSlot => "A.G.W.S. / Unequip",
+            AgwsSubStep.Pilot => "A.G.W.S. / Assign Pilot",
+            _ => Entries.Length > 5 ? Entries[5].Name : "A.G.W.S.",
+        };
+        TitleBand(screen, title);
         screen.Window(16, 66, 478, 300);
         screen.Edge(16, 66, 478, 300);
-        for (int i = 0; i < members.Count; i++)
+        if (unlocked.Count == 0)
         {
-            var v = _state.Vitals(members[i]);
-            float top = 80 + 72 * i;
-            int agwsIndex = v.AgwsId >= 17 ? v.AgwsId - 16 : v.AgwsId;
-            string frame = agwsIndex > 0 && AgwsNames is { } ag && agwsIndex <= ag.Length && ag[agwsIndex - 1].Length > 0
-                ? ag[agwsIndex - 1]
-                : v.AgwsId > 0 && ItemName?.Invoke(2, v.AgwsId) is { Length: > 0 } an ? an : "---";
-            screen.Text($"{v.Name}  {frame}", 40, top, edged: true);
-            if (v.AgwsId > 0 && _state.Units != null)
-            {
-                var p = _state.Units.AgwsParts(v.AgwsId);
-                int wagl = 0;
-                for (int s = 0; s < 3; s++) wagl += _state.Units.WeaponWeight(_state.Units.AgwsWeapon(v.AgwsId, s));
-                screen.Text($"HP+{p.Hp} STR+{p.Strength} VIT+{p.Vitality} EDEF+{p.EtherDefence} AGL+{p.Agility} W.AGL {wagl}", 48, top + 24, edged: true);
-            }
-            if (i == _agwsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            screen.Text("No A.G.W.S.", 40, 86, edged: true);
+            HelpPanel(screen, "Select an A.G.W.S.");
+            return;
         }
-        HelpPanel(screen, Entries.Length > 5 ? Entries[5].Help : "");
+        int selectedUnit = unlocked[Math.Clamp(_agwsCursor, 0, unlocked.Count - 1)];
+        var loadout = _state.Agws(selectedUnit);
+        if (_agwsSub == AgwsSubStep.List)
+        {
+            for (int i = 0; i < Math.Min(4, unlocked.Count); i++)
+            {
+                int uid = unlocked[i];
+                var l = _state.Agws(uid);
+                var p = _state.LiveAgwsParts(uid);
+                int wagl = 0;
+                if (_state.Units != null)
+                    for (int s = 0; s < 6; s++) wagl += _state.Units.WeaponWeight(l.Weapons[s]);
+                float top = 80 + 70 * i;
+                screen.Text($"{AgwsLabel(uid)}  Pilot: {AgwsPilotName(uid)}", 40, top, edged: true);
+                screen.Text($"HP+{p.Hp} STR+{p.Strength} VIT+{p.Vitality} EDEF+{p.EtherDefence} AGL+{p.Agility} W.AGL {wagl}", 48, top + 24, edged: true);
+                if (i == _agwsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, "Select an A.G.W.S.");
+            return;
+        }
+        if (_agwsSub == AgwsSubStep.Menu)
+        {
+            screen.Text($"{AgwsLabel(selectedUnit)}  Pilot: {AgwsPilotName(selectedUnit)}", 34, 74, edged: true);
+            for (int i = 0; i < AgwsMenuEntries.Length; i++)
+            {
+                float top = 110 + 34 * i;
+                screen.Text(AgwsMenuEntries[i].Title, 44, top, edged: true);
+                if (i == _agwsSubCursor) screen.Quad(arrow, 24, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, AgwsMenuEntries[Math.Clamp(_agwsSubCursor, 0, AgwsMenuEntries.Length - 1)].Help);
+            return;
+        }
+        if (_agwsSub is AgwsSubStep.EquipSlot or AgwsSubStep.UnequipSlot)
+        {
+            screen.Text($"{AgwsLabel(selectedUnit)}", 34, 74, edged: true);
+            for (int s = 0; s < AgwsSlotNames.Length; s++)
+            {
+                int id = s < 6 ? loadout.Weapons[s] : loadout.Accessories[s - 6];
+                string item = id > 0 ? (ItemName?.Invoke(s < 6 ? 1 : 3, id) ?? $"#{id}") : "Nothing equipped.";
+                float top = 102 + 27 * s;
+                screen.Text($"{AgwsSlotNames[s]}: {item}", 44, top, edged: true);
+                if (s == _agwsSlotCursor) screen.Quad(arrow, 24, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, _agwsSub == AgwsSubStep.UnequipSlot ? "Unequip current weapons and accessories." : (_agwsSlotCursor < 6 ? "Available for weapon equip." : "Available for accessory equip."));
+            return;
+        }
+        if (_agwsSub == AgwsSubStep.EquipPick)
+        {
+            var choices = AgwsEquippableForSlot(_agwsSlotCursor);
+            screen.Text($"{AgwsLabel(selectedUnit)} - {AgwsSlotNames[_agwsSlotCursor]}", 34, 74, edged: true);
+            int first = Math.Max(0, _agwsPickCursor - 7);
+            for (int row = 0; row < 8 && first + row < choices.Count; row++)
+            {
+                int idx = first + row;
+                float top = 104 + 28 * row;
+                screen.Text(choices[idx].Name, 44, top, edged: true);
+                if (idx == _agwsPickCursor) screen.Quad(arrow, 24, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, "Equip weapons and accessories.");
+            return;
+        }
+        if (_agwsSub == AgwsSubStep.Pilot)
+        {
+            var members = Members();
+            screen.Text($"{AgwsLabel(selectedUnit)} - Assign pilot", 34, 74, edged: true);
+            for (int i = 0; i < members.Count; i++)
+            {
+                var mv = _state.Vitals(members[i]);
+                float top = 108 + 32 * i;
+                screen.Text(mv.AgwsId == selectedUnit ? $"{mv.Name} (Current)" : mv.Name, 44, top, edged: true);
+                if (i == _agwsPickCursor) screen.Quad(arrow, 24, top + 2, 16, 16, white);
+            }
+            float remTop = 108 + 32 * members.Count;
+            screen.Text("Remove pilot", 44, remTop, edged: true);
+            if (_agwsPickCursor == members.Count) screen.Quad(arrow, 24, remTop + 2, 16, 16, white);
+            HelpPanel(screen, "Assign pilots to A.G.W.S.");
+        }
     }
 
     private void PartyWindows(RetailMenuScreen screen)
@@ -2850,12 +3341,32 @@ public sealed class FieldMenuSession
         ("Plug-in Module", "View list of Plug-ins currently\nequipped."),
     };
 
+    // Retail Database sub-menu (OV02.OVL 0x13ea8..0x14020).
+    private static readonly (string Title, string Help)[] UmnDatabaseEntries =
+    {
+        ("Gnosis", "View data of all the Gnosis you have encountered."),
+        ("Keywords", "View keywords that you have come across."),
+        ("Cancel", "Cancel."),
+    };
+
+    // Retail EVS stages (OV02.OVL UmnSimulationScriptNoTbl 0x00a10868 & strings 0x14180..0x141e8).
+    public static readonly (string Name, int ScriptCode, int PlaceId, int Entry)[] EvsStages =
+    {
+        ("KOS-MOS Simulator", 0x300ef, 239, 3),
+        ("Woglinde", 0x40149, 329, 4),
+        ("Pleroma", 0x10333, 819, 1),
+        ("U-TIC Battleship", 0x10419, 1049, 1),
+        ("Cathedral Ship", 0x1058b, 1419, 1),
+        ("Encephalon", 0x1097d, 2429, 1),
+        ("Song of Nephilim", 0x10b35, 2869, 1),
+    };
+
     private void UmnMenuWindows(RetailMenuScreen screen)
     {
         if (_state == null) return;
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, Entries.Length > 7 ? Entries[7].Name : "U.M.N.");
+        TitleBand(screen, _umnEvsView ? "Environmental Simulator" : _umnDbView ? "Database" : _umnPluginsView ? "Plug-ins" : Entries.Length > 7 ? Entries[7].Name : "U.M.N.");
         if (_umnPluginsView)
         {
             screen.Window(16, 66, 478, 220);
@@ -2870,25 +3381,78 @@ public sealed class FieldMenuSession
             HelpPanel(screen, UmnPluginText(_umnPluginsCursor).Description);
             return;
         }
-        if (_umnDbView)
+        if (_umnEvsView)
         {
-            var dbPlugin = UmnPluginText(1);
             screen.Window(16, 66, 478, 280);
             screen.Edge(16, 66, 478, 280);
-            screen.Text(dbPlugin.Title, 32, 72, edged: true);
-            var ids = _state.EtherTecIds.ToList();
-            int first = Math.Max(0, _umnDbCursor - 7);
-            for (int row = 0; row < 8 && first + row < ids.Count; row++)
+            for (int i = 0; i < EvsStages.Length; i++)
             {
-                int idx = first + row;
-                int id = ids[idx];
-                string name = _state.EtherTexts is { } et && id >= 1 && id <= et.Length ? et[id - 1].Name : $"Entry {id}";
-                float top = 102 + 26 * row;
-                screen.Text(name, 40, top, edged: true);
-                if (idx == _umnDbCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+                float top = 80 + 30 * i;
+                screen.Text(EvsStages[i].Name, 40, top, edged: true);
+                if (i == _umnEvsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
             }
-            if (ids.Count == 0) screen.Text("No entries.", 40, 102, edged: true);
-            HelpPanel(screen, dbPlugin.Description);
+            if (_state.EvsReturn != null)
+            {
+                float top = 80 + 30 * EvsStages.Length;
+                screen.Text("Return from EVS", 40, top, edged: true);
+                if (_umnEvsCursor == EvsStages.Length) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            string help = _umnEvsCursor < EvsStages.Length ? $"Simulate {EvsStages[_umnEvsCursor].Name}." : "Return to the previous location.";
+            HelpPanel(screen, help);
+            return;
+        }
+        if (_umnDbView)
+        {
+            if (_umnDbSub == 0)
+            {
+                screen.Window(16, 66, 478, 140);
+                screen.Edge(16, 66, 478, 140);
+                for (int i = 0; i < UmnDatabaseEntries.Length; i++)
+                {
+                    float top = 80 + 34 * i;
+                    screen.Text(UmnDatabaseEntries[i].Title, 40, top, edged: true);
+                    if (i == _umnDbCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+                }
+                HelpPanel(screen, UmnDatabaseEntries[Math.Clamp(_umnDbCursor, 0, UmnDatabaseEntries.Length - 1)].Help);
+                return;
+            }
+            screen.Window(16, 66, 478, 280);
+            screen.Edge(16, 66, 478, 280);
+            if (_umnDbSub == 1)
+            {
+                var ids = _state.EncounteredUnits.ToList();
+                screen.Text($"Gnosis ({ids.Count})", 32, 72, edged: true);
+                int first = Math.Max(0, _umnDbCursor - 7);
+                for (int row = 0; row < 8 && first + row < ids.Count; row++)
+                {
+                    int idx = first + row;
+                    int uid = ids[idx];
+                    string name = EnemyName?.Invoke(uid) is { Length: > 0 } en ? en : $"Unit {uid}";
+                    string stats = _state.Units?.Numbered(uid) is { } u ? $"HP {u.Hp} STR {u.Strength} VIT {u.Vitality}" : "";
+                    float top = 102 + 26 * row;
+                    screen.Text($"{name}  {stats}", 40, top, edged: true);
+                    if (idx == _umnDbCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+                }
+                if (ids.Count == 0) screen.Text("No entries.", 40, 102, edged: true);
+                HelpPanel(screen, UmnDatabaseEntries[0].Help);
+            }
+            else
+            {
+                var ids = _state.EtherTecIds.ToList();
+                screen.Text($"Keywords ({ids.Count})", 32, 72, edged: true);
+                int first = Math.Max(0, _umnDbCursor - 7);
+                for (int row = 0; row < 8 && first + row < ids.Count; row++)
+                {
+                    int idx = first + row;
+                    int id = ids[idx];
+                    string name = _state.EtherTexts is { } et && id >= 1 && id <= et.Length ? et[id - 1].Name : $"Entry {id}";
+                    float top = 102 + 26 * row;
+                    screen.Text(name, 40, top, edged: true);
+                    if (idx == _umnDbCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+                }
+                if (ids.Count == 0) screen.Text("No entries.", 40, 102, edged: true);
+                HelpPanel(screen, UmnDatabaseEntries[1].Help);
+            }
             return;
         }
         screen.Window(16, 66, 478, 180);
@@ -2908,7 +3472,19 @@ public sealed class FieldMenuSession
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
         // MenuShopList (SLUS_204.69 0x2a41a4..0x2a41b0): y=80 (0x50), width=270 (0x10e); header 0x4c7858 "List                   Price".
-        TitleBand(screen, _shopSelling ? "Sell" : "Buy");
+        string modeTitle = _shopMode switch
+        {
+            ShopMode.Sell => "Sell",
+            ShopMode.AgwsTuning => _shopTuningSub switch
+            {
+                1 => "A.G.W.S. Tuning / FHP Restoration",
+                2 => "A.G.W.S. Tuning / Buy Frame",
+                3 => "A.G.W.S. Tuning / Buy Generator",
+                _ => "A.G.W.S. Tuning",
+            },
+            _ => _shopCategory is >= 1 and <= 8 ? $"Buy / {ShopCategories[_shopCategory - 1].Name}" : "Buy",
+        };
+        TitleBand(screen, modeTitle);
         screen.Window(16, 80, 270, 280);
         screen.Edge(16, 80, 270, 280);
         screen.Text("List                   Price", 32, 84, edged: true);
@@ -2916,7 +3492,7 @@ public sealed class FieldMenuSession
         screen.Edge(296, 80, 198, 64);
         screen.Text($"{_state.Gold} G", 310, 98, edged: true);
         const int VisibleRows = 9;
-        if (_shopSelling)
+        if (_shopMode == ShopMode.Sell)
         {
             var sellable = SellableItems();
             int first = Math.Max(0, _shopCursor - VisibleRows + 1);
@@ -2925,10 +3501,53 @@ public sealed class FieldMenuSession
                 int idx = first + row;
                 var (kind, id, name, price) = sellable[idx];
                 float top = 110 + 26 * row;
-                screen.Text($"{name} x{_state.ItemCount(id, kind)}  {price}G", 38, top, edged: true);
+                string qtyText = idx == _shopCursor && _shopQuantity > 1 ? $" x{_shopQuantity}" : "";
+                screen.Text($"{name} ({_state.ItemCount(id, kind)}){qtyText}  {price * (idx == _shopCursor ? _shopQuantity : 1)}G", 38, top, edged: true);
                 if (idx == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
             if (sellable.Count == 0) screen.Text("No items.", 38, 110, edged: true);
+        }
+        else if (_shopMode == ShopMode.AgwsTuning)
+        {
+            if (_shopTuningSub == 0)
+            {
+                for (int i = 0; i < AgwsTuningEntries.Length; i++)
+                {
+                    float top = 110 + 30 * i;
+                    screen.Text(AgwsTuningEntries[i].Title, 38, top, edged: true);
+                    if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+                }
+            }
+            else if (_shopTuningSub == 1)
+            {
+                var unlocked = UnlockedAgwsUnits();
+                for (int i = 0; i < unlocked.Count; i++)
+                {
+                    int uid = unlocked[i];
+                    var loadout = _state.Agws(uid);
+                    float top = 110 + 26 * i;
+                    screen.Text($"{AgwsLabel(uid)}  {loadout.DamageHp}G", 38, top, edged: true);
+                    if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+                }
+                if (unlocked.Count == 0) screen.Text("No A.G.W.S.", 38, 110, edged: true);
+            }
+            else
+            {
+                var unlocked = UnlockedAgwsUnits();
+                int targetUnit = unlocked.Count > 0 ? unlocked[Math.Clamp(_shopTuningAgws, 0, unlocked.Count - 1)] : 0;
+                if (targetUnit > 0) screen.Text($"Target: {AgwsLabel(targetUnit)}", 310, 122, edged: true);
+                var parts = ShopTuningParts(_shopTuningSub == 3);
+                int first = Math.Max(0, _shopCursor - VisibleRows + 1);
+                for (int row = 0; row < VisibleRows && first + row < parts.Count; row++)
+                {
+                    int idx = first + row;
+                    var (_, name, price, stats) = parts[idx];
+                    float top = 110 + 26 * row;
+                    screen.Text($"{name} {stats}  {price}G", 38, top, edged: true);
+                    if (idx == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+                }
+                if (parts.Count == 0) screen.Text("No items.", 38, 110, edged: true);
+            }
         }
         else
         {
@@ -2939,22 +3558,39 @@ public sealed class FieldMenuSession
                 int idx = first + row;
                 var item = stock[idx];
                 float top = 110 + 26 * row;
-                int held = _state.ItemCount(item.Id, item.Kind);
-                screen.Text(held > 0 ? $"{item.Name} ({held})  {item.Cost}G" : $"{item.Name}  {item.Cost}G", 38, top, edged: true);
+                int held = item.Kind == 4 ? (_state.HasTakeAgws(item.Id) ? 1 : 0) : _state.ItemCount(item.Id, item.Kind);
+                string qtyText = idx == _shopCursor && _shopQuantity > 1 ? $" x{_shopQuantity}" : "";
+                int total = item.Cost * (idx == _shopCursor ? _shopQuantity : 1);
+                screen.Text(held > 0 ? $"{item.Name} ({held}){qtyText}  {total}G" : $"{item.Name}{qtyText}  {total}G", 38, top, edged: true);
                 if (idx == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
+            if (stock.Count == 0) screen.Text("No items.", 38, 110, edged: true);
         }
         if (_shopConfirm)
         {
-            // Retail confirmation strings from SLUS_204.69 0x4c76f8 (" Buy it?") and 0x4c76e8 (" Sell it?").
+            // Retail confirmation strings from SLUS_204.69 0x2c86d8..0x2c86f8 (" Restore it?", " Sell it?", " Buy it?").
             screen.Window(296, 160, 198, 84);
             screen.Edge(296, 160, 198, 84);
-            screen.Text(_shopSelling ? " Sell it?" : " Buy it?", 310, 168, edged: true);
+            string prompt = _shopMode == ShopMode.Sell ? " Sell it?"
+                : _shopMode == ShopMode.AgwsTuning && _shopTuningSub == 1 ? " Restore it?"
+                : " Buy it?";
+            screen.Text(prompt, 310, 168, edged: true);
             screen.Text("Yes", 334, 196, edged: true);
             screen.Text("No", 404, 196, edged: true);
             screen.Quad(arrow, _shopConfirmYes ? 316 : 386, 198, 16, 16, white);
         }
-        HelpPanel(screen, _status.Length > 0 ? _status : _shopSelling ? "Sell items and weapons." : "Buy items and weapons.");
+        string help = _status.Length > 0 ? _status
+            : _shopMode == ShopMode.Sell ? "Sell items and weapons."
+            : _shopMode == ShopMode.AgwsTuning ? (_shopTuningSub == 0 && _shopCursor < AgwsTuningEntries.Length ? AgwsTuningEntries[_shopCursor].Help : "Tune A.G.W.S.")
+            : "Buy items and weapons.";
+        HelpPanel(screen, help);
+    }
+
+    private string AgwsLabel(int agwsUnitId)
+    {
+        int idx = agwsUnitId >= 17 ? agwsUnitId - 16 : agwsUnitId;
+        if (idx > 0 && AgwsNames is { } ag && idx <= ag.Length && ag[idx - 1].Length > 0) return ag[idx - 1];
+        return agwsUnitId > 0 ? $"A.G.W.S. #{agwsUnitId}" : "---";
     }
 
     /// <summary>

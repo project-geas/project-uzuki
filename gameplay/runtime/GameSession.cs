@@ -171,7 +171,17 @@ public sealed class GameSession : IDisposable
         FieldMenu.LoadCancelled += () => { if (Stage == GameStage.Continue) Play(GameStage.Title); };
         FieldMenu.SettingsRequested += _host.OpenSettings;
         FieldMenu.ReturnToTitleRequested += () => Play(GameStage.Title);
+        FieldMenu.EnemyName = uid => _catalog.EnemyNames() is { } en && uid >= 1 && uid <= en.Length ? en[uid - 1] : null;
         FieldMenu.EvsReturnRequested += placeId => ShowField(placeId, 1);
+        FieldMenu.EvsEnterRequested += (placeId, entry) =>
+        {
+            if (_field.State.EvsReturn == null && _field.Place is { } curPlace)
+            {
+                var pt = _field.PlayerPosition ?? default;
+                _field.State.EvsReturn = new GameState.ReturnPoint(curPlace.Id, pt.Position.X, pt.Position.Y, pt.Position.Z, pt.Yaw);
+            }
+            ShowField(placeId, entry);
+        };
         FieldMenu.MinigameRequested += kind =>
         {
             SetFieldOverlay(true);
@@ -599,7 +609,8 @@ public sealed class GameSession : IDisposable
                 if (FieldMenu.ShopOpen)
                 {
                     if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveShopCursor(action == GameAction.Up ? -1 : 1); return true; }
-                    if (action is GameAction.Left or GameAction.Right or GameAction.L1 or GameAction.R1) { FieldMenu.ToggleShopMode(); return true; }
+                    if (action is GameAction.Left or GameAction.Right) { FieldMenu.AdjustShopHorizontal(action == GameAction.Left ? -1 : 1); return true; }
+                    if (action is GameAction.L1 or GameAction.R1) { FieldMenu.CycleShopCategory(action == GameAction.L1 ? -1 : 1); return true; }
                     if (action == GameAction.Circle) { FieldMenu.ChooseShop(); return true; }
                     if (action is GameAction.Cross or GameAction.Start) { FieldMenu.CloseShop(); return true; }
                     return true;
