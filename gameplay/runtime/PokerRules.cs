@@ -52,19 +52,23 @@ public readonly record struct PokerCard(PokerSuit Suit, int Rank)
 }
 
 /// <summary>
-/// Pure Durandal Casino 5-Card Draw Poker rules (52-card deck + Wild Joker, hand evaluation, and payout table).
+/// Pure Durandal Casino 5-Card Draw Poker rules (52-card deck + Wild Joker, hand evaluation, and retail OV11.OVL payout table).
 /// </summary>
 public static class PokerRules
 {
+    /// <summary>Retail Durandal Casino poker coin rates (<c>OV11.OVL</c> <c>PokerCoinRate</c> at <c>0x00a0b0e8</c>).</summary>
+    public static readonly int[] CoinRates = { 5, 10, 30, 100 };
+
+    /// <summary>Retail Durandal Casino poker payout multipliers (<c>OV11.OVL</c> <c>PokerRate</c> at <c>0x00a0b0f8</c>).</summary>
     public static int PayoutMultiplier(PokerHandRank rank) => rank switch
     {
-        PokerHandRank.FiveOfAKind => 500,
-        PokerHandRank.RoyalFlush => 250,
+        PokerHandRank.FiveOfAKind => 100,
+        PokerHandRank.RoyalFlush => 100,
         PokerHandRank.StraightFlush => 50,
-        PokerHandRank.FourOfAKind => 25,
-        PokerHandRank.FullHouse => 9,
-        PokerHandRank.Flush => 6,
-        PokerHandRank.Straight => 4,
+        PokerHandRank.FourOfAKind => 20,
+        PokerHandRank.FullHouse => 10,
+        PokerHandRank.Flush => 7,
+        PokerHandRank.Straight => 5,
         PokerHandRank.ThreeOfAKind => 3,
         PokerHandRank.TwoPair => 2,
         PokerHandRank.JacksOrBetter => 1,

@@ -200,8 +200,8 @@ if (PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 14), C(PokerSuit.Hearts,
     || PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 10), C(PokerSuit.Spades, 11), C(PokerSuit.Spades, 12), C(PokerSuit.Spades, 13), C(PokerSuit.Spades, 14) }) != PokerHandRank.RoyalFlush
     || PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 14), C(PokerSuit.Hearts, 2), C(PokerSuit.Diamonds, 3), C(PokerSuit.Clubs, 4), C(PokerSuit.Spades, 5) }) != PokerHandRank.Straight
     || PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 10), C(PokerSuit.Hearts, 10), C(PokerSuit.Diamonds, 3), C(PokerSuit.Clubs, 7), C(PokerSuit.Spades, 9) }) != PokerHandRank.None
-    || PokerRules.PayoutMultiplier(PokerHandRank.FiveOfAKind) != 500
-    || PokerRules.PayoutMultiplier(PokerHandRank.RoyalFlush) != 250)
+    || PokerRules.PayoutMultiplier(PokerHandRank.FiveOfAKind) != 100
+    || PokerRules.PayoutMultiplier(PokerHandRank.RoyalFlush) != 100)
     throw new InvalidOperationException("PokerRules evaluation/payout contract failed.");
 
 if (SlotsRules.EvaluateMultiplier(SlotsSymbol.Seven, SlotsSymbol.Seven, SlotsSymbol.Seven) != 100
@@ -472,6 +472,20 @@ int beforeCount = state.ItemCount(1, 0);
 if (!fieldMenuSession.BuyShopItem(0, 3) || state.ItemCount(1, 0) != beforeCount + 3)
     throw new InvalidOperationException("FieldMenuSession.BuyShopItem multi-quantity contract failed.");
 fieldMenuSession.CloseShop();
+
+// Verify OV11.OVL PokerRate (0,1,2,3,5,7,10,20,50,100) & PokerCoinRate (5,10,30,100) + Mail attachment download.
+if (!PokerRules.CoinRates.SequenceEqual(new[] { 5, 10, 30, 100 })
+    || PokerRules.PayoutMultiplier(PokerHandRank.Straight) != 5
+    || PokerRules.PayoutMultiplier(PokerHandRank.Flush) != 7
+    || PokerRules.PayoutMultiplier(PokerHandRank.FullHouse) != 10
+    || PokerRules.PayoutMultiplier(PokerHandRank.FourOfAKind) != 20
+    || PokerRules.PayoutMultiplier(PokerHandRank.RoyalFlush) != 100)
+    throw new InvalidOperationException("PokerRules payouts/coin rates did not match OV11.OVL.");
+state.SetMailAttachment(2, 1);
+if (state.MailAttachmentState(2) != 1 || state.MailFlag((2 << 24) | 2) != 1)
+    throw new InvalidOperationException("GameState mail attachment pending state failed.");
+if (!state.DownloadMailAttachment(2) || state.MailAttachmentState(2) != 2 || state.MailFlag((2 << 24) | 2) != 2 || state.DownloadMailAttachment(2))
+    throw new InvalidOperationException("GameState mail attachment download contract failed.");
 
 var attract = new TitleAttractState();
 attract.Start();
