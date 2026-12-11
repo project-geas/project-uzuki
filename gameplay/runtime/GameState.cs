@@ -111,6 +111,12 @@ public sealed class GameState
     /// <summary>Whether the field menu is locked (<c>Runtime.setMenuLock</c>).</summary>
     public bool MenuLocked { get; set; }
 
+    /// <summary>Retail Game Options / Configuration toggles (SLUS_204.69 0x2ca340..0x2ca540).</summary>
+    public bool SoundStereo { get; set; } = true;
+    public bool CursorMemory { get; set; } = true;
+    public bool Vibration { get; set; } = true;
+    public bool RadarDisplay { get; set; } = true;
+
     /// <summary>Whether the player's field shot is enabled and its range (<c>Runtime.setShootFlag</c>/<c>setShootRange</c>).</summary>
     public bool ShootEnabled { get; set; } = true;
     public float ShootRange { get; set; } = 5f;

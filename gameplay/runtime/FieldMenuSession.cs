@@ -75,7 +75,7 @@ public sealed class FieldMenuSession
 
     private enum ItemsStep { None, List, Target }
     private ItemsStep _items;
-    private int _itemsCursor, _itemsTarget;
+    private int _itemsCursor, _itemsTarget, _itemsTab;
 
     private enum SkillsStep { None, Menu, Extract, Set }
     private SkillsStep _skills;
@@ -359,8 +359,19 @@ public sealed class FieldMenuSession
 
     /// <summary>What each of the retail main menu's entries does here, by its place.</summary>
     private static readonly string?[] EntryActions = { "items", "medica", "tech", "skills", "chars", "agws", "party", "umn", "options" };
-    private static readonly (string Name, string Action)[] OptionEntries =
-        { ("Settings", "settings"), ("Save", "save"), ("Load", "load"), ("Mini-games", "minigames"), ("Title", "title") };
+    private static readonly (string Name, string Action, string Help)[] RetailConfigEntries =
+    {
+        ("Sound Output", "opt_sound", "Switch sound output during game to stereo or mono.\nDefault: Stereo"),
+        ("Cursor Location Memory", "opt_cursor", "Remember cursor location.\nDefault: On"),
+        ("Vibration", "opt_vib", "Set vibration On/Off.\nDefault: On"),
+        ("Radar Display", "opt_radar", "Set radar display On/Off.\nDefault: On"),
+        ("Monitor Settings", "settings", "Adjust game display position on TV monitor."),
+        ("Default Settings", "opt_default", "Return to default settings."),
+        ("Save", "save", "Save data."),
+        ("Load", "load", "Load data."),
+        ("Mini-games", "minigames", "Play unlocked mini-games."),
+        ("Title", "title", "Return to Title screen."),
+    };
     private static readonly (string Name, string Action)[] GameEntries =
         { ("Casino Poker", "poker"), ("Xenocard", "xenocard"), ("A.G.W.S. Arena", "arena"), ("Casino Slots", "slots") };
 
@@ -681,9 +692,11 @@ public sealed class FieldMenuSession
     /// </summary>
     public void Square()
     {
-        if (!MenuOpen || !_chars || !_charsPicking || _state == null || Members() is not { Count: > 0 } members) return;
-        int member = EtherUser(members);
-        if (member == _state.LeaderMember) return;
+        if (!MenuOpen || _state == null || Members() is not { Count: > 0 } members) return;
+        int member = _partyView && _partyCursor < members.Count
+            ? members[_partyCursor]
+            : _chars && _charsPicking ? EtherUser(members) : 0;
+        if (member <= 0 || member == _state.LeaderMember) return;
         _state.Leader = GameState.LeaderNumber(member);
         ConfirmSoundRequested?.Invoke();
         RefreshMenu();
@@ -745,8 +758,15 @@ public sealed class FieldMenuSession
     /// <summary>Turns the Ether screen to the previous (−1) or next (1) member, round the party, as L1 and R1 do.</summary>
     public void TurnMember(int step)
     {
+        if (MenuOpen && _items == ItemsStep.List)
+        {
+            _itemsTab = ((_itemsTab + step) % ItemTabs.Length + ItemTabs.Length) % ItemTabs.Length;
+            _itemsCursor = 0;
+            CursorSoundRequested?.Invoke();
+            return;
+        }
         int count = Members().Count;
-        if (!MenuOpen || !(_ether is EtherStep.Pick or EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List || _chars) || count == 0) return;
+        if (!MenuOpen || !(_ether is EtherStep.Pick or EtherStep.Menu or EtherStep.List || _tech is TechStep.Menu or TechStep.List || _skills == SkillsStep.Menu || _chars) || count == 0) return;
         if (_chars) _charsSince = _frame;
         _etherMember = ((_etherMember + step) % count + count) % count;
         _etherChoice = 0;
@@ -935,6 +955,29 @@ public sealed class FieldMenuSession
                 CloseMenu();
                 MinigameRequested?.Invoke(id);
                 break;
+            case "opt_sound":
+                _state.SoundStereo = !_state.SoundStereo;
+                ConfirmSoundRequested?.Invoke();
+                break;
+            case "opt_cursor":
+                _state.CursorMemory = !_state.CursorMemory;
+                ConfirmSoundRequested?.Invoke();
+                break;
+            case "opt_vib":
+                _state.Vibration = !_state.Vibration;
+                ConfirmSoundRequested?.Invoke();
+                break;
+            case "opt_radar":
+                _state.RadarDisplay = !_state.RadarDisplay;
+                ConfirmSoundRequested?.Invoke();
+                break;
+            case "opt_default":
+                _state.SoundStereo = true;
+                _state.CursorMemory = true;
+                _state.Vibration = true;
+                _state.RadarDisplay = true;
+                ConfirmSoundRequested?.Invoke();
+                break;
             case "settings":
                 ConfirmSoundRequested?.Invoke();
                 SettingsRequested?.Invoke();
@@ -953,7 +996,24 @@ public sealed class FieldMenuSession
     private (string Name, string? Action)[] CurrentList()
     {
         if (_minigamesView) return Array.ConvertAll(GameEntries, entry => (entry.Name, (string?)entry.Action));
-        if (_optionsView) return Array.ConvertAll(OptionEntries, entry => (entry.Name, (string?)entry.Action));
+        if (_optionsView)
+        {
+            var opts = new (string, string?)[RetailConfigEntries.Length];
+            for (int i = 0; i < RetailConfigEntries.Length; i++)
+            {
+                var (name, action, _) = RetailConfigEntries[i];
+                string label = action switch
+                {
+                    "opt_sound" => $"{name}: {(_state?.SoundStereo != false ? "Stereo" : "Mono")}",
+                    "opt_cursor" => $"{name}: {(_state?.CursorMemory != false ? "On" : "Off")}",
+                    "opt_vib" => $"{name}: {(_state?.Vibration != false ? "On" : "Off")}",
+                    "opt_radar" => $"{name}: {(_state?.RadarDisplay != false ? "On" : "Off")}",
+                    _ => name,
+                };
+                opts[i] = (label, action);
+            }
+            return opts;
+        }
         var list = new (string, string?)[Entries.Length];
         for (int index = 0; index < list.Length; index++)
         {
@@ -1184,7 +1244,7 @@ public sealed class FieldMenuSession
             var owned = OwnedItems();
             if (_items == ItemsStep.List)
             {
-                if (_itemsCursor < owned.Count && _state.Units?.Item(owned[_itemsCursor]) is { Flags: not 0 })
+                if (_itemsTab == 0 && _itemsCursor < owned.Count && (_state.Units?.ItemMenuUse(owned[_itemsCursor].Id) ?? 0) is 1 or 2)
                 {
                     ConfirmSoundRequested?.Invoke();
                     _items = ItemsStep.Target;
@@ -1194,13 +1254,19 @@ public sealed class FieldMenuSession
             }
             else if (_items == ItemsStep.Target && _itemsCursor < owned.Count)
             {
-                int itemId = owned[_itemsCursor];
+                int itemId = owned[_itemsCursor].Id;
                 var members = Members();
+                int useMode = _state.Units?.ItemMenuUse(itemId) ?? 0;
                 if (_itemsTarget < members.Count && _state.Units?.Item(itemId) is { } use && _state.RemoveItem(itemId, 1))
                 {
-                    var v = _state.Vitals(members[_itemsTarget]);
-                    if ((use.Flags & 0x1) != 0) v.Hp = Math.Min(v.MaxHp, v.Hp + 50 * use.Amount);
-                    if ((use.Flags & 0x2) != 0) v.Ep = Math.Min(v.MaxEp, v.Ep + 10 * use.Amount);
+                    void Apply(GameState.CharacterVitals v)
+                    {
+                        if ((use.Flags & 0x8) != 0 && v.Hp <= 0) v.Hp = Math.Max(1, v.MaxHp * use.Amount / 20);
+                        if ((use.Flags & 0x1) != 0 && v.Hp > 0) v.Hp = Math.Min(v.MaxHp, v.Hp + 50 * use.Amount);
+                        if ((use.Flags & 0x2) != 0) v.Ep = Math.Min(v.MaxEp, v.Ep + 10 * use.Amount);
+                    }
+                    if (useMode == 2) { foreach (int m in members) Apply(_state.Vitals(m)); }
+                    else Apply(_state.Vitals(members[_itemsTarget]));
                     ConfirmSoundRequested?.Invoke();
                     _items = ItemsStep.List;
                     _itemsCursor = Math.Clamp(_itemsCursor, 0, Math.Max(0, OwnedItems().Count - 1));
@@ -1252,7 +1318,19 @@ public sealed class FieldMenuSession
         }
         if (MenuOpen && _agwsView && _state != null)
         {
-            ConfirmSoundRequested?.Invoke();
+            var members = Members();
+            if (_agwsCursor < members.Count)
+            {
+                var v = _state.Vitals(members[_agwsCursor]);
+                var unlocked = UnlockedAgwsUnits();
+                if (unlocked.Count > 0)
+                {
+                    int idx = unlocked.IndexOf(v.AgwsId);
+                    v.AgwsId = idx + 1 < unlocked.Count ? unlocked[idx + 1] : 0;
+                    ConfirmSoundRequested?.Invoke();
+                }
+                else RefuseSoundRequested?.Invoke();
+            }
             return;
         }
         if (MenuOpen && _partyView && _state != null)
@@ -1265,8 +1343,20 @@ public sealed class FieldMenuSession
             }
             else
             {
-                if (_partySwap != _partyCursor && _partySwap < members.Count && _partyCursor < members.Count)
-                    SwitchLeader();
+                if (_partySwap == _partyCursor && _partyCursor < _state.PartyMembers.Length && _state.PartyMembers[_partyCursor].Character > 0)
+                {
+                    int pos = _state.PartyMembers[_partyCursor].Position;
+                    _state.PartyMembers[_partyCursor].Position = (pos <= 0 ? _partyCursor + 1 : pos) % 9 + 1;
+                }
+                else if (_partySwap != _partyCursor && _partySwap < _state.PartyMembers.Length && _partyCursor < _state.PartyMembers.Length)
+                {
+                    var a = _state.PartyMembers[_partySwap];
+                    var b = _state.PartyMembers[_partyCursor];
+                    (a.Character, b.Character) = (b.Character, a.Character);
+                    (a.Position, b.Position) = (b.Position, a.Position);
+                    if (_partySwap == 0 || _partyCursor == 0)
+                        _state.Leader = GameState.LeaderNumber(_state.PartyMembers[0].Character);
+                }
                 ConfirmSoundRequested?.Invoke();
                 _partySwap = -1;
             }
@@ -1721,7 +1811,7 @@ public sealed class FieldMenuSession
             {
                 var places = new List<int>();
                 foreach (var slot in _state.PartyMembers)
-                    if (slot.Character > 0 && places.Count < 3) places.Add(places.Count + 1);
+                    if (slot.Character > 0 && places.Count < 3) places.Add(slot.Position is >= 1 and <= 9 ? slot.Position : places.Count + 1);
                 _formation ??= new RetailMenuFormation(FormationSurfaces, _pictures);
                 cubes = _formation.Polygons(places, (frame - WindowsAt) / 2, near * 1.1f);
             }
@@ -1819,6 +1909,7 @@ public sealed class FieldMenuSession
         // The help line: what the entry under the cursor does, or what choosing it did.
         screen.Offset = new Vector2(0f, RetailMenuScreen.Slid(HelpFrom, steps));
         string help = _status.Length > 0 ? _status
+            : _optionsView && _cursor < RetailConfigEntries.Length ? RetailConfigEntries[_cursor].Help
             : !_optionsView && !_minigamesView && _cursor < Entries.Length ? Entries[_cursor].Help
             : _cursor < list.Length ? list[_cursor].Name : "";
         HelpPanel(screen, help);
@@ -2459,12 +2550,18 @@ public sealed class FieldMenuSession
         HelpPanel(screen, _charsCursor < text.Help.Length ? text.Help[_charsCursor] : "");
     }
 
-    private List<int> OwnedItems()
+    private static readonly (int Kind, string Label)[] ItemTabs =
     {
-        var owned = new List<int>();
+        (0, "Items"), (1, "Weapons"), (2, "Ammo"), (3, "Accessories"), (10, "Special"),
+    };
+
+    private List<(int Kind, int Id, int Count)> OwnedItems()
+    {
+        var owned = new List<(int, int, int)>();
         if (_state == null) return owned;
-        for (int id = 1; id <= 0x48; id++)
-            if (_state.ItemCount(id) > 0) owned.Add(id);
+        int tabKind = ItemTabs[Math.Clamp(_itemsTab, 0, ItemTabs.Length - 1)].Kind;
+        foreach (var (kind, id, count) in _state.Inventory)
+            if (kind == tabKind && count > 0) owned.Add((kind, id, count));
         return owned;
     }
 
@@ -2533,31 +2630,38 @@ public sealed class FieldMenuSession
     {
         if (_state == null) return;
         var white = Vector4.One;
+        var greyed = new Vector4(0.45f, 0.45f, 0.45f, 1f);
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, Entries.Length > 0 ? Entries[0].Name : "Items");
+        var (tabKind, tabLabel) = ItemTabs[Math.Clamp(_itemsTab, 0, ItemTabs.Length - 1)];
+        string baseTitle = Entries.Length > 0 ? Entries[0].Name : "Items";
+        TitleBand(screen, _itemsTab == 0 ? baseTitle : $"{baseTitle}/{tabLabel}");
+        screen.Quad("menu_tab_l1", 16, 44, 29, 20, white);
+        screen.Quad("menu_tab_r1", 247, 44, 29, 20, white);
         var owned = OwnedItems();
         screen.Window(16, 66, 260, 300);
         screen.Edge(16, 66, 260, 300);
         int first = Math.Clamp(_itemsCursor - 4, 0, Math.Max(0, owned.Count - 10));
         for (int row = 0; row < 10 && first + row < owned.Count; row++)
         {
-            int id = owned[first + row];
+            var (kind, id, count) = owned[first + row];
             float top = 74 + 26 * row;
-            string name = ItemName?.Invoke(0, id) ?? "";
-            screen.Text($"{name} x{_state.ItemCount(id)}", 38, top, edged: true);
+            string name = ItemName?.Invoke(kind, id) ?? "";
+            bool usable = kind == 0 && (_state.Units?.ItemMenuUse(id) ?? 0) is 1 or 2;
+            screen.Text($"{name} x{count}", 38, top, kind == 0 && !usable ? greyed : null, edged: true);
             if (first + row == _itemsCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
         }
         if (owned.Count == 0) screen.Text("No items.", 38, 74, edged: true);
         var members = Members();
+        int targetMode = _items == ItemsStep.Target && _itemsCursor < owned.Count ? (_state.Units?.ItemMenuUse(owned[_itemsCursor].Id) ?? 0) : 0;
         for (int i = 0; i < members.Count; i++)
         {
             float top = 66 + 102 * i;
             MemberWindow(screen, 286, top, members[i], "Target", exp: false);
-            if (_items == ItemsStep.Target && i == _itemsTarget) screen.Quad(arrow, 288, top + 30, 16, 16, white);
+            if (_items == ItemsStep.Target && (targetMode == 2 || i == _itemsTarget)) screen.Quad(arrow, 288, top + 30, 16, 16, white);
         }
         string help = Entries.Length > 0 ? Entries[0].Help : "";
-        if (_itemsCursor < owned.Count && ItemTexts is { } it && owned[_itemsCursor] >= 1 && owned[_itemsCursor] <= it.Length && it[owned[_itemsCursor] - 1].Description.Length > 0)
-            help = string.Join("\n", it[owned[_itemsCursor] - 1].Description);
+        if (tabKind == 0 && _itemsCursor < owned.Count && ItemTexts is { } it && owned[_itemsCursor].Id >= 1 && owned[_itemsCursor].Id <= it.Length && it[owned[_itemsCursor].Id - 1].Description.Length > 0)
+            help = string.Join("\n", it[owned[_itemsCursor].Id - 1].Description);
         HelpPanel(screen, help);
     }
 
@@ -2617,6 +2721,16 @@ public sealed class FieldMenuSession
         HelpPanel(screen, help);
     }
 
+    private List<int> UnlockedAgwsUnits()
+    {
+        var list = new List<int>();
+        if (_state == null) return list;
+        int mask = _state.TakeAgws;
+        for (int bit = 0; bit < 16; bit++)
+            if ((mask & (1 << bit)) != 0) list.Add(17 + bit);
+        return list;
+    }
+
     private void AgwsWindows(RetailMenuScreen screen)
     {
         if (_state == null) return;
@@ -2629,11 +2743,19 @@ public sealed class FieldMenuSession
         for (int i = 0; i < members.Count; i++)
         {
             var v = _state.Vitals(members[i]);
-            float top = 80 + 48 * i;
-            string frame = v.AgwsId > 0 && AgwsNames is { } ag && v.AgwsId <= ag.Length && ag[v.AgwsId - 1].Length > 0
-                ? ag[v.AgwsId - 1]
+            float top = 80 + 72 * i;
+            int agwsIndex = v.AgwsId >= 17 ? v.AgwsId - 16 : v.AgwsId;
+            string frame = agwsIndex > 0 && AgwsNames is { } ag && agwsIndex <= ag.Length && ag[agwsIndex - 1].Length > 0
+                ? ag[agwsIndex - 1]
                 : v.AgwsId > 0 && ItemName?.Invoke(2, v.AgwsId) is { Length: > 0 } an ? an : "---";
             screen.Text($"{v.Name}  {frame}", 40, top, edged: true);
+            if (v.AgwsId > 0 && _state.Units != null)
+            {
+                var p = _state.Units.AgwsParts(v.AgwsId);
+                int wagl = 0;
+                for (int s = 0; s < 3; s++) wagl += _state.Units.WeaponWeight(_state.Units.AgwsWeapon(v.AgwsId, s));
+                screen.Text($"HP+{p.Hp} STR+{p.Strength} VIT+{p.Vitality} EDEF+{p.EtherDefence} AGL+{p.Agility} W.AGL {wagl}", 48, top + 24, edged: true);
+            }
             if (i == _agwsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
         }
         HelpPanel(screen, Entries.Length > 5 ? Entries[5].Help : "");
@@ -2651,6 +2773,9 @@ public sealed class FieldMenuSession
         {
             float top = 66 + 102 * i;
             MemberWindow(screen, 16, top, members[i], "Combatant", exp: false);
+            int pos = i < _state.PartyMembers.Length && _state.PartyMembers[i].Position is >= 1 and <= 9 ? _state.PartyMembers[i].Position : i + 1;
+            string rowLabel = pos <= 3 ? $"Front ({pos})" : pos <= 6 ? $"Mid ({pos})" : $"Back ({pos})";
+            screen.Text(_partySwap == i ? $"> {rowLabel}" : rowLabel, 270, top + 28, edged: true);
             if (i == _partyCursor) screen.Quad(arrow, 18, top + 30, 16, 16, white);
         }
         HelpPanel(screen, "Change the battle formation of the combatant.");

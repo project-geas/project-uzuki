@@ -78,6 +78,10 @@ public sealed class BattleSession
     /// <summary>The result frame the second page was turned to, from which its windows slide in.</summary>
     private int _secondPageFrom;
     private bool _resultPending, _victory;
+    private int _cameraTableIndex;
+    private readonly Dictionary<BattleCombatant, float> _deadFadeRates = new(ReferenceEqualityComparer.Instance);
+    public int CameraTableIndex => _cameraTableIndex;
+    public float DeadFadeRate(BattleCombatant unit) => _deadFadeRates.TryGetValue(unit, out float rate) ? rate : 0f;
 
     /// <summary>A member's line on the result screen: what it stands at after the battle and what it took.</summary>
     private readonly record struct ResultRow(int Character, int Level, int Hp, int MaxHp, int Ep, int MaxEp, int Next, int Experience, int Tech, int Ether, int Skill, RetailUnitTable.Gain Gain);
@@ -273,7 +277,15 @@ public sealed class BattleSession
                 Set(call.Ints[0], battle.SearchAttackTable(this, Value(call.Ints[1]), Value(call.Ints[2]), Value(call.Ints[3])));
             natives["think/THINK_CAM_EVENT(I)V"] = (_, call) =>
                 battle.CameraEvent(Value(call.Ints[0]), battle.UnitOf(Value(0x8010)));
-            natives["think/DEAD_TIME(II)V"] = static (_, _) => { };
+            natives["think/DEAD_TIME(II)V"] = (_, call) =>
+            {
+                // cmdDeadTime (OV01.OVL 0xa22590): sets unit actor +0xd0 fade rate = 1f / frames.
+                if (battle.UnitOf(Value(call.Ints[0])) is { } unit)
+                {
+                    int frames = Value(call.Ints[1]);
+                    battle._deadFadeRates[unit] = frames > 0 ? 1f / frames : 1f;
+                }
+            };
             natives["think/UNIT_CHANGE(II)V"] = (_, call) => battle.TransformUnit(Value(call.Ints[0]), Value(call.Ints[1]));
             natives["think/UNIT_CREATE(IIII)V"] = (_, call) => battle.CreateEnemyUnit(Value(call.Ints[0]), Value(call.Ints[1]), Value(call.Ints[2]));
             // VPAD_ENEBLE, VPAD_SET and VPAD_DISABLE (dataVPadModeSet, dataVPadSet): while on, the battle reads the virtual
@@ -2094,7 +2106,11 @@ public sealed class BattleSession
                 ["think/CAM_PERS_MOVE_MODE()V"] = (_, _) => _cameraMode = -3,
                 ["think/CAM_BANK_MOVE_MODE()V"] = (_, _) => _cameraMode = -4,
                 ["think/CAM_BANK(I)V"] = (_, call) => _bank = context!.Value(call.Ints[0]) * 0.1f,
-                ["think/CAM_TBL_SET(I)V"] = static (_, _) => { },
+                ["think/CAM_TBL_SET(I)V"] = (_, call) =>
+                {
+                    int idx = context!.Value(call.Ints[0]);
+                    if (idx >= 0) _cameraTableIndex = idx;
+                },
                 ["think/CAM_SET_POS(III)V"] = (_, call) => Put(CameraPoint.At(Point(call))),
                 // CAM_SET_ACT (cmdCamSetAct): the point stands on a unit (its number, a joint), offset by three
                 // hundredths turned with the unit; CAM_SET_ACT2 between two units, at a share of the way (hundredths)
