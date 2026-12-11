@@ -2796,6 +2796,7 @@ public sealed class FieldMapState
         AdvanceEnemies(delta);
         ApplyShadows();
         UpdateRadar();
+        if (_music != null) _music.Stereo = State.SoundStereo;
         _music?.Update(delta);
     }
 

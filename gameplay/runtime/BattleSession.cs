@@ -2368,14 +2368,11 @@ public sealed class BattleSession
             if (leader != 2) _party.Add(BattleRules.MakePartyMember(state, 2));
         }
 
-        // The encounter's bonus (calcCfEncount): a burnt enemy's (2) gives each member of the party a Boost, its points
-        // begun again; a stunned one's (1) begins their points again too.
-        if ((encounter.Bonus & 3) != 0)
+        // The encounter's bonus (OV01.OVL calcCfEncount 0x00a18620 & calcPartyStat 0x00a18680):
+        // bit 2 (burnt) grants +1 BoostGauge to each party member; Wait=0 is applied after unitParaInit below.
+        if ((encounter.Bonus & 2) != 0)
             foreach (var member in _party)
-            {
-                member.BoostPoints = 0;
-                if ((encounter.Bonus & 2) != 0) member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
-            }
+                member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
         _bank = 0f;
         string enemyName = BattleRules.FormatEnemyName(encounter.Source.Model, encounter.Group);
         bool forced = (encounter.Mode & 8) != 0;
@@ -2423,8 +2420,9 @@ public sealed class BattleSession
         Map = _catalog?.MonsterSets(state.Location)?.Map(encounter.Group, state.Location) ?? state.Location;
         LoadPrograms(state.Location, Map, encounter.Group);
         CameraEvent(4);
-        // The status panels come up on a slot of the four at random (menuStatDispCreate's menuTimeSet(rnd(3))).
-        SetEventSlot(Dice.Next(4));
+        // The status panels come up on a slot of the four at random (menuStatDispCreate's menuTimeSet(rnd(3))),
+        // unless calcCfEncount (0x00a18644) forces slot 1 (Critical) for a stunned encounter bonus (bit 1).
+        SetEventSlot((encounter.Bonus & 1) != 0 ? 1 : Dice.Next(4));
         _entryFrames = EntryFrames;
         // entryPhase00 opens the battle with the system's sound 0x25.
         _sounds.Clear();
@@ -2465,6 +2463,9 @@ public sealed class BattleSession
         _boosted = null;
         _countered = null;
         foreach (var fighter in Fighters()) { fighter.Wait = fighter.FullWait; fighter.Stocked = false; fighter.Boosted = false; }
+        // OV01.OVL calcCfEncount (0x00a18620): stunned (bit 1) or burnt (bit 2) zeroes party Wait for preemptive turn order.
+        if ((encounter.Bonus & 3) != 0)
+            foreach (var member in _party) member.Wait = 0;
         NextTurn(advance: false);
         _header = forced ? $"BATTLE — {enemyName}" : $"ENCOUNTER — {enemyName}";
         _log = $"{enemyName} engages the party!";

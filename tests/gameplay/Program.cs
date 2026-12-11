@@ -487,6 +487,24 @@ if (state.MailAttachmentState(2) != 1 || state.MailFlag((2 << 24) | 2) != 1)
 if (!state.DownloadMailAttachment(2) || state.MailAttachmentState(2) != 2 || state.MailFlag((2 << 24) | 2) != 2 || state.DownloadMailAttachment(2))
     throw new InvalidOperationException("GameState mail attachment download contract failed.");
 
+// Verify OV01.OVL calcCfEncount (Bonus bit 1 -> Critical slot + Wait=0; bit 2 -> +1 BoostGauge + Wait=0) and RetailMusic.FoldToMono.
+var bonusBattle = new BattleSession();
+var dummySource = new FieldActor { Model = "enemy/test" };
+bonusBattle.Start(new BattleTrigger(1, 0, dummySource, Bonus: 1), state, 210);
+if (bonusBattle.CurrentEventSlot != BattleEventSlotKind.Critical)
+    throw new InvalidOperationException("BattleSession calcCfEncount stunned bonus (bit 1) did not set Critical event slot.");
+foreach (var pm in bonusBattle.Party)
+    if (pm.Wait != 0) throw new InvalidOperationException("BattleSession calcCfEncount stunned bonus (bit 1) did not zero Wait.");
+bonusBattle.Start(new BattleTrigger(1, 0, dummySource, Bonus: 2), state, 210);
+foreach (var pm in bonusBattle.Party)
+    if (pm.Wait != 0 || pm.BoostGauge < 1) throw new InvalidOperationException("BattleSession calcCfEncount burnt bonus (bit 2) contract failed.");
+byte[] stereoSample = new byte[4];
+BitConverter.TryWriteBytes(stereoSample.AsSpan(0), (short)1000);
+BitConverter.TryWriteBytes(stereoSample.AsSpan(2), (short)-200);
+RetailMusic.FoldToMono(stereoSample);
+if (BitConverter.ToInt16(stereoSample, 0) != 400 || BitConverter.ToInt16(stereoSample, 2) != 400)
+    throw new InvalidOperationException("RetailMusic.FoldToMono contract failed.");
+
 var attract = new TitleAttractState();
 attract.Start();
 if (attract.Fade != TitleAttractState.FadeStart || attract.Selected != 0)
