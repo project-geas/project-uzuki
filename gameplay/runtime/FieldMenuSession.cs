@@ -1456,6 +1456,17 @@ public sealed class FieldMenuSession
             }
             return;
         }
+        // Reading an open mail: Circle downloads a pending attachment (OV02.OVL UmnMailAttachSet).
+        if (_mail != null && _state != null)
+        {
+            if (_state.DownloadMailAttachment(_mail.Id))
+            {
+                ConfirmSoundRequested?.Invoke();
+                _status = "Attachment downloaded.";
+            }
+            else RefuseSoundRequested?.Invoke();
+            return;
+        }
         if (MenuOpen && _save != SaveStep.None)
         {
             switch (_save)
@@ -2607,7 +2618,14 @@ public sealed class FieldMenuSession
         float rise = RetailMenuScreen.Slid(FootRise, steps);
         // The foot is tskUmnMailInfo's window, which MenuInfoWindow draws (its WindowDX's callback, 0x27a108): the menus'
         // help panel, rising from below the screen to stand from 384 to 438 (longplay 3624 s).
-        string info = _folderCursor < count ? (state.MailRead(state.MailBox[count - 1 - _folderCursor]) ? "Old/No attachments." : "New/No attachments.") : "";
+        string info = "";
+        if (_folderCursor < count)
+        {
+            int mid = state.MailBox[count - 1 - _folderCursor];
+            string readLabel = state.MailRead(mid) ? "Old" : "New";
+            string attLabel = state.MailAttachmentState(mid) switch { 1 => "Attachment", 2 => "Downloaded", _ => "No attachments." };
+            info = $"{readLabel}/{attLabel}";
+        }
         HelpPanel(screen, info, 384 + rise, 438 + rise);
     }
 

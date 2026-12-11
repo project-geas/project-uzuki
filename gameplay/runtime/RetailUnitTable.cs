@@ -490,16 +490,19 @@ public sealed class RetailUnitTable
         return (f?.Hp ?? 0, f?.Vitality ?? 0, f?.EtherDefence ?? 0, f?.Agility ?? 0, e?.Strength ?? 0);
     }
 
+    /// <summary>The technique weapon <paramref name="weapon"/> plays at record offset <paramref name="offset"/> (0x14 primary, 0x16 repeat, 0x18 W-ACT double), or 0.</summary>
+    public int WeaponTechnique(int weapon, int offset)
+    {
+        int record = Section(7) + (weapon - 1) * 32 + offset;
+        return weapon < 1 || Section(7) <= 0 || record + 2 > _data.Length ? 0 : BitConverter.ToInt16(_data, record);
+    }
+
     /// <summary>
     /// The technique an A.G.W.S. unit's weapon in slot <paramref name="slot"/> plays (keyCmd2tid): the weapon its default
     /// equipment holds there (6 bytes a slot, which dataPlUnitInit copies to the unit's 0x5e), and that weapon's
     /// technique at <paramref name="offset"/> of its record (0x14, or 0x16 for a key repeated); 0 when it has none.
     /// </summary>
-    public int AgwsTechnique(int unit, int slot, int offset)
-    {
-        int weapon = AgwsWeapon(unit, slot), record = Section(7) + (weapon - 1) * 32 + offset;
-        return weapon < 1 || Section(7) <= 0 || record + 2 > _data.Length ? 0 : BitConverter.ToInt16(_data, record);
-    }
+    public int AgwsTechnique(int unit, int slot, int offset) => WeaponTechnique(AgwsWeapon(unit, slot), offset);
 
     /// <summary>
     /// The side an A.G.W.S. unit holds its slot <paramref name="slot"/> weapon on: its default equipment's byte after the

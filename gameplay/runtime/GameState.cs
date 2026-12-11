@@ -525,6 +525,24 @@ public sealed class GameState
             default: return 0;
         }
     }
+    /// <summary>Sets mail <paramref name="id"/>'s attachment byte (0 = none, 1..127 = pending, bit 0x80 = downloaded).</summary>
+    public void SetMailAttachment(int id, byte attachment)
+    {
+        if (id >= 0 && id < MailCount) _mailAttachments[id] = attachment;
+    }
+
+    /// <summary>Returns mail <paramref name="id"/>'s attachment state: 0 none, 1 waiting, 2 downloaded.</summary>
+    public int MailAttachmentState(int id) =>
+        id < 0 || id >= MailCount || _mailAttachments[id] == 0 ? 0 : (_mailAttachments[id] & 0x80) == 0 ? 1 : 2;
+
+    /// <summary>Downloads mail <paramref name="id"/>'s pending attachment (sets bit 0x80 per <c>OV02.OVL</c> <c>UmnMailAttachSet</c>).</summary>
+    public bool DownloadMailAttachment(int id)
+    {
+        if (id < 0 || id >= MailCount || _mailAttachments[id] == 0 || (_mailAttachments[id] & 0x80) != 0) return false;
+        _mailAttachments[id] |= 0x80;
+        return true;
+    }
+
     public void UnlockEtherTec(int id) => _etherTecs.Add(id);
     public bool HasEtherTec(int id) => _etherTecs.Contains(id);
     public IReadOnlyCollection<int> EtherTecIds => _etherTecs;

@@ -734,9 +734,25 @@ public sealed class GameSession : IDisposable
         _movieOver = false;
         if (movie.Sound.Pcm.Length > 0)
         {
-            _audio.PlayPcm("movie", movie.Sound.Pcm, movie.Sound.SampleRate, movie.Sound.Channels == 2);
+            bool stereo = movie.Sound.Channels == 2 && _field.State.SoundStereo;
+            byte[] pcm = movie.Sound.Channels == 2 && !_field.State.SoundStereo ? DownmixStereoToMono(movie.Sound.Pcm) : movie.Sound.Pcm;
+            _audio.PlayPcm("movie", pcm, movie.Sound.SampleRate, stereo);
             _audio.SetPaused("movie", false);
         }
+    }
+
+    private static byte[] DownmixStereoToMono(byte[] stereoPcm16)
+    {
+        int frames = stereoPcm16.Length / 4;
+        var mono = new byte[frames * 2];
+        for (int i = 0; i < frames; i++)
+        {
+            short left = BitConverter.ToInt16(stereoPcm16, i * 4);
+            short right = BitConverter.ToInt16(stereoPcm16, i * 4 + 2);
+            short avg = (short)((left + right) >> 1);
+            BitConverter.TryWriteBytes(mono.AsSpan(i * 2), avg);
+        }
+        return mono;
     }
 
     private void StopMovie()
