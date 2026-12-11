@@ -183,6 +183,20 @@ public sealed class RetailUnitTable
         return item > 0 && items > 0 && record + 20 <= _data.Length && (BitConverter.ToUInt16(_data, record + 4) & 0x1000) != 0;
     }
 
+    /// <summary>
+    /// Field-menu usability of consumable item <paramref name="item"/> (MenuItemUseCheck, SLUS_204.69 0x289fd0):
+    /// 0 = unusable in field menu, 1 = single ally, 2 = all allies, 10 = special field use.
+    /// </summary>
+    public int ItemMenuUse(int item)
+    {
+        int items = Section(9), record = items + (item - 1) * 20;
+        if (item <= 0 || items <= 0 || record + 20 > _data.Length) return 0;
+        if ((BitConverter.ToUInt16(_data, record + 4) & 0x8000) == 0) return 0;
+        ushort flagsC = BitConverter.ToUInt16(_data, record + 0x0c);
+        if ((flagsC & 0x1e43) != 0) return (_data[record + 8] & 0x10) != 0 ? 2 : 1;
+        return (flagsC & 0x2000) != 0 ? 10 : 0;
+    }
+
     /// <summary>Whether armor/accessory <paramref name="accessory"/> cannot be sold (MenuShopNoSaleCheck 0x2a3c88: flag 0x1000 at +0x4).</summary>
     public bool AccessoryNoSale(int accessory) => Accessory(accessory) is { } rec && (rec.Flags & 0x1000) != 0;
 
@@ -202,6 +216,13 @@ public sealed class RetailUnitTable
 
     /// <summary>Whether weapon <paramref name="weapon"/> cannot be sold (MenuShopNoSaleCheck 0x2a3c74: flag 0x1000 at +0xc).</summary>
     public bool WeaponNoSale(int weapon) => Weapon(weapon) is { } rec && (rec.Flags & 0x1000) != 0;
+
+    /// <summary>A.G.W.S. weapon weight penalty (MenuAgwsWaglGet, SLUS_204.69 0x290458: s16 at +0x12 of section 7 record).</summary>
+    public int WeaponWeight(int weapon)
+    {
+        int weapons = Section(7), record = weapons + (weapon - 1) * 32;
+        return weapon > 0 && weapons > 0 && record + 32 <= _data.Length ? BitConverter.ToInt16(_data, record + 0x12) : 0;
+    }
 
     /// <summary>Retail buy price of bullet/ammo <paramref name="bullet"/> from batdat.bin section 10 (14 bytes/entry, dataAttGet 0xa1a428, u32 at +0x6).</summary>
     public int BulletPrice(int bullet)
