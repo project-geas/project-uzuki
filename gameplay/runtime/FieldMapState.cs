@@ -68,7 +68,7 @@ public sealed class FieldMapState
     /// <param name="PedestalEye">Where a pedestal camera (setCFPedestal, CameraType4) stands, fixed.</param>
     /// <param name="PedestalLook">The point a pedestal camera looks at, when it does not watch the player: its own point
     /// (mode 0), or a point along the fixed angles it is given (mode 2). Null watches the player (mode 1).</param>
-    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field, Vector3? PedestalEye = null, Vector3? PedestalLook = null);
+    public readonly record struct CameraPreset(float Pitch, float Azimuth, float Distance, float Field, Vector3? PedestalEye = null, Vector3? PedestalLook = null, float Roll = 0f);
 
     /// <summary>
     /// The height the retail's field camera looks down from: every camera of the retail starts with this angle, and
@@ -120,7 +120,16 @@ public sealed class FieldMapState
     private readonly Dictionary<int, CameraPreset> _cameras = new();
     private readonly Dictionary<int, (float Move, float Angle)> _cameraHokan = new();
     private readonly Dictionary<int, (int Mask, Vector3 Point)> _cameraLock = new();
+    private sealed class PlayControlState
+    {
+        public int Id, Mode, StartFrame, EndFrame, Signal;
+        public float Speed = 1f;
+        public bool Running;
+        public object? Camera;
+    }
+
     private readonly Dictionary<int, bool> _cameraPedestalHokan = new();
+    private readonly Dictionary<object, PlayControlState> _playControls = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<int, RetailFog> _fogs = new();
 
     /// <summary>
@@ -791,11 +800,14 @@ public sealed class FieldMapState
         {
             var target = preset.PedestalLook ?? (_playerId >= 0 && _portableField.HasActor(_playerId.ToString())
                 ? _portableField.ActorPosition(_playerId.ToString()) : PlayerPosition?.Position ?? Vector3.Zero) + new Vector3(0f, FollowFocusHeight, 0f);
+            bool pedestalHokan = !snap && _cameraPedestalHokan.TryGetValue(camera, out bool on) && on && _portableField.CameraScriptMode;
+            var eye = pedestalHokan ? Vector3.Lerp(_portableField.CameraEye, pedestalEye, 0.15f) : pedestalEye;
+            var look = pedestalHokan ? Vector3.Lerp(_portableField.CameraTarget, target, 0.15f) : target;
             _portableField.CameraScriptMode = true;
-            _portableField.CameraEye = pedestalEye;
-            _portableField.CameraTarget = target;
+            _portableField.CameraEye = eye;
+            _portableField.CameraTarget = look;
             _portableField.SetCameraPerspective(_shownField = Math.Clamp(preset.Field, 1f, 179f), _shownNear = 0.25f, _cameraFar);
-            _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
+            _portableField.SetCameraTransform(eye, look, CameraUp(eye, look, preset.Roll));
             ApplyFog(camera);
             return;
         }
@@ -5047,15 +5059,49 @@ public sealed class FieldMapState
             if (activePreset.PedestalEye is { } pedestalEye)
             {
                 var target = activePreset.PedestalLook ?? _portableField.ActorPosition(_playerId.ToString()) + new Vector3(0f, FollowFocusHeight, 0f);
-                _portableField.CameraEye = pedestalEye;
-                _portableField.CameraTarget = target;
-                _portableField.SetCameraTransform(pedestalEye, target, Vector3.UnitY);
+                bool hokan = _cameraPedestalHokan.TryGetValue(_camera, out bool on) && on;
+                var eye = hokan ? Vector3.Lerp(_portableField.CameraEye, pedestalEye, 0.15f) : pedestalEye;
+                var look = hokan ? Vector3.Lerp(_portableField.CameraTarget, target, 0.15f) : target;
+                _portableField.CameraEye = eye;
+                _portableField.CameraTarget = look;
+                _portableField.SetCameraTransform(eye, look, CameraUp(eye, look, activePreset.Roll));
             }
             else FitCameraToFloor(activePreset);
         }
+        ResolveActorCollisions();
         EnterGroup();
         CheckTouch();
         CheckEncounters();
+    }
+
+    private static Vector3 CameraUp(Vector3 eye, Vector3 target, float rollDegrees)
+    {
+        if (MathF.Abs(rollDegrees) < 0.001f) return Vector3.UnitY;
+        var forward = target - eye;
+        if (forward.LengthSquared() < 1e-6f) return Vector3.UnitY;
+        return Vector3.Transform(Vector3.UnitY, Matrix4x4.CreateFromAxisAngle(Vector3.Normalize(forward), DegToRad(rollDegrees)));
+    }
+
+    private void ResolveActorCollisions()
+    {
+        if (!_playerControl || _portableField == null || _playerId < 0 || !_portableField.HasActor(_playerId.ToString())) return;
+        var playerPos = _portableField.ActorPosition(_playerId.ToString());
+        const float minDist = ActorRadius * 2f;
+        bool moved = false;
+        foreach (var (_, actor) in _loaded)
+        {
+            if (ReferenceEquals(actor, PlayerCharacter) || !actor.Collision || actor.Gone || !actor.Visible || actor.Enemy) continue;
+            var pos = WorldPosition(actor);
+            if (MathF.Abs(playerPos.Y - pos.Y) >= EncounterHeight) continue;
+            float dx = playerPos.X - pos.X, dz = playerPos.Z - pos.Z;
+            float distSq = dx * dx + dz * dz;
+            if (distSq >= minDist * minDist || distSq < 1e-6f) continue;
+            float dist = MathF.Sqrt(distSq);
+            float push = minDist - dist;
+            playerPos = new Vector3(playerPos.X + dx / dist * push, playerPos.Y, playerPos.Z + dz / dist * push);
+            moved = true;
+        }
+        if (moved) _portableField.SetActorPosition(_playerId.ToString(), playerPos);
     }
 
     private const int BattleGroupSlot = 80;
@@ -5606,6 +5652,7 @@ public sealed class FieldMapState
         _cameraHokan.Clear();
         _cameraLock.Clear();
         _cameraPedestalHokan.Clear();
+        _playControls.Clear();
         _hiddenMapGroups.Clear();
         _mapVisible = true;
         _windParams.Clear();
@@ -5661,7 +5708,7 @@ public sealed class FieldMapState
             // One of the place's cameras: pitch (Floats[0], negative looking down), azimuth (Floats[1]),
             // roll (Floats[2]), distance from the player (Floats[3]), and vertical FOV (Floats[4]) in degrees.
             ["xeno/Camera.setCFAnglePers(IFFFFF)V"] = (_, call) => _cameras[call.Ints[0]] = new CameraPreset(
-                -call.Floats[0], call.Floats[1], call.Floats[3], call.Floats[4]),
+                -call.Floats[0], call.Floats[1], call.Floats[3], call.Floats[4], Roll: call.Floats[2]),
             // The map's points: a layout manager holds the group of points it places actors at.
             ["xeno/util/Layout.getManager(I)Lxeno/util/Layout;"] = (scene, call) =>
             {
@@ -6093,12 +6140,46 @@ public sealed class FieldMapState
             ["xeno/Sound.sequenceStop(I)V"] = (_, call) => _music?.Stop(call.Ints[0], 0),
             ["xeno/Movie.init(I)V"] = (_, call) => { FieldMovieId = call.Ints[0]; FieldMovieFrames = 0; },
             ["xeno/Movie.update()V"] = (_, _) => { if (FieldMovieId >= 0) FieldMovieFrames++; },
-            ["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) => call.Reference = scene.Create(scene.Class("xeno/PlayControl")),
-            ["xeno/PlayControl.init(IIIIF)V"] = static (_, _) => { },
-            ["xeno/PlayControl.init(II)V"] = static (_, _) => { },
-            ["xeno/PlayControl.loadCamera(Ljava/lang/Object;)V"] = static (_, _) => { },
-            ["xeno/PlayControl.start()V"] = static (_, _) => { },
-            ["xeno/PlayControl.stop()V"] = static (_, _) => { },
+            ["xeno/PlayControl.create()Lxeno/PlayControl;"] = (scene, call) =>
+            {
+                var pc = scene.Create(scene.Class("xeno/PlayControl"));
+                _playControls[pc] = new PlayControlState();
+                call.Reference = pc;
+            },
+            ["xeno/PlayControl.init(IIIIF)V"] = (_, call) =>
+            {
+                if (call.This != null && _playControls.TryGetValue(call.This, out var pc))
+                {
+                    pc.Id = call.Ints[0]; pc.Mode = call.Ints[1]; pc.StartFrame = call.Ints[2]; pc.EndFrame = call.Ints[3]; pc.Speed = call.Floats[0];
+                }
+            },
+            ["xeno/PlayControl.init(II)V"] = (_, call) =>
+            {
+                if (call.This != null && _playControls.TryGetValue(call.This, out var pc))
+                {
+                    pc.Id = call.Ints[0]; pc.Mode = call.Ints[1];
+                }
+            },
+            ["xeno/PlayControl.loadCamera(Ljava/lang/Object;)V"] = (_, call) =>
+            {
+                if (call.This != null && _playControls.TryGetValue(call.This, out var pc)) pc.Camera = call.References[0];
+            },
+            ["xeno/PlayControl.start()V"] = (_, call) =>
+            {
+                if (call.This != null && _playControls.TryGetValue(call.This, out var pc)) pc.Running = true;
+            },
+            ["xeno/PlayControl.stop()V"] = (_, call) =>
+            {
+                if (call.This != null && _playControls.TryGetValue(call.This, out var pc)) pc.Running = false;
+            },
+            ["xeno/PlayControl.signal(I)V"] = (_, call) =>
+            {
+                if (call.This != null && _playControls.TryGetValue(call.This, out var pc)) pc.Signal = call.Ints[0];
+            },
+            ["xeno/PlayControl.getSignal()I"] = (_, call) =>
+            {
+                call.Int = call.This != null && _playControls.TryGetValue(call.This, out var pc) ? pc.Signal : 0;
+            },
             ["xeno/Scene.stop()V"] = static (_, _) => { },
             ["xeno/Light.setGlobalPointLightCol(IFFF)V"] = (_, call) => SetGlobalPointLightColour(call.Ints[0], new Vector4(call.Floats[0], call.Floats[1], call.Floats[2], 1f)),
             ["xeno/Light.setGlobalPointLightPos(IFFF)V"] = (_, call) => SetGlobalPointLightPosition(call.Ints[0], new Vector3(call.Floats[0], call.Floats[1], call.Floats[2])),
