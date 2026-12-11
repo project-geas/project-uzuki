@@ -78,6 +78,7 @@ public sealed class BattleSession
     /// <summary>The result frame the second page was turned to, from which its windows slide in.</summary>
     private int _secondPageFrom;
     private bool _resultPending, _victory;
+    private readonly Dictionary<int, int> _lastMenuRow = new();
     private int _cameraTableIndex;
     private readonly Dictionary<BattleCombatant, float> _deadFadeRates = new(ReferenceEqualityComparer.Instance);
     public int CameraTableIndex => _cameraTableIndex;
@@ -4640,7 +4641,8 @@ public sealed class BattleSession
     {
         if (!_active || Busy || ActivePartyMember() is not { } member) return;
         EndCombo();
-        (_menuOpen, _menuRow, _menuStep, _menuUnfold) = (true, 0, 0, 0);
+        int initialRow = _state?.CursorMemory == true && _lastMenuRow.TryGetValue(member.CharacterId, out int savedRow) ? savedRow : 0;
+        (_menuOpen, _menuRow, _menuStep, _menuUnfold) = (true, initialRow, 0, 0);
         _sounds.Add(7);
         CameraEvent(0x12, member);
     }
@@ -4648,6 +4650,7 @@ public sealed class BattleSession
     /// <summary>Closes the battle menu (menuCloseBat, the system's sound 8).</summary>
     private void CloseMenu()
     {
+        if (ActivePartyMember() is { } acting) _lastMenuRow[acting.CharacterId] = _menuRow;
         _menuOpen = false;
         _sounds.Add(8);
     }
@@ -4796,17 +4799,20 @@ public sealed class BattleSession
         }
         else
         {
-            int number = _state?.Units?.Agws(actor.CharacterId) ?? 0;
+            int liveAgws = _state?.Vitals(actor.CharacterId).AgwsId ?? 0;
+            int number = liveAgws > 0 ? liveAgws : (_state?.Units?.Agws(actor.CharacterId) ?? 0);
             if (_state?.Units is not { } units || units.Numbered(number) is not { } table) return;
             // The A.G.W.S. is made from its own record and its pilot (dataUnitInitSet's copy, number 0x11 and on):
             // the pilot's ether attack and defence, dexterity, evasion and EP (calcTotalParaMenuSub), then its frame's
-            // HP, vitality, ether defence and agility and its engine's strength on top (AgwsParts).
+            // HP, vitality, ether defence and agility and its engine's strength on top (AgwsParts), minus W.AGL weight.
             var parts = units.AgwsParts(number);
+            int wagl = 0;
+            for (int s = 0; s < 3; s++) wagl += units.WeaponWeight(units.AgwsWeapon(number, s));
             var pilotRecord = actor.Record ?? table;
             var record = table with
             {
                 Hp = table.Hp + parts.Hp, Ep = actor.MaxEp, Strength = table.Strength + parts.Strength, Vitality = table.Vitality + parts.Vitality,
-                EtherAttack = pilotRecord.EtherAttack, EtherDefense = pilotRecord.EtherDefense + parts.EtherDefence, Agility = table.Agility + parts.Agility,
+                EtherAttack = pilotRecord.EtherAttack, EtherDefense = pilotRecord.EtherDefense + parts.EtherDefence, Agility = Math.Max(1, table.Agility + parts.Agility - wagl),
             };
             var raw = new byte[RetailUnitTable.RecordSize];
             for (int field = 0; field < raw.Length; field++) raw[field] = (byte)units.Field(number, field, 1);
