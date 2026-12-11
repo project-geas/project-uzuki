@@ -203,6 +203,16 @@ public sealed class RetailCatalog : IDisposable
     /// <summary>The sound set <paramref name="name"/> as the disc holds it; empty when the installation holds none.</summary>
     public byte[] SoundSet(string name) => InstalledBytes(Installation.PlaceMusic.BankAsset(name));
 
+    /// <summary>The sound effect sequences <paramref name="name"/> as the disc holds them; empty when the installation holds none.</summary>
+    public byte[] SoundEffects(string name) => InstalledBytes(Installation.PlaceMusic.EffectAsset(name));
+
+    /// <summary>Retail menu &amp; shop tables (<c>endou/{shop/shopdata,skill/skilldat,para/paraup,umn/umntxt,umn/histree,savemap}.bin</c>).</summary>
+    public byte[] ShopData() => InstalledBytes("menu_shopdata");
+    public byte[] SkillData() => InstalledBytes("menu_skilldat");
+    public byte[] ParaUpData() => InstalledBytes("menu_paraup");
+    public byte[] UmnTextData() => InstalledBytes("menu_umntxt");
+    public byte[] UmnHistoryData() => InstalledBytes("menu_histree");
+
     /// <summary>Sony's <c>LIBSD.IRX</c>, the driver's own sound module.</summary>
     public byte[] Libsd() => InstalledBytes(Installation.PlaceMusic.LibsdAsset);
 
@@ -488,16 +498,23 @@ public sealed class RetailCatalog : IDisposable
     /// </summary>
     public sealed record SaveMenuText(string Title, string[] Suffixes, string[] Cards, string Select, string PickCard, string Checking,
         string Notice, string PickFile, string Overwrite, string NewData, string Saving, string Complete, string Question, string[] Answers,
-        string Busy, string NewFile, string LevelLabel, string Number, string Time, string Money);
+        string Busy, string NewFile, string LevelLabel, string Number, string Time, string Money,
+        string LoadTitle = "Load", string LoadPickCard = "Select MEMORY CARD slot to load.", string LoadPickFile = "Select the data you wish to load.",
+        string LoadConfirm = "Load selected data from Memory Card (PS2) in\nMEMORY CARD ", string Loading = "Loading from Memory Card (PS2) in MEMORY CARD ",
+        string LoadBusy = "Loading...", string LoadNoData = "Xenosaga save data does not exist\non Memory Card (PS2) in MEMORY CARD ");
 
-    /// <summary>The Save screen's words, or null before schema 58.</summary>
+    /// <summary>The Save and Load screens' words from SLUS_204.69, or null before schema 58.</summary>
     public SaveMenuText? SaveMenu()
     {
         if (InstalledPath("menu_save") is not { } path || File.ReadAllLines(path) is not { Length: >= 18 } l) return null;
         string Joined(string line) => line.Replace('\t', '\n');
         var words = l[17].Split('\t');
-        return new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
-            l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
+        return l.Length >= 25
+            ? new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
+                l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "",
+                l[18], l[19], l[20], Joined(l[21]), l[22], l[23], Joined(l[24]))
+            : new SaveMenuText(l[0], l[1].Split('\t'), l[2].Split('\t'), l[3], l[4], l[5], Joined(l[6]), l[7], l[8], Joined(l[9]), l[10],
+                l[11], l[12], l[13].Split('\t'), l[14], l[15], l[16], words[0], words.Length > 1 ? words[1] : "", words.Length > 2 ? words[2] : "");
     }
 
     /// <summary>An object Unit_CreateUwamono draws: its model, and where its part 1 stands when it has one (the item box's lid's hinge).</summary>
@@ -723,6 +740,14 @@ public sealed class RetailCatalog : IDisposable
     public EtherText[]? ItemTexts() => InstalledPath("battle/item_texts") is { } path
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
         : null;
+
+    /// <summary>Retail skill names and descriptions from OV01.OVL <c>sklNameTbl</c> (0xa3ff00).</summary>
+    public EtherText[]? SkillTexts() => InstalledPath("battle/skill_texts") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
+        : null;
+
+    /// <summary>Retail A.G.W.S. frame/engine names from OV01.OVL <c>engNameTbl</c> (0xa420f8).</summary>
+    public string[]? AgwsNames() => InstalledPath("battle/agws_names") is { } path ? File.ReadAllLines(path) : null;
 
     /// <summary>The weapons' names, numbered from one, or null when the installation holds none.</summary>
     public string[]? WeaponNames() => InstalledPath("battle/weapon_names") is { } path ? File.ReadAllLines(path) : null;

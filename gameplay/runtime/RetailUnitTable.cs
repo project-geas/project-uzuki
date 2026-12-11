@@ -119,27 +119,72 @@ public sealed class RetailUnitTable
         return technique >= 1 && Section(3) > 0 && at + 2 <= _data.Length ? BitConverter.ToUInt16(_data, at) : 0;
     }
 
+    /// <summary>Default equipment record from batdat.bin section 17 (dataDefEquipGet).</summary>
+    public readonly record struct DefaultEquipment(int Weapon, int Armor, int[] Accessories, int Agws);
+
+    /// <summary>Reads character <paramref name="character"/>'s default weapon, armor, 3 accessories, and AGWS from section 17.</summary>
+    public DefaultEquipment DefaultEquip(int character)
+    {
+        int entries = Section(17);
+        int at = entries + (character - 1) * 32;
+        if (character < 1 || entries <= 0 || at + 32 > _data.Length)
+            return new DefaultEquipment(0, 0, new int[3], 0);
+        int weapon = BitConverter.ToInt16(_data, at + 0x00);
+        int armor = BitConverter.ToInt16(_data, at + 0x0e);
+        int[] accessories =
+        {
+            BitConverter.ToInt16(_data, at + 0x12),
+            BitConverter.ToInt16(_data, at + 0x14),
+            BitConverter.ToInt16(_data, at + 0x16),
+        };
+        int agws = BitConverter.ToInt16(_data, at + 0x18);
+        return new DefaultEquipment(weapon, armor, accessories, agws);
+    }
+
+    /// <summary>The skill number an accessory grants (section 11, halfword 0x0e), or 0 when none.</summary>
+    public int AccessorySkill(int accessory)
+    {
+        int accessories = Section(11), record = accessories + (accessory - 1) * 16;
+        return accessory > 0 && accessories > 0 && record + 16 <= _data.Length ? BitConverter.ToUInt16(_data, record + 0x0e) : 0;
+    }
+
     /// <summary>
     /// What character <paramref name="character"/>'s skills add where a caller asks with <paramref name="mask"/> and
-    /// <paramref name="bits"/> (calcSkill): each accessory it wears (its default equipment's three from byte 0x12; the
-    /// accessory's record, section 11, names a skill at halfword 0x0e) whose skill (section 12, 8 bytes a skill) holds the
-    /// mask in its halfword 0 and the bits in its halfword 2 adds that halfword's low seven bits. (calcSkill also counts
-    /// the three skills a member sets, which nothing here sets yet.)
+    /// <paramref name="bits"/> (calcSkill): counts both the three worn accessories (live when supplied, otherwise section 17
+    /// defaults) and the three equipped skills set by the player.
     /// </summary>
-    public int SkillBonus(int character, int mask, int bits)
+    public int SkillBonus(int character, int mask, int bits, IReadOnlyList<int>? liveAccessories = null, IReadOnlyList<int>? liveSkills = null)
     {
         int entries = Section(17), accessories = Section(11), skills = Section(12), bonus = 0;
-        int at = entries + (character - 1) * 32;
-        if (character < 1 || entries <= 0 || accessories <= 0 || skills <= 0 || at + 32 > _data.Length) return 0;
-        for (int slot = 0; slot < 3; slot++)
+        if (character < 1 || skills <= 0) return 0;
+        void AddSkill(int skill)
         {
-            int accessory = BitConverter.ToInt16(_data, at + 0x12 + 2 * slot), record = accessories + (accessory - 1) * 16;
-            if (accessory <= 0 || record + 16 > _data.Length) continue;
-            int skill = BitConverter.ToUInt16(_data, record + 0x0e), entry = skills + (skill - 1) * 8;
-            if (skill <= 0 || entry + 8 > _data.Length) continue;
+            int entry = skills + (skill - 1) * 8;
+            if (skill <= 0 || entry + 8 > _data.Length) return;
             int kind = BitConverter.ToUInt16(_data, entry), value = BitConverter.ToUInt16(_data, entry + 2);
             if ((kind & mask) != 0 && (value & bits) != 0) bonus += value & 0x7f;
         }
+        if (accessories > 0)
+        {
+            if (liveAccessories != null)
+            {
+                for (int slot = 0; slot < liveAccessories.Count && slot < 3; slot++)
+                {
+                    int acc = liveAccessories[slot];
+                    if (acc > 0) AddSkill(AccessorySkill(acc));
+                }
+            }
+            else if (entries > 0)
+            {
+                int at = entries + (character - 1) * 32;
+                if (at + 32 <= _data.Length)
+                    for (int slot = 0; slot < 3; slot++)
+                        AddSkill(AccessorySkill(BitConverter.ToInt16(_data, at + 0x12 + 2 * slot)));
+            }
+        }
+        if (liveSkills != null)
+            for (int slot = 0; slot < liveSkills.Count && slot < 3; slot++)
+                AddSkill(liveSkills[slot]);
         return bonus;
     }
 

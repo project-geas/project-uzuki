@@ -91,6 +91,11 @@ public sealed class GameSession : IDisposable
     private int _pauseHold;
     private int _pauseTick;
 
+    private RetailMusic? _battleMusic;
+    private bool _battleVictoryPlayed;
+    private RetailMusic? _umnMusic;
+    private RetailMusic? _sceneMusic;
+
     public GameSession(
         IGameSessionHost host,
         RetailCatalog catalog,
@@ -141,12 +146,27 @@ public sealed class GameSession : IDisposable
         FieldMenu.Talks = _catalog.UmnTalk;
         FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
+        FieldMenu.ItemName = (kind, id) => _catalog.ItemName(kind, id);
+        FieldMenu.ItemTexts = _catalog.ItemTexts();
+        FieldMenu.SkillTexts = _catalog.SkillTexts();
+        FieldMenu.AgwsNames = _catalog.AgwsNames();
+        FieldMenu.ParaUpData = _catalog.ParaUpData();
+        FieldMenu.SkillData = _catalog.SkillData();
+        FieldMenu.ShopData = _catalog.ShopData();
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.UmnCubeSurfaces = _catalog.UmnCubeSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
+        FieldMenu.CursorSoundRequested += () => Sound(_catalog.SoundMoveWav, "move");
+        FieldMenu.CancelSoundRequested += () => Sound(_catalog.SystemSound(2), "cancel");
+        FieldMenu.RefuseSoundRequested += () => Sound(_catalog.SystemSound(5), "refuse");
+        _stage.OnSequencePlay = (slot, volume) => _sceneMusic?.Play(slot, volume);
+        _stage.OnSequenceStop = (slot, fade) => _sceneMusic?.Stop(slot, fade);
+        _stage.OnEffectPlay = PlaySceneEffect;
+        _stage.OnEffectStop = id => _audio.Stop($"scene_sfx{id}");
         FieldMenu.Closed += () => SetFieldOverlay(false);
         FieldMenu.SaveRequested += SaveGame;
         FieldMenu.LoadRequested += LoadGame;
+        FieldMenu.LoadCancelled += () => { if (Stage == GameStage.Continue) Play(GameStage.Title); };
         FieldMenu.SettingsRequested += _host.OpenSettings;
         FieldMenu.ReturnToTitleRequested += () => Play(GameStage.Title);
         FieldMenu.EvsReturnRequested += placeId => ShowField(placeId, 1);
@@ -190,7 +210,7 @@ public sealed class GameSession : IDisposable
     public bool SaveGame(int slot = 1)
     {
         if (_field.Place is not { } place) return false;
-        _field.State.SaveTo(SaveSlotPath(slot), place.Id, 1, _catalog.SavePlace(place.Map), _saveView);
+        _field.State.SaveTo(SaveSlotPath(slot), place.Id, _field.Entrance, _catalog.SavePlace(place.Map), _saveView);
         return true;
     }
 
@@ -219,6 +239,18 @@ public sealed class GameSession : IDisposable
         if ((Battle.Active || Battle.Busy) && _field.Presentation is { } battleField && _field.ImageLoader is { } loadImage)
             Battle.Present(battleField, loadImage, name => _catalog.InstalledPath(name) != null, unit => _field.BattleUnitScreen(unit, 15), (unit, rise) => _field.BattleUnitNullScreen(unit, 0, rise), _field.BattlePlaceScreen);
             _field.MarkBattleUnit(Battle.Active || Battle.Busy ? Battle.MarkedUnit : null);
+        if (_battleMusic != null)
+        {
+            if (!_battleVictoryPlayed && Battle.ResultPage > 0)
+            {
+                _battleVictoryPlayed = true;
+                _battleMusic.StopNow(0);
+                _battleMusic.Play(1, 127);
+            }
+            _battleMusic.Update(delta);
+        }
+        UpdateUmnMusic(delta);
+        _sceneMusic?.Update(delta);
         if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
         // A save point the player pressed the circle at opens the Save screen.
         if (_field.SavePointUsed)
@@ -564,8 +596,11 @@ public sealed class GameSession : IDisposable
                 if (Slots.Active) { if (action == GameAction.Cross) { Slots.Close(); return true; } return false; }
                 if (FieldMenu.ShopOpen)
                 {
+                    if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveShopCursor(action == GameAction.Up ? -1 : 1); return true; }
+                    if (action is GameAction.Left or GameAction.Right or GameAction.L1 or GameAction.R1) { FieldMenu.ToggleShopMode(); return true; }
+                    if (action == GameAction.Circle) { FieldMenu.ChooseShop(); return true; }
                     if (action is GameAction.Cross or GameAction.Start) { FieldMenu.CloseShop(); return true; }
-                    return false;
+                    return true;
                 }
                 if (action is GameAction.Start or GameAction.Triangle)
                 {
@@ -586,8 +621,22 @@ public sealed class GameSession : IDisposable
                 }
                 return false;
 
-            case GameStage.NewGame:
             case GameStage.Continue:
+                if (FieldMenu.MenuOpen)
+                {
+                    if (action is GameAction.Up or GameAction.Down) { FieldMenu.MoveCursor(action == GameAction.Up ? -1 : 1); return true; }
+                    if (action == GameAction.Circle) { FieldMenu.Choose(); return true; }
+                    if (action == GameAction.Cross) { FieldMenu.Back(); return true; }
+                    return true;
+                }
+                if (action is GameAction.Start or GameAction.Circle or GameAction.Cross)
+                {
+                    Play(GameStage.Title);
+                    return true;
+                }
+                return false;
+
+            case GameStage.NewGame:
                 if (action is GameAction.Start or GameAction.Circle or GameAction.Cross)
                 {
                     Play(GameStage.Title);
@@ -607,10 +656,13 @@ public sealed class GameSession : IDisposable
         _host.StopLogo();
         if (stage != GameStage.Scene)
         {
+            StopSceneMusic();
             _script = null;
             _audio.Stop("voice");
             ShowSubtitle("", 0, 0, MessageLayout.DefaultLines);
         }
+        StopBattleMusic();
+        StopUmnMusic();
         _paused = false;
         _pauseHold = 0;
         _host.SetPauseVisible(false);
@@ -640,6 +692,12 @@ public sealed class GameSession : IDisposable
                 _host.SetNoticeText("The story continues in a later version.");
                 break;
             case GameStage.Continue:
+                if (FieldMenu.SaveMenu != null && _field.Presentation != null)
+                {
+                    _host.ApplyStageView(GameStage.Field);
+                    FieldMenu.OpenLoad(_field.State);
+                    break;
+                }
                 if (LoadMostRecentSave()) break;
                 _host.SetNoticeText("No saved game found.");
                 break;
@@ -736,7 +794,9 @@ public sealed class GameSession : IDisposable
         // cannot before a place is loaded, and the stage's own wrapper follows the binding it is given.
         natives["xeno/Sound.streamPlay(IIII)V"] = (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]));
         natives["xeno/Sound.streamPlay(II)V"] = (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], 127, 64));
-        _host.ShowSceneStage(_catalog.PlaceOfStage(_catalog.OpeningSceneNames[index]));
+        var scenePlace = _catalog.PlaceOfStage(_catalog.OpeningSceneNames[index]);
+        _host.ShowSceneStage(scenePlace);
+        StartSceneMusic(scenePlace);
         _stage.Bind(natives);
         using (var document = JsonDocument.Parse(_catalog.OpeningScenes[index]))
             _script = new SceneScript(document.RootElement, natives);
@@ -806,6 +866,7 @@ public sealed class GameSession : IDisposable
         _field.State.Bind(natives);
         natives["xeno/util/Runtime.setLocation(III)V"] = (_, call) => SetSceneLocation(call);
         _host.ShowSceneStage(place);
+        StartSceneMusic(place);
         _stage.Bind(natives);
         using (var document = JsonDocument.Parse(_catalog.StageScript(place.Stage)))
             _script = new SceneScript(document.RootElement, natives);
@@ -900,6 +961,7 @@ public sealed class GameSession : IDisposable
     {
         _field.SetBattleCamera(true);
         Battle.Start(encounter, _field.State, _field.Place?.Id ?? 0);
+        StartBattleMusic();
         if (_catalog.BattleModels() is { } battleModels)
             // Every fighter is passed, a model-less one as an empty model, so the field numbers them as the battle does.
             _field.StandBattle(Battle.Map, Battle.Light, Battle.Party.Concat(Battle.Enemies).Select(fighter =>
@@ -951,6 +1013,7 @@ public sealed class GameSession : IDisposable
 
     private void LeaveBattle(BattleOutcome outcome, BattleTrigger encounter, int placeId)
     {
+        StopBattleMusic();
         _field.LeaveBattle();
         _field.SetBattleCamera(false);
         SetFieldOverlay(false);
@@ -978,6 +1041,94 @@ public sealed class GameSession : IDisposable
                 encounter.Source.Gone = true;
             }
         }
+    }
+
+    private void StartBattleMusic()
+    {
+        StopBattleMusic();
+        if (_field.CreateAudioSandbox() is not { } sandbox) return;
+        // dataSndMuLoad (OV01.OVL 0xa2e160): tables at 0xa424d0 (BATTLE1/2/3) and 0xa424e0 (JINGLE1/JINGLE2/null).
+        bool finalBoss = Battle.Enemies.Any(e => e.CharacterId == 186);
+        bool boss = !finalBoss && Battle.Enemies.Any(e => e.CharacterId is >= 151 and <= 185);
+        string track = finalBoss ? "BATTLE3" : boss ? "BATTLE2" : "BATTLE1";
+        string? jingle = finalBoss ? null : boss ? "JINGLE2" : "JINGLE1";
+        if (_catalog.MusicSequence(track).Length == 0 || _catalog.SoundSet(track).Length == 0) return;
+        var sets = new List<string> { track };
+        var tracks = new List<PlaceMusicTrack> { new(track, true) };
+        if (jingle != null) tracks.Add(new(jingle, false));
+        _field.SetMusicPaused(true);
+        _battleVictoryPlayed = false;
+        _battleMusic = new RetailMusic(sandbox, _catalog, tracks, sets, _audio);
+    }
+
+    private void StopBattleMusic()
+    {
+        if (_battleMusic == null) return;
+        _battleMusic.Dispose();
+        _battleMusic = null;
+        _battleVictoryPlayed = false;
+        _field.SetMusicPaused(false);
+    }
+
+    private void UpdateUmnMusic(double delta)
+    {
+        if (FieldMenu.MailOpen)
+        {
+            if (_umnMusic == null && _field.CreateAudioSandbox() is { } sandbox
+                && _catalog.MusicSequence(Installation.PlaceMusic.UmnTrack).Length > 0
+                && _catalog.SoundSet(Installation.PlaceMusic.UmnTrack).Length > 0)
+            {
+                _field.SetMusicPaused(true);
+                _umnMusic = new RetailMusic(
+                    sandbox,
+                    _catalog,
+                    new[] { new PlaceMusicTrack(Installation.PlaceMusic.UmnTrack, true) },
+                    new[] { Installation.PlaceMusic.UmnTrack },
+                    _audio);
+            }
+            _umnMusic?.Update(delta);
+        }
+        else if (_umnMusic != null)
+        {
+            StopUmnMusic();
+        }
+    }
+
+    private void StopUmnMusic()
+    {
+        if (_umnMusic == null) return;
+        _umnMusic.Dispose();
+        _umnMusic = null;
+        if (_battleMusic == null) _field.SetMusicPaused(false);
+    }
+
+    private void StartSceneMusic(FieldPlace? place)
+    {
+        StopSceneMusic();
+        if (place == null || (place.Music.Count == 0 && place.SoundSets.Count == 0)) return;
+        if (_field.CreateAudioSandbox() is not { } sandbox) return;
+        _sceneMusic = new RetailMusic(sandbox, _catalog, place.Music, place.SoundSets, _audio);
+    }
+
+    private void StopSceneMusic()
+    {
+        if (_sceneMusic == null) return;
+        _sceneMusic.Dispose();
+        _sceneMusic = null;
+    }
+
+    private void PlaySceneEffect(int id, int volume)
+    {
+        int bank = id >> 16, number = id & 0xffff;
+        if (bank >= 2)
+        {
+            _sceneMusic?.PlayEffect(bank - 2, number);
+            return;
+        }
+        var wav = bank == 1 ? _catalog.FieldSound(number) : _catalog.SystemSound(number);
+        if (wav.Length == 0) return;
+        float linear = Math.Clamp(volume / 127f, 0.05f, 1f);
+        _audio.PlayWav($"scene_sfx{id}", wav, 20f * MathF.Log10(linear));
     }
 
     private void Sound(byte[] wav, string name)

@@ -187,6 +187,12 @@ public sealed class SceneStageState
     /// </summary>
     public int RenderLevel { get; private set; }
 
+    /// <summary>Audio callbacks wired by the session host for cutscene BGM and SFX playback.</summary>
+    public Action<int, int>? OnSequencePlay { get; set; }
+    public Action<int, int>? OnSequenceStop { get; set; }
+    public Action<int, int>? OnEffectPlay { get; set; }
+    public Action<int>? OnEffectStop { get; set; }
+
     /// <summary>The last sound effect id started by <c>Sound.effectPlay</c> during this cutscene.</summary>
     public int LastSoundEffect { get; private set; }
     public int SceneMovieId { get; private set; } = -1;
@@ -406,6 +412,7 @@ public sealed class SceneStageState
     private const float JawOpen = 0.14f, JawLoudness = 6000f;
 
     /// <summary>The voice's loudness on each tick since it started, and the tick it started on; empty for none.</summary>
+    private readonly HashSet<string> _shadowActors = new(StringComparer.Ordinal);
     private float[] _voiceLoudness = [];
     private long _voiceTick;
 
@@ -442,6 +449,7 @@ public sealed class SceneStageState
         _parents.Clear(); _held.Clear(); _heldUnits.Clear(); _args.Clear(); _motNoUpdate.Clear(); _windParams.Clear(); _splines.Clear();
         _stageMaps.Clear();
         _resourceNames.Clear();
+        _shadowActors.Clear();
         _playCamera = null; _playRunning = false; _playFrame = 0f; _playEnd = 0f; _playSpeed = 1f;
         ResetGlobalPointLights();
         // A scene comes in from black: the retail's scene runner fades the screen in as the scene starts
@@ -550,11 +558,15 @@ public sealed class SceneStageState
         natives["xeno/Chr.setVisible(Z)V"] = (_, call) => Show(call.This, call.Ints[0] != 0);
         natives["xeno/Unit.setVisible(Z)V"] = (_, call) => Show(call.This, call.Ints[0] != 0);
         // The shadow a character casts and the flags of its motion are not drawn yet.
-        natives["xeno/Chr.setShadow(II)V"] = static (_, _) => { };
+        natives["xeno/Chr.setShadow(II)V"] = (_, call) => SetActorShadow(call.This, call.Ints[0] != 0 || call.Ints[1] != 0);
         natives["xeno/Chr.shadow_map_id(I)V"] = static (_, _) => { };
-        natives["xeno/Chr.shadow_map_reset()V"] = static (_, _) => { };
-        natives["xeno/Sound.effectPlay(III)V"] = (_, call) => LastSoundEffect = call.Ints[0];
-        natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; };
+        natives["xeno/Chr.shadow_map_reset()V"] = (_, call) => SetActorShadow(call.This, false);
+        natives["xeno/Sound.effectPlay(III)V"] = (_, call) => { LastSoundEffect = call.Ints[0]; OnEffectPlay?.Invoke(call.Ints[0], call.Ints[1]); };
+        natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; OnEffectStop?.Invoke(call.Ints[0]); };
+        natives["xeno/Sound.sequencePlay(II)V"] = (_, call) => OnSequencePlay?.Invoke(call.Ints[0], call.Ints[1]);
+        natives["xeno/Sound.sequencePlay(I)V"] = (_, call) => OnSequencePlay?.Invoke(call.Ints[0], 127);
+        natives["xeno/Sound.sequenceStop(II)V"] = (_, call) => OnSequenceStop?.Invoke(call.Ints[0], call.Ints[1]);
+        natives["xeno/Sound.sequenceStop(I)V"] = (_, call) => OnSequenceStop?.Invoke(call.Ints[0], 0);
         natives["xeno/Chr.shadow_clip_scale(F)V"] = static (_, _) => { };
         natives["xeno/Chr.setMotionFlags(IZ)V"] = (_, call) => SetMotionFlags(call.This, call.Ints[0], call.Ints[1] != 0);
         natives["xeno/Chr.setMotNoUpdate(I)V"] = (_, call) =>
@@ -631,7 +643,7 @@ public sealed class SceneStageState
         // and does nothing else, so the game does nothing with it either.
         natives["xeno/Chr.setRotCNSParam(IFFFFF)V"] = static (_, _) => { };
         natives["xeno/Chr.rotCNS(IFFF)V"] = (_, call) => FacePoint(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
-        natives["xeno/Unit.setShadow(II)V"] = static (_, _) => { };
+        natives["xeno/Unit.setShadow(II)V"] = (_, call) => SetActorShadow(call.This, call.Ints[0] != 0 || call.Ints[1] != 0);
         natives["xeno/Unit.shadow_map_id(I)V"] = static (_, _) => { };
         // The same filter for a unit (the retail's Java_xeno_Unit_setFilter__I, 0x304928): the retail keeps the
         // filter of a unit in its own block, at 0x2e8 of it, where the number 2 is the Gunosys filter and the number
@@ -1647,6 +1659,19 @@ public sealed class SceneStageState
     /// </summary>
     /// <param name="actor">The actor the character is drawn in.</param>
     /// <param name="character">The character the script keeps.</param>
+    private void SetActorShadow(object? target, bool enabled)
+    {
+        string actor = ActorOf(target);
+        if (actor.Length == 0) return;
+        if (enabled) _shadowActors.Add(actor);
+        else _shadowActors.Remove(actor);
+        if (_portableField != null && _portableField.HasActor(actor))
+        {
+            var pos = _portableField.ActorPosition(actor);
+            _portableField.SetActorShadow(actor, new Vector3(pos.X, pos.Y + 0.02f, pos.Z), enabled && _portableField.ActorVisible(actor));
+        }
+    }
+
     private void DrawFilter(string actor, Character character)
     {
         float alpha = character.Filter == 0 ? 1f : Math.Clamp(character.FilterParams.X, 0f, 1f);

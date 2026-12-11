@@ -396,6 +396,7 @@ public sealed class FieldMapState
 
     /// <summary>The place the field shows.</summary>
     public FieldPlace? Place { get; private set; }
+    public int Entrance => _entrance;
 
     private IPortableFieldPresentation? _portableField;
 
@@ -2786,6 +2787,15 @@ public sealed class FieldMapState
         _music?.Update(delta);
     }
 
+    /// <summary>Creates a fresh PS2 IOP audio sandbox from the host when available.</summary>
+    public IPs2IopAudioSandbox? CreateAudioSandbox() => _sandboxProvider?.Invoke();
+
+    /// <summary>Pauses or resumes the current place's music (for battles or U.M.N. mode).</summary>
+    public void SetMusicPaused(bool paused)
+    {
+        if (_music != null) _music.Paused = paused;
+    }
+
     private IAudioHost? _audio;
 
     /// <summary>
@@ -2813,8 +2823,8 @@ public sealed class FieldMapState
                 if (delta.LengthSquared() > 1e-6f && playerKey != null)
                 {
                     var ppos = _portableField.ActorPosition(playerKey);
-                    float dx = ppos.X - prev.X, dz = ppos.Z - prev.Z;
-                    if (dx * dx + dz * dz <= 3.0f * 3.0f)
+                    float dx = ppos.X - prev.X, dy = ppos.Y - prev.Y, dz = ppos.Z - prev.Z;
+                    if (dx * dx + dz * dz <= 3.0f * 3.0f && MathF.Abs(dy) <= 2.5f)
                         _portableField.SetActorBasisTransform(playerKey, ppos + delta, _portableField.ActorWorldMatrix(playerKey));
                 }
             }
@@ -3206,6 +3216,15 @@ public sealed class FieldMapState
             var pos = _portableField.ActorPosition(nodeId);
             _portableField.SetActorShadow(nodeId, new Vector3(pos.X, pos.Y + 0.02f, pos.Z), _portableField.ActorVisible(nodeId));
         }
+        if (_playerId >= 0)
+        {
+            string playerKey = _playerId.ToString();
+            if (_portableField.HasActor(playerKey))
+            {
+                var ppos = _portableField.ActorPosition(playerKey);
+                _portableField.SetActorShadow(playerKey, new Vector3(ppos.X, ppos.Y + 0.02f, ppos.Z), _portableField.ActorVisible(playerKey));
+            }
+        }
     }
 
     /// <summary>Whether the radar's pictures are on the field the radar is drawn on.</summary>
@@ -3391,8 +3410,14 @@ public sealed class FieldMapState
         if (_catalog == null || _catalog.SoundMoveWav.Length == 0) return;
         _audio ??= _audioProvider?.Invoke();
         if (_audio == null) return;
-        // The id names the set (its high half: 0 the system's REGIST, 1 the field's REGISTCF) and the sound in it.
-        var wav = (id >> 16) == 1 ? _catalog.FieldSound(id & 0xffff) : _catalog.SystemSound(id & 0xffff);
+        int bank = id >> 16, number = id & 0xffff;
+        // High half 0 = resident REGIST, 1 = field REGISTCF, 2+ = place's loadse sound sets in the live IOP driver.
+        if (bank >= 2)
+        {
+            _music?.PlayEffect(bank - 2, number);
+            return;
+        }
+        var wav = bank == 1 ? _catalog.FieldSound(number) : _catalog.SystemSound(number);
         if (wav.Length == 0) return;
         float linear = Math.Clamp(volume / 127f, 0.05f, 1f);
         // Each sound plays in its own voice, as the driver's do: a shot does not cut off the aim's sound.
@@ -5108,7 +5133,7 @@ public sealed class FieldMapState
         // driver's own loop keeps it playing for as long as the place is shown.
         _music?.Dispose();
         _music = null;
-        if (found.Music.Count > 0 && _sandboxProvider != null)
+        if ((found.Music.Count > 0 || found.SoundSets.Count > 0) && _sandboxProvider != null)
         {
             _audio ??= _audioProvider?.Invoke();
             if (_audio != null) _music = new RetailMusic(_sandboxProvider(), catalog, found.Music, found.SoundSets, _audio);
@@ -5767,6 +5792,11 @@ public sealed class FieldMapState
                     case 2: actor.Filter = 2; call.Int = 4; break;
                     case 3: actor.Filter = 3; call.Int = 4; break;
                 }
+                if (_portableField != null && _actorNodes.TryGetValue(actor, out var fNode) && _portableField.HasActor(fNode))
+                {
+                    float alpha = actor.Filter == 0 ? 1f : Math.Clamp(actor.FilterParams.X, 0f, 1f);
+                    _portableField.SetActorColour(fNode, new Vector4(1f, 1f, 1f, alpha));
+                }
             },
             // The filter's four numbers (Java_xeno_Chr_setFilterParam__aF, 0x300368): the retail writes the first four
             // numbers of the array the script gives into the character, at 0x9c0 to 0x9cc of its own block.
@@ -5776,6 +5806,8 @@ public sealed class FieldMapState
                 actor.FilterParams = new Vector4(
                     numbers.Length > 0 ? numbers[0] : 0f, numbers.Length > 1 ? numbers[1] : 0f,
                     numbers.Length > 2 ? numbers[2] : 0f, numbers.Length > 3 ? numbers[3] : 0f);
+                if (actor.Filter != 0 && _portableField != null && _actorNodes.TryGetValue(actor, out var fNode) && _portableField.HasActor(fNode))
+                    _portableField.SetActorColour(fNode, new Vector4(1f, 1f, 1f, Math.Clamp(actor.FilterParams.X, 0f, 1f)));
             },
             ["xeno/Chr.setFlags(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Flags = call.Ints[0]; },
             ["xeno/Chr.setHand(I)V"] = static (_, _) => { },

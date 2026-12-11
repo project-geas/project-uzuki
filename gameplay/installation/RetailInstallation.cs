@@ -309,6 +309,13 @@ public sealed class RetailInstallation
                         executable.String(0x4c48c8),
                         executable.String(0x4c48b8),
                         string.Join('\t', executable.String(0x4daa78), Bare(0x4daa70), Bare(0x4daa68)),
+                        executable.String(0x4daa10),
+                        executable.String(0x4c3e28),
+                        executable.String(0x4c3ed0),
+                        Split(executable.String(0x4c40a0)),
+                        executable.String(0x4c3fd0),
+                        executable.String(0x4c4898),
+                        Split(executable.String(0x4c4450)),
                     });
                     files["menu_save"] = "menu_save.txt";
                     // The places a save names (MenuSaveMapNameGet: data\endou\savemap.bin, 0x46 bytes a place, its two
@@ -370,6 +377,10 @@ public sealed class RetailInstallation
                 files["items"] = "items.txt";
                 File.WriteAllLines(Path.Combine(stage, "battle", "item_texts.txt"), ItemTexts(battleOverlay));
                 files["battle/item_texts"] = "battle/item_texts.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "skill_texts.txt"), SkillTexts(battleOverlay));
+                files["battle/skill_texts"] = "battle/skill_texts.txt";
+                File.WriteAllLines(Path.Combine(stage, "battle", "agws_names.txt"), AgwsNames(battleOverlay));
+                files["battle/agws_names"] = "battle/agws_names.txt";
                 File.WriteAllBytes(Path.Combine(stage, "itembox.bin"), data.Read("karakama/itembox.dat"));
                 files["itembox"] = "itembox.bin";
                 // Where a battle's units stand: posTbl (0xa3dcf0, dataPosTblGet) holds 36 rows of 32 bytes, x, y, z and w as
@@ -705,6 +716,22 @@ public sealed class RetailInstallation
                     File.WriteAllBytes(Path.Combine(stage, installed), data.Read(member));
                     files[asset] = installed;
                 }
+                foreach (string track in PlaceMusic.BattleTracks)
+                {
+                    InstallMusic(PlaceMusic.BattleSequences + track + ".SMD", PlaceMusic.SequenceAsset(track), ".smd");
+                    InstallMusic(PlaceMusic.BattleSequences + track + ".SWD", PlaceMusic.BankAsset(track), ".swd");
+                }
+                foreach (string jingle in PlaceMusic.BattleJingles)
+                    InstallMusic(PlaceMusic.BattleSequences + jingle + ".SMD", PlaceMusic.SequenceAsset(jingle), ".smd");
+                InstallMusic(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SMD", PlaceMusic.SequenceAsset(PlaceMusic.UmnTrack), ".smd");
+                InstallMusic(PlaceMusic.Sequences + PlaceMusic.UmnTrack + ".SWD", PlaceMusic.BankAsset(PlaceMusic.UmnTrack), ".swd");
+                // Retail menu & shop data tables (endou/*).
+                InstallMusic("endou/shop/shopdata.bin", "menu_shopdata", ".bin");
+                InstallMusic("endou/skill/skilldat.bin", "menu_skilldat", ".bin");
+                InstallMusic("endou/para/paraup.bin", "menu_paraup", ".bin");
+                InstallMusic("endou/umn/umntxt.bin", "menu_umntxt", ".bin");
+                InstallMusic("endou/umn/histree.bin", "menu_histree", ".bin");
+                InstallMusic("endou/savemap.bin", "menu_savemap", ".bin");
                 foreach (string member in data.Paths)
                 {
                     int id = RetailScene.IdOf(member);
@@ -764,7 +791,10 @@ public sealed class RetailInstallation
                         places[id.ToString(System.Globalization.CultureInfo.InvariantCulture)]!["sound_sets"] =
                             new JsonArray(place.SoundSets.Select(name => (JsonNode)name).ToArray());
                         foreach (string set in place.SoundSets)
+                        {
                             InstallMusic(PlaceMusic.Banks + set + ".SWD", PlaceMusic.BankAsset(set), ".swd");
+                            InstallMusic(PlaceMusic.Banks + set + ".SED", PlaceMusic.EffectAsset(set), ".sed");
+                        }
                     }
                     var motions = new JsonObject();
                     foreach (var (buffer, pack) in place.Motions)
@@ -2176,6 +2206,37 @@ public sealed class RetailInstallation
         {
             int entry = OverlayOffset(overlay, 0xa3fba0 + 12 * item);
             yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+        }
+    }
+
+    /// <summary>The retail skills' names and descriptions from OV01.OVL <c>sklNameTbl</c> (0xa3ff00, 67 × 12-byte entries).</summary>
+    public static IEnumerable<string> SkillTexts(byte[] overlay)
+    {
+        string Text(int pointer)
+        {
+            if (pointer == 0) return "";
+            int at = OverlayOffset(overlay, pointer);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            return System.Text.Encoding.Latin1.GetString(overlay, at, end - at).Replace("\u00a2\u00a4", "\u25b3");
+        }
+        for (int skill = 0; skill < 67; skill++)
+        {
+            int entry = OverlayOffset(overlay, 0xa3ff00 + 12 * skill);
+            yield return Text(BitConverter.ToInt32(overlay, entry)) + "\t" + Text(BitConverter.ToInt32(overlay, entry + 4)).Replace('\n', '\t');
+        }
+    }
+
+    /// <summary>The retail A.G.W.S. frame/engine names from OV01.OVL <c>engNameTbl</c> (0xa420f8, 40 × 12-byte entries).</summary>
+    public static IEnumerable<string> AgwsNames(byte[] overlay)
+    {
+        for (int i = 0; i < 40; i++)
+        {
+            int entry = OverlayOffset(overlay, 0xa420f8 + 12 * i);
+            int ptr = BitConverter.ToInt32(overlay, entry);
+            if (ptr == 0) { yield return ""; continue; }
+            int at = OverlayOffset(overlay, ptr);
+            int end = Array.IndexOf(overlay, (byte)0, at);
+            yield return System.Text.Encoding.Latin1.GetString(overlay, at, end - at);
         }
     }
 
