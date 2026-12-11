@@ -741,6 +741,14 @@ public sealed class RetailCatalog : IDisposable
         ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
         : null;
 
+    /// <summary>Retail skill names and descriptions from OV01.OVL <c>sklNameTbl</c> (0xa3ff00).</summary>
+    public EtherText[]? SkillTexts() => InstalledPath("battle/skill_texts") is { } path
+        ? File.ReadAllLines(path).Select(line => line.Split('\t')).Select(parts => new EtherText(parts[0], parts[1..])).ToArray()
+        : null;
+
+    /// <summary>Retail A.G.W.S. frame/engine names from OV01.OVL <c>engNameTbl</c> (0xa420f8).</summary>
+    public string[]? AgwsNames() => InstalledPath("battle/agws_names") is { } path ? File.ReadAllLines(path) : null;
+
     /// <summary>The weapons' names, numbered from one, or null when the installation holds none.</summary>
     public string[]? WeaponNames() => InstalledPath("battle/weapon_names") is { } path ? File.ReadAllLines(path) : null;
 

@@ -147,7 +147,11 @@ public sealed class GameSession : IDisposable
         FieldMenu.SaveFaces = _catalog.SaveFaces();
         FieldMenu.SaveHeaders = slot => GameState.ReadHeader(SaveSlotPath(slot));
         FieldMenu.ItemName = (kind, id) => _catalog.ItemName(kind, id);
+        FieldMenu.ItemTexts = _catalog.ItemTexts();
+        FieldMenu.SkillTexts = _catalog.SkillTexts();
+        FieldMenu.AgwsNames = _catalog.AgwsNames();
         FieldMenu.ParaUpData = _catalog.ParaUpData();
+        FieldMenu.SkillData = _catalog.SkillData();
         FieldMenu.ShopData = _catalog.ShopData();
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.UmnCubeSurfaces = _catalog.UmnCubeSurfaces();

@@ -92,7 +92,11 @@ public sealed class FieldMenuSession
     private bool _shopSelling;
 
     public Func<int, int, string?>? ItemName { get; set; }
+    public RetailCatalog.EtherText[]? ItemTexts { get; set; }
+    public RetailCatalog.EtherText[]? SkillTexts { get; set; }
+    public string[]? AgwsNames { get; set; }
     public byte[]? ParaUpData { get; set; }
+    public byte[]? SkillData { get; set; }
     public byte[]? ShopData { get; set; }
 
     /// <summary>The frame the Ether screen's menu was opened from its pick, which its windows ease in from.</summary>
@@ -1119,7 +1123,7 @@ public sealed class FieldMenuSession
             {
                 int acc = _skillsSlot < 3 ? v.Accessories[_skillsSlot] : 0;
                 int sk = acc > 0 && _state.Units != null ? _state.Units.AccessorySkill(acc) : 0;
-                const int extractCost = 60;
+                int extractCost = SkillExtractCost(sk);
                 if (sk > 0 && !v.ExtractedSkills.Contains(sk) && v.SkillPoints >= extractCost)
                 {
                     v.SkillPoints -= extractCost;
@@ -2344,12 +2348,31 @@ public sealed class FieldMenuSession
         return baseCost + (rate * scaled) / 99;
     }
 
+    // SkillGetPtGet (SLUS_204.69 0x2b6a08): S.Pts cost at skilldat.bin offset 0x7e + skill * 2.
+    private int SkillExtractCost(int skill)
+    {
+        if (skill <= 0) return 0;
+        if (SkillData != null && 0x7e + skill * 2 + 2 <= SkillData.Length)
+            return BitConverter.ToUInt16(SkillData, 0x7e + skill * 2);
+        return 60;
+    }
+
+    private string SkillLabel(int skill) =>
+        SkillTexts is { } texts && skill >= 1 && skill <= texts.Length && texts[skill - 1].Name.Length > 0
+            ? texts[skill - 1].Name
+            : $"Skill {skill}";
+
+    private string SkillHelp(int skill) =>
+        SkillTexts is { } texts && skill >= 1 && skill <= texts.Length && texts[skill - 1].Description.Length > 0
+            ? string.Join("\n", texts[skill - 1].Description)
+            : "";
+
     private void ItemsWindows(RetailMenuScreen screen)
     {
         if (_state == null) return;
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, "ITEMS");
+        TitleBand(screen, Entries.Length > 0 ? Entries[0].Name : "Items");
         var owned = OwnedItems();
         screen.Window(16, 66, 260, 300);
         screen.Edge(16, 66, 260, 300);
@@ -2358,7 +2381,7 @@ public sealed class FieldMenuSession
         {
             int id = owned[first + row];
             float top = 74 + 26 * row;
-            string name = ItemName?.Invoke(0, id) ?? $"Item #{id}";
+            string name = ItemName?.Invoke(0, id) ?? "";
             screen.Text($"{name} x{_state.ItemCount(id)}", 38, top, edged: true);
             if (first + row == _itemsCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
         }
@@ -2370,7 +2393,10 @@ public sealed class FieldMenuSession
             MemberWindow(screen, 286, top, members[i], "Target", exp: false);
             if (_items == ItemsStep.Target && i == _itemsTarget) screen.Quad(arrow, 288, top + 30, 16, 16, white);
         }
-        HelpPanel(screen, _items == ItemsStep.Target ? "Select a party member to use this item on." : "Select an item to use.");
+        string help = Entries.Length > 0 ? Entries[0].Help : "";
+        if (_itemsCursor < owned.Count && ItemTexts is { } it && owned[_itemsCursor] >= 1 && owned[_itemsCursor] <= it.Length && it[owned[_itemsCursor] - 1].Description.Length > 0)
+            help = string.Join("\n", it[owned[_itemsCursor] - 1].Description);
+        HelpPanel(screen, help);
     }
 
     private void SkillsWindows(RetailMenuScreen screen)
@@ -2382,21 +2408,22 @@ public sealed class FieldMenuSession
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
         int user = EtherUser(members);
         var v = _state.Vitals(user);
-        TitleBand(screen, "SKILLS");
+        TitleBand(screen, Entries.Length > 3 ? Entries[3].Name : "Skills");
         PointsBand(screen, "S.Pts", v.SkillPoints);
         MemberWindow(screen, 265, 32, user, "Combatant", exp: false);
+        // MenuSkillListMain (SLUS_204.69 0x2b8df8): list window width 270 (0x10e).
         screen.Window(16, 150, 478, 210);
         screen.Edge(16, 150, 478, 210);
+        string help = Entries.Length > 3 ? Entries[3].Help : "";
         if (_skills == SkillsStep.Menu)
         {
-            string[] opts = { "Extract Skill (from Accessories)", "Set Equipped Skills (3 Slots)" };
+            string[] opts = { "Extract", "Set" };
             for (int i = 0; i < opts.Length; i++)
             {
                 float top = 166 + 28 * i;
                 screen.Text(opts[i], 40, top, edged: true);
                 if (i == _skillsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
             }
-            HelpPanel(screen, "Extract skills from worn accessories with S.Pts or equip up to 3 skills.");
         }
         else if (_skills == SkillsStep.Extract)
         {
@@ -2405,12 +2432,13 @@ public sealed class FieldMenuSession
                 int acc = v.Accessories[s];
                 int sk = acc > 0 && _state.Units != null ? _state.Units.AccessorySkill(acc) : 0;
                 bool known = sk > 0 && v.ExtractedSkills.Contains(sk);
+                int cost = SkillExtractCost(sk);
                 float top = 166 + 28 * s;
-                string line = acc > 0 ? $"Slot {s + 1}: Acc #{acc} -> Skill #{sk} {(known ? "[EXTRACTED]" : "(60 S.Pts)")}" : $"Slot {s + 1}: (Empty)";
+                string accName = acc > 0 && ItemName?.Invoke(3, acc) is { Length: > 0 } an ? an : "---";
+                string line = sk > 0 ? $"{accName}  {SkillLabel(sk)} {(known ? "OK" : $"{cost}")}" : accName;
                 screen.Text(line, 40, top, edged: true);
-                if (s == _skillsSlot) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+                if (s == _skillsSlot) { screen.Quad(arrow, 22, top + 2, 16, 16, white); if (sk > 0 && SkillHelp(sk).Length > 0) help = SkillHelp(sk); }
             }
-            HelpPanel(screen, "Press Circle to extract an accessory's skill using S.Pts.");
         }
         else
         {
@@ -2419,12 +2447,12 @@ public sealed class FieldMenuSession
                 int sk = v.ExtractedSkills[i];
                 bool eq = Array.IndexOf(v.EquippedSkills, sk) >= 0;
                 float top = 166 + 26 * i;
-                screen.Text($"Skill #{sk} {(eq ? "[EQUIPPED]" : "")}", 40, top, edged: true);
-                if (i == _skillsPick) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+                screen.Text($"{SkillLabel(sk)} {(eq ? "E" : "")}", 40, top, edged: true);
+                if (i == _skillsPick) { screen.Quad(arrow, 22, top + 2, 16, 16, white); if (SkillHelp(sk).Length > 0) help = SkillHelp(sk); }
             }
-            if (v.ExtractedSkills.Count == 0) screen.Text("No extracted skills yet.", 40, 166, edged: true);
-            HelpPanel(screen, "Press Circle to equip or unequip extracted skills (up to 3 active in battle).");
+            if (v.ExtractedSkills.Count == 0) screen.Text("No items.", 40, 166, edged: true);
         }
+        HelpPanel(screen, help);
     }
 
     private void AgwsWindows(RetailMenuScreen screen)
@@ -2433,18 +2461,20 @@ public sealed class FieldMenuSession
         var members = Members();
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, "A.G.W.S.");
+        TitleBand(screen, Entries.Length > 5 ? Entries[5].Name : "A.G.W.S.");
         screen.Window(16, 66, 478, 300);
         screen.Edge(16, 66, 478, 300);
         for (int i = 0; i < members.Count; i++)
         {
             var v = _state.Vitals(members[i]);
             float top = 80 + 48 * i;
-            string frame = v.AgwsId > 0 ? $"A.G.W.S. Unit #{v.AgwsId}" : "No A.G.W.S. assigned";
-            screen.Text($"{v.Name}: {frame}", 40, top, edged: true);
+            string frame = v.AgwsId > 0 && AgwsNames is { } ag && v.AgwsId <= ag.Length && ag[v.AgwsId - 1].Length > 0
+                ? ag[v.AgwsId - 1]
+                : v.AgwsId > 0 && ItemName?.Invoke(2, v.AgwsId) is { Length: > 0 } an ? an : "---";
+            screen.Text($"{v.Name}  {frame}", 40, top, edged: true);
             if (i == _agwsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
         }
-        HelpPanel(screen, "View assigned A.G.W.S. units for each party member.");
+        HelpPanel(screen, Entries.Length > 5 ? Entries[5].Help : "");
     }
 
     private void PartyWindows(RetailMenuScreen screen)
@@ -2453,14 +2483,15 @@ public sealed class FieldMenuSession
         var members = Members();
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, "PARTY");
+        // SLUS_204.69 0x4c55a0 ("Battle Formation") and 0x4c59e0 ("Change the battle formation of the combatant.").
+        TitleBand(screen, "Battle Formation");
         for (int i = 0; i < members.Count; i++)
         {
             float top = 66 + 102 * i;
-            MemberWindow(screen, 16, top, members[i], i == 0 ? "Leader" : "Combatant", exp: false);
+            MemberWindow(screen, 16, top, members[i], "Combatant", exp: false);
             if (i == _partyCursor) screen.Quad(arrow, 18, top + 30, 16, 16, white);
         }
-        HelpPanel(screen, _partySwap >= 0 ? "Select another member to swap party order." : "Select a member to change party order / leader.");
+        HelpPanel(screen, "Change the battle formation of the combatant.");
     }
 
     private void UmnMenuWindows(RetailMenuScreen screen)
@@ -2468,14 +2499,14 @@ public sealed class FieldMenuSession
         if (_state == null) return;
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, "U.M.N.");
+        TitleBand(screen, Entries.Length > 7 ? Entries[7].Name : "U.M.N.");
         screen.Window(16, 66, 478, 160);
         screen.Edge(16, 66, 478, 160);
         string[] entries =
         {
-            $"E-Mail ({_state.MailBox.Count} messages)",
-            $"Database ({_state.EtherTecIds.Count} Ether entries)",
-            _state.EvsReturn is { } ret ? $"E.V.S. (Return to Place {ret.Place})" : "E.V.S. (Unavailable)",
+            $"E-Mail ({_state.MailBox.Count})",
+            $"Database ({_state.EtherTecIds.Count})",
+            _state.EvsReturn is { } ret ? $"E.V.S. ({ret.Place})" : "E.V.S.",
         };
         for (int i = 0; i < entries.Length; i++)
         {
@@ -2483,7 +2514,7 @@ public sealed class FieldMenuSession
             screen.Text(entries[i], 40, top, edged: true);
             if (i == _umnMenuCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
         }
-        HelpPanel(screen, "Access U.M.N. E-Mail, Database, and E.V.S. simulation.");
+        HelpPanel(screen, Entries.Length > 7 ? Entries[7].Help : "");
     }
 
     private void ShopWindows(RetailMenuScreen screen)
@@ -2491,35 +2522,36 @@ public sealed class FieldMenuSession
         if (_state == null) return;
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        TitleBand(screen, _shopSelling ? "SHOP / SELL" : "SHOP / BUY");
-        screen.Window(16, 66, 330, 290);
-        screen.Edge(16, 66, 330, 290);
-        screen.Window(354, 66, 140, 72);
-        screen.Edge(354, 66, 140, 72);
-        screen.Text($"{_state.Gold} G", 368, 86, edged: true);
+        // MenuShopList (SLUS_204.69 0x2a41a4..0x2a41b0): y=80 (0x50), width=270 (0x10e); strings 0x4c7470/0x4c7488/0x4c72f0.
+        TitleBand(screen, _shopSelling ? "Sell" : "Buy");
+        screen.Window(16, 80, 270, 280);
+        screen.Edge(16, 80, 270, 280);
+        screen.Window(296, 80, 198, 64);
+        screen.Edge(296, 80, 198, 64);
+        screen.Text($"{_state.Gold} G", 310, 98, edged: true);
         if (_shopSelling)
         {
             var sellable = SellableItems();
             for (int i = 0; i < sellable.Count && i < 9; i++)
             {
                 var (id, name, price) = sellable[i];
-                float top = 76 + 28 * i;
-                screen.Text($"{name} x{_state.ItemCount(id)}  ({price} G)", 38, top, edged: true);
+                float top = 88 + 26 * i;
+                screen.Text($"{name} x{_state.ItemCount(id)}  {price}G", 38, top, edged: true);
                 if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
-            if (sellable.Count == 0) screen.Text("No items to sell.", 38, 76, edged: true);
+            if (sellable.Count == 0) screen.Text("No items.", 38, 88, edged: true);
         }
         else
         {
             for (int i = 0; i < DefaultShopStock.Length; i++)
             {
                 var item = DefaultShopStock[i];
-                float top = 76 + 28 * i;
-                screen.Text($"{item.Name}  {item.Cost} G  (x{_state.ItemCount(item.Id)})", 38, top, edged: true);
+                float top = 88 + 26 * i;
+                screen.Text($"{item.Name}  {item.Cost}G", 38, top, edged: true);
                 if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
         }
-        HelpPanel(screen, _status.Length > 0 ? _status : "Circle: Buy/Sell   Left/Right: Switch Buy/Sell   Cross: Exit");
+        HelpPanel(screen, _status.Length > 0 ? _status : _shopSelling ? "Sell items and weapons." : "Buy items and weapons.");
     }
 
     /// <summary>
@@ -2879,7 +2911,7 @@ public sealed class FieldMenuSession
                 screen.Text($"{eName} {(set ? "[SET]" : "")}", 40, top, edged: true);
                 if (i == _etherChoice) screen.Quad(arrow, 22, top + 2, 16, 16, white);
             }
-            HelpPanel(screen, "Press Circle to set or unset Ethers for battle.");
+            HelpPanel(screen, text.Help.Length > 1 ? text.Help[1] : "Set Ether. Caution: You must complete this step in order to utilize any Ether skill.");
             return;
         }
 
