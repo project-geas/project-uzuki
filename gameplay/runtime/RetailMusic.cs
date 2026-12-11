@@ -69,6 +69,22 @@ public sealed class RetailMusic : IDisposable
         set => _paused = value;
     }
 
+    /// <summary>When false, folds rendered stereo 16-bit PCM to mono in place (<c>Configuration -> Sound Output</c>).</summary>
+    public bool Stereo { get; set; } = true;
+
+    /// <summary>Folds interleaved stereo 16-bit LE PCM to centered mono in place.</summary>
+    public static void FoldToMono(byte[] stereoPcm16)
+    {
+        for (int i = 0; i + 3 < stereoPcm16.Length; i += 4)
+        {
+            short left = BitConverter.ToInt16(stereoPcm16, i);
+            short right = BitConverter.ToInt16(stereoPcm16, i + 2);
+            short avg = (short)((left + right) >> 1);
+            BitConverter.TryWriteBytes(stereoPcm16.AsSpan(i), avg);
+            BitConverter.TryWriteBytes(stereoPcm16.AsSpan(i + 2), avg);
+        }
+    }
+
     /// <summary>Plays a sound effect from loaded sound set slot <paramref name="setSlot"/>.</summary>
     public bool PlayEffect(int setSlot, int number)
     {
@@ -108,7 +124,11 @@ public sealed class RetailMusic : IDisposable
         int frames = (int)(Rate * delta);
         if (frames <= 0 || !_output.CanPushFrames(frames)) return;
         byte[] pcm = _sound.Render(frames);
-        if (pcm.Length > 0) _output.PushFrames(pcm);
+        if (pcm.Length > 0)
+        {
+            if (!Stereo) FoldToMono(pcm);
+            _output.PushFrames(pcm);
+        }
     }
 
     public void Dispose()

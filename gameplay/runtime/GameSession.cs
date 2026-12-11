@@ -259,9 +259,11 @@ public sealed class GameSession : IDisposable
                 _battleMusic.StopNow(0);
                 _battleMusic.Play(1, 127);
             }
+            _battleMusic.Stereo = _field.State.SoundStereo;
             _battleMusic.Update(delta);
         }
         UpdateUmnMusic(delta);
+        if (_sceneMusic != null) _sceneMusic.Stereo = _field.State.SoundStereo;
         _sceneMusic?.Update(delta);
         if (Stage == GameStage.Field) _field.State.PlaySeconds += delta;
         // A save point the player pressed the circle at opens the Save screen.
@@ -1116,6 +1118,7 @@ public sealed class GameSession : IDisposable
                     new[] { Installation.PlaceMusic.UmnTrack },
                     _audio);
             }
+            if (_umnMusic != null) _umnMusic.Stereo = _field.State.SoundStereo;
             _umnMusic?.Update(delta);
         }
         else if (_umnMusic != null)
