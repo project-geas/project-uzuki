@@ -153,6 +153,8 @@ public sealed class GameSession : IDisposable
         FieldMenu.ParaUpData = _catalog.ParaUpData();
         FieldMenu.SkillData = _catalog.SkillData();
         FieldMenu.ShopData = _catalog.ShopData();
+        FieldMenu.UmnTextData = _catalog.UmnTextData();
+        FieldMenu.UmnHistoryData = _catalog.UmnHistoryData();
         FieldMenu.FormationSurfaces = _catalog.FormationSurfaces();
         FieldMenu.UmnCubeSurfaces = _catalog.UmnCubeSurfaces();
         FieldMenu.ConfirmSoundRequested += () => Sound(_catalog.SoundConfirmWav, "confirm");
@@ -899,6 +901,7 @@ public sealed class GameSession : IDisposable
 
     private void ShowField(int place, int entrance)
     {
+        FieldMenu.Withdraw();
         _script = null;
         _eventMovies.Clear();
         _scriptWaiting = false;

@@ -18,7 +18,7 @@ public sealed class FieldMenuSession
 {
     private static readonly Rgba32 Backdrop = new(10, 15, 31, 235);
 
-    public readonly record struct ShopItem(int Id, string Name, int Cost);
+    public readonly record struct ShopItem(int Id, string Name, int Cost, int Kind = 0);
 
     public static readonly ShopItem[] DefaultShopStock =
     {
@@ -81,15 +81,17 @@ public sealed class FieldMenuSession
     private SkillsStep _skills;
     private int _skillsCursor, _skillsSlot, _skillsPick;
 
-    private enum CharsSubStep { None, Equip, Stats }
+    private enum CharsSubStep { None, Equip, EquipPick, Stats }
     private CharsSubStep _charsSub;
-    private int _charsSubCursor;
+    private int _charsSubCursor, _equipPickCursor;
 
-    private bool _agwsView, _partyView, _umnMenuView;
-    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor;
+    private bool _agwsView, _partyView, _umnMenuView, _umnDbView;
+    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor, _umnDbCursor;
 
     private int _shopCursor;
     private bool _shopSelling;
+    private bool _shopConfirm;
+    private bool _shopConfirmYes;
 
     public Func<int, int, string?>? ItemName { get; set; }
     public RetailCatalog.EtherText[]? ItemTexts { get; set; }
@@ -98,6 +100,8 @@ public sealed class FieldMenuSession
     public byte[]? ParaUpData { get; set; }
     public byte[]? SkillData { get; set; }
     public byte[]? ShopData { get; set; }
+    public byte[]? UmnTextData { get; set; }
+    public byte[]? UmnHistoryData { get; set; }
 
     /// <summary>The frame the Ether screen's menu was opened from its pick, which its windows ease in from.</summary>
     private int _etherIn = int.MinValue / 2;
@@ -486,15 +490,69 @@ public sealed class FieldMenuSession
         ShopOpen = true;
         _shopCursor = 0;
         _shopSelling = false;
+        _shopConfirm = false;
+        _shopConfirmYes = true;
         _frame = 0;
         _status = "";
         RefreshShop();
     }
 
+    /// <summary>
+    /// Stock of the active shop from <c>endou/shop/shopdata.bin</c> (MenuShopSortSet 0x2a36d0 / table 0x4c7738:
+    /// 0x170 bytes per shop; +0x00 items, +0x28 weapons, +0x50 armor/acc, +0x78 bullets, +0xa0 AGWS weapons,
+    /// +0xc8 AGWS acc, +0xf0 AGWS bullets, 20 u16 slots each, 0-terminated). Falls back to <see cref="DefaultShopStock"/>
+    /// only when shop data is not loaded (e.g. headless unit tests without an install).
+    /// </summary>
+    public IReadOnlyList<ShopItem> ShopStock()
+    {
+        if (ShopData is not { Length: >= 0x170 } data || _shopId < 0 || (_shopId + 1) * 0x170 > data.Length)
+            return DefaultShopStock;
+        int shopBase = _shopId * 0x170;
+        var stock = new List<ShopItem>();
+        // (offset within 0x170 record, GetItemName kind: 0=Item, 1=Weapon, 2=Bullet, 3=Armor/Accessory)
+        ReadOnlySpan<(int Offset, int Kind)> blocks = stackalloc (int, int)[]
+        {
+            (0x000, 0), (0x028, 1), (0x050, 3), (0x078, 2), (0x0a0, 1), (0x0c8, 3), (0x0f0, 2),
+        };
+        foreach (var (off, kind) in blocks)
+        {
+            for (int i = 0; i < 20; i++)
+            {
+                int id = BitConverter.ToUInt16(data, shopBase + off + i * 2);
+                if (id == 0) break;
+                string name = ItemName?.Invoke(kind, id) ?? "";
+                if (name.Length == 0) continue;
+                int price = RetailBuyPrice(kind, id);
+                stock.Add(new ShopItem(id, name, price, kind));
+            }
+        }
+        return stock.Count > 0 ? stock : DefaultShopStock;
+    }
+
+    private int RetailBuyPrice(int kind, int id)
+    {
+        var units = _state?.Units;
+        if (units == null) return 0;
+        return kind switch
+        {
+            0 => units.ItemPrice(id),
+            1 => units.Weapon(id)?.Price ?? 0,
+            2 => units.BulletPrice(id),
+            3 => units.Accessory(id)?.Price ?? 0,
+            _ => 0,
+        };
+    }
+
     public void MoveShopCursor(int step)
     {
         if (!ShopOpen || _state == null) return;
-        int count = _shopSelling ? SellableItems().Count : DefaultShopStock.Length;
+        if (_shopConfirm)
+        {
+            _shopConfirmYes = !_shopConfirmYes;
+            CursorSoundRequested?.Invoke();
+            return;
+        }
+        int count = _shopSelling ? SellableItems().Count : ShopStock().Count;
         if (count == 0) return;
         _shopCursor = ((_shopCursor + step) % count + count) % count;
         CursorSoundRequested?.Invoke();
@@ -503,6 +561,7 @@ public sealed class FieldMenuSession
     public void ToggleShopMode()
     {
         if (!ShopOpen) return;
+        _shopConfirm = false;
         _shopSelling = !_shopSelling;
         _shopCursor = 0;
         CursorSoundRequested?.Invoke();
@@ -511,13 +570,24 @@ public sealed class FieldMenuSession
     public void ChooseShop()
     {
         if (!ShopOpen || _state == null) return;
+        if (!_shopConfirm)
+        {
+            int count = _shopSelling ? SellableItems().Count : ShopStock().Count;
+            if (_shopCursor < 0 || _shopCursor >= count) { RefuseSoundRequested?.Invoke(); return; }
+            _shopConfirm = true;
+            _shopConfirmYes = true;
+            ConfirmSoundRequested?.Invoke();
+            return;
+        }
+        _shopConfirm = false;
+        if (!_shopConfirmYes) { CancelSoundRequested?.Invoke(); return; }
         if (_shopSelling)
         {
             var sellable = SellableItems();
             if (_shopCursor < sellable.Count)
             {
-                var (id, name, price) = sellable[_shopCursor];
-                if (_state.RemoveItem(id, 1))
+                var (kind, id, name, price) = sellable[_shopCursor];
+                if (_state.RemoveItem(id, 1, kind))
                 {
                     _state.AddGold(price);
                     ConfirmSoundRequested?.Invoke();
@@ -531,17 +601,23 @@ public sealed class FieldMenuSession
         if (!BuyShopItem(_shopCursor)) RefuseSoundRequested?.Invoke();
     }
 
-    private List<(int Id, string Name, int SellPrice)> SellableItems()
+    private List<(int Kind, int Id, string Name, int SellPrice)> SellableItems()
     {
-        var list = new List<(int, string, int)>();
+        var list = new List<(int, int, string, int)>();
         if (_state == null) return list;
-        for (int id = 1; id <= 0x48; id++)
+        foreach (var (kind, id, count) in _state.Inventory)
         {
-            if (_state.ItemCount(id) <= 0) continue;
-            string name = ItemName?.Invoke(0, id) ?? $"Item #{id}";
-            int price = 20;
-            foreach (var s in DefaultShopStock) if (s.Id == id) { price = Math.Max(1, s.Cost / 2); break; }
-            list.Add((id, name, price));
+            if (count <= 0 || kind is < 0 or > 3) continue;
+            if (kind == 0 && _state.Units?.ItemNoSale(id) == true) continue;
+            if (kind == 1 && _state.Units?.WeaponNoSale(id) == true) continue;
+            if (kind == 3 && _state.Units?.AccessoryNoSale(id) == true) continue;
+            string name = ItemName?.Invoke(kind, id) ?? "";
+            if (name.Length == 0) continue;
+            int buy = RetailBuyPrice(kind, id);
+            if (buy <= 0 && kind == 0)
+                foreach (var s in DefaultShopStock) if (s.Id == id) { buy = s.Cost; break; }
+            int price = Math.Max(1, buy / 2);
+            list.Add((kind, id, name, price));
         }
         return list;
     }
@@ -549,6 +625,7 @@ public sealed class FieldMenuSession
     public void CloseShop()
     {
         if (!ShopOpen) return;
+        if (_shopConfirm) { _shopConfirm = false; CancelSoundRequested?.Invoke(); return; }
         ShopOpen = false;
         _overlay?.Hide();
         Closed?.Invoke();
@@ -707,13 +784,14 @@ public sealed class FieldMenuSession
 
     public bool BuyShopItem(int index)
     {
-        if (_state == null || index < 0 || index >= DefaultShopStock.Length) return false;
-        var item = DefaultShopStock[index];
+        var stock = ShopStock();
+        if (_state == null || index < 0 || index >= stock.Count) return false;
+        var item = stock[index];
         if (_state.RemoveGold(item.Cost))
         {
-            _state.AddItem(item.Id, 1);
+            _state.AddItem(item.Id, 1, item.Kind);
             ConfirmSoundRequested?.Invoke();
-            _status = $"Purchased {item.Name} (owned: {_state.ItemCount(item.Id)}).";
+            _status = $"Purchased {item.Name} (owned: {_state.ItemCount(item.Id, item.Kind)}).";
             RefreshShop();
             return true;
         }
@@ -869,7 +947,7 @@ public sealed class FieldMenuSession
         }
     }
 
-    private bool HasAgws() => _state != null && Members().Any(m => _state.Vitals(m).AgwsId > 0);
+    private bool HasAgws() => _state != null && _state.TakeAgws != 0;
 
     /// <summary>The list the cursor stands in: the main menu's entries, the game options or the mini-games.</summary>
     private (string Name, string? Action)[] CurrentList()
@@ -949,14 +1027,29 @@ public sealed class FieldMenuSession
         }
         if (_umnMenuView)
         {
-            _umnMenuCursor = ((_umnMenuCursor + step) % 3 + 3) % 3;
+            if (_umnDbView && _state != null)
+            {
+                int c = Math.Max(1, _state.EtherTecIds.Count);
+                _umnDbCursor = ((_umnDbCursor + step) % c + c) % c;
+            }
+            else
+                _umnMenuCursor = ((_umnMenuCursor + step) % 3 + 3) % 3;
             CursorSoundRequested?.Invoke();
             return;
         }
         if (_chars && !_charsPicking && _charsSub != CharsSubStep.None)
         {
-            int c = _charsSub == CharsSubStep.Equip ? 5 : 8;
-            _charsSubCursor = ((_charsSubCursor + step) % c + c) % c;
+            if (_charsSub == CharsSubStep.EquipPick && _state != null)
+            {
+                var v = _state.Vitals(EtherUser(Members()));
+                int c = EquippableForSlot(v, _charsSubCursor).Count;
+                if (c > 0) _equipPickCursor = ((_equipPickCursor + step) % c + c) % c;
+            }
+            else
+            {
+                int c = _charsSub == CharsSubStep.Equip ? 5 : 8;
+                _charsSubCursor = ((_charsSubCursor + step) % c + c) % c;
+            }
             CursorSoundRequested?.Invoke();
             return;
         }
@@ -1181,6 +1274,7 @@ public sealed class FieldMenuSession
         }
         if (MenuOpen && _umnMenuView && _state != null)
         {
+            if (_umnDbView) { ConfirmSoundRequested?.Invoke(); return; }
             if (_umnMenuCursor == 0)
             {
                 if (_state.MailBox.Count > 0 && Mails?.Invoke(_state.MailBox[^1]) is { } mail)
@@ -1195,6 +1289,12 @@ public sealed class FieldMenuSession
                     _umnTurn = Vector3.Zero;
                 }
                 else RefuseSoundRequested?.Invoke();
+            }
+            else if (_umnMenuCursor == 1)
+            {
+                ConfirmSoundRequested?.Invoke();
+                _umnDbView = true;
+                _umnDbCursor = 0;
             }
             else if (_umnMenuCursor == 2 && _state.EvsReturn is { } ret && (_hasPlace?.Invoke(ret.Place) ?? true))
             {
@@ -1213,10 +1313,45 @@ public sealed class FieldMenuSession
                 if (_charsCursor == 0) { ConfirmSoundRequested?.Invoke(); _charsSub = CharsSubStep.Equip; _charsSubCursor = 0; }
                 else if (_charsCursor == 1)
                 {
-                    for (int s = 0; s < 3; s++) v.Accessories[s] = 0;
+                    for (int s = 0; s < 3; s++)
+                    {
+                        if (v.Accessories[s] > 0) _state.AddItem(v.Accessories[s], 1, 3);
+                        v.Accessories[s] = 0;
+                    }
                     ConfirmSoundRequested?.Invoke();
                 }
                 else if (_charsCursor == 2) { ConfirmSoundRequested?.Invoke(); _charsSub = CharsSubStep.Stats; _charsSubCursor = 0; }
+            }
+            else if (_charsSub == CharsSubStep.Equip)
+            {
+                _charsSub = CharsSubStep.EquipPick;
+                _equipPickCursor = 0;
+                ConfirmSoundRequested?.Invoke();
+            }
+            else if (_charsSub == CharsSubStep.EquipPick)
+            {
+                var options = EquippableForSlot(v, _charsSubCursor);
+                if (_equipPickCursor >= 0 && _equipPickCursor < options.Count)
+                {
+                    var (kind, newId, _) = options[_equipPickCursor];
+                    int oldId = _charsSubCursor switch
+                    {
+                        0 => v.WeaponId,
+                        1 => v.ArmorId,
+                        _ => v.Accessories[_charsSubCursor - 2],
+                    };
+                    if (newId != oldId)
+                    {
+                        if (newId > 0 && !_state.RemoveItem(newId, 1, kind)) { RefuseSoundRequested?.Invoke(); return; }
+                        if (oldId > 0) _state.AddItem(oldId, 1, kind);
+                        if (_charsSubCursor == 0) v.WeaponId = newId;
+                        else if (_charsSubCursor == 1) v.ArmorId = newId;
+                        else v.Accessories[_charsSubCursor - 2] = newId;
+                    }
+                    ConfirmSoundRequested?.Invoke();
+                    _charsSub = CharsSubStep.Equip;
+                }
+                else RefuseSoundRequested?.Invoke();
             }
             else if (_charsSub == CharsSubStep.Stats)
             {
@@ -1490,7 +1625,8 @@ public sealed class FieldMenuSession
         else if (_skills == SkillsStep.Menu) _skills = SkillsStep.None;
         else if (_agwsView) _agwsView = false;
         else if (_partyView) { if (_partySwap >= 0) _partySwap = -1; else _partyView = false; }
-        else if (_umnMenuView) _umnMenuView = false;
+        else if (_umnMenuView) { if (_umnDbView) _umnDbView = false; else _umnMenuView = false; }
+        else if (_chars && !_charsPicking && _charsSub == CharsSubStep.EquipPick) _charsSub = CharsSubStep.Equip;
         else if (_chars && !_charsPicking && _charsSub != CharsSubStep.None) _charsSub = CharsSubStep.None;
         else if (_chars && _charsPicking) _chars = false;
         else if (_chars) _charsPicking = true;
@@ -2249,7 +2385,12 @@ public sealed class FieldMenuSession
         screen.Window(16, 313, 478, 63);
         screen.Edge(16, 313, 478, 63);
         int agility = _state.Units?.Numbered(user) is { } unit ? unit.Agility : 0;
-        var stats = new (int Value, int Digits)[] { (v.Attack, 3), (v.Defense, 3), (v.EtherAttack, 3), (v.EtherDefense, 3), (v.Dexterity, 2), (v.Evasion, 2), (agility, 2) };
+        var eq = v.EquipBonuses(_state.Units);
+        var stats = new (int Value, int Digits)[]
+        {
+            (v.Attack + eq.Str, 3), (v.Defense + eq.Vit, 3), (v.EtherAttack + eq.Eatk, 3), (v.EtherDefense + eq.Edef, 3),
+            (v.Dexterity + eq.Dex, 2), (v.Evasion + eq.Eva, 2), (agility, 2),
+        };
         // Where each column's labels end (fitted to the longplay at 1606 s: 61, 221 and 378 are their last lit texels).
         float[] ends = { 64, 224, 381 }, figures = { 104, 264, 424 };
         for (int stat = 0; stat < stats.Length && stat < text.Stats.Length; stat++)
@@ -2260,7 +2401,7 @@ public sealed class FieldMenuSession
             string shown = RetailMenuScreen.Pad(stats[stat].Value, stats[stat].Digits);
             screen.Figures(shown, figures[column] - 11 * shown.Length, top + 1, large: true);
         }
-        if (_charsSub == CharsSubStep.Equip)
+        if (_charsSub is CharsSubStep.Equip or CharsSubStep.EquipPick)
         {
             string arrow = $"menu_arrow_{_frame / 4 % 8}";
             string EquipName(int kind, int id) => id > 0 && ItemName?.Invoke(kind, id) is { Length: > 0 } n ? n : "---";
@@ -2279,6 +2420,20 @@ public sealed class FieldMenuSession
                 float top = 74 + 26 * i;
                 screen.Text(labels[i], 38, top, edged: true);
                 if (i == _charsSubCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+            }
+            if (_charsSub == CharsSubStep.EquipPick)
+            {
+                var options = EquippableForSlot(v, _charsSubCursor);
+                screen.Window(264, 66, 230, 150);
+                screen.Edge(264, 66, 230, 150);
+                int first = Math.Max(0, _equipPickCursor - 4);
+                for (int row = 0; row < 5 && first + row < options.Count; row++)
+                {
+                    int idx = first + row;
+                    float top = 74 + 26 * row;
+                    screen.Text(options[idx].Name, 286, top, edged: true);
+                    if (idx == _equipPickCursor) screen.Quad(arrow, 268, top + 2, 16, 16, white);
+                }
             }
             HelpPanel(screen, text.Help.Length > 0 ? text.Help[0] : "");
             return;
@@ -2501,27 +2656,93 @@ public sealed class FieldMenuSession
         HelpPanel(screen, "Change the battle formation of the combatant.");
     }
 
+    private List<(int Kind, int Id, string Name)> EquippableForSlot(GameState.CharacterVitals v, int slot)
+    {
+        int kind = slot == 0 ? 1 : 3;
+        var list = new List<(int, int, string)> { (kind, 0, "---") };
+        if (_state == null) return list;
+        int mask = RetailUnitTable.EquipMaskFor(v.CharacterId);
+        foreach (var (k, id, count) in _state.Inventory)
+        {
+            if (k != kind || count <= 0 || id <= 0) continue;
+            if (_state.Units != null)
+            {
+                if (slot == 0)
+                {
+                    if (_state.Units.Weapon(id) is not { } w || (w.Flags & 0x4000) == 0 || (w.EquipMask & mask) == 0) continue;
+                }
+                else
+                {
+                    if (_state.Units.Accessory(id) is not { } a || (a.EquipMask & mask) == 0) continue;
+                    bool isArmor = (a.Flags & 0x0800) != 0;
+                    if (slot == 1 ? !isArmor : isArmor) continue;
+                }
+            }
+            string name = ItemName?.Invoke(kind, id) ?? "";
+            if (name.Length > 0) list.Add((kind, id, name));
+        }
+        return list;
+    }
+
+    private (string Title, string Description) UmnPluginText(int block)
+    {
+        if (UmnTextData is { } data && (block + 1) * 128 <= data.Length)
+        {
+            int start = block * 128;
+            int tEnd = Array.IndexOf(data, (byte)0, start, 32);
+            string title = System.Text.Encoding.Latin1.GetString(data, start, tEnd < 0 ? 32 : tEnd - start);
+            int dEnd = Array.IndexOf(data, (byte)0, start + 32, 96);
+            string desc = System.Text.Encoding.Latin1.GetString(data, start + 32, dEnd < 0 ? 96 : dEnd - (start + 32));
+            return (title, desc);
+        }
+        return block switch
+        {
+            0 => ("Mail Plug-in", ""),
+            1 => ("Database Plug-in", ""),
+            3 => ("EVS (Environmental Simulator)", ""),
+            _ => ("", ""),
+        };
+    }
+
     private void UmnMenuWindows(RetailMenuScreen screen)
     {
         if (_state == null) return;
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
         TitleBand(screen, Entries.Length > 7 ? Entries[7].Name : "U.M.N.");
+        if (_umnDbView)
+        {
+            var dbPlugin = UmnPluginText(1);
+            screen.Window(16, 66, 478, 280);
+            screen.Edge(16, 66, 478, 280);
+            screen.Text(dbPlugin.Title, 32, 72, edged: true);
+            var ids = _state.EtherTecIds.ToList();
+            int first = Math.Max(0, _umnDbCursor - 7);
+            for (int row = 0; row < 8 && first + row < ids.Count; row++)
+            {
+                int idx = first + row;
+                int id = ids[idx];
+                string name = _state.EtherTexts is { } et && id >= 1 && id <= et.Length ? et[id - 1].Name : $"Entry {id}";
+                float top = 102 + 26 * row;
+                screen.Text(name, 40, top, edged: true);
+                if (idx == _umnDbCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            if (ids.Count == 0) screen.Text("No entries.", 40, 102, edged: true);
+            HelpPanel(screen, dbPlugin.Description);
+            return;
+        }
         screen.Window(16, 66, 478, 160);
         screen.Edge(16, 66, 478, 160);
-        string[] entries =
+        int[] blocks = { 0, 1, 3 };
+        for (int i = 0; i < blocks.Length; i++)
         {
-            $"E-Mail ({_state.MailBox.Count})",
-            $"Database ({_state.EtherTecIds.Count})",
-            _state.EvsReturn is { } ret ? $"E.V.S. ({ret.Place})" : "E.V.S.",
-        };
-        for (int i = 0; i < entries.Length; i++)
-        {
+            var (title, _) = UmnPluginText(blocks[i]);
             float top = 82 + 32 * i;
-            screen.Text(entries[i], 40, top, edged: true);
+            screen.Text(title, 40, top, edged: true);
             if (i == _umnMenuCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
         }
-        HelpPanel(screen, Entries.Length > 7 ? Entries[7].Help : "");
+        var active = UmnPluginText(blocks[Math.Clamp(_umnMenuCursor, 0, blocks.Length - 1)]);
+        HelpPanel(screen, active.Description.Length > 0 ? active.Description : (Entries.Length > 7 ? Entries[7].Help : ""));
     }
 
     private void ShopWindows(RetailMenuScreen screen)
@@ -2529,34 +2750,52 @@ public sealed class FieldMenuSession
         if (_state == null) return;
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
-        // MenuShopList (SLUS_204.69 0x2a41a4..0x2a41b0): y=80 (0x50), width=270 (0x10e); strings 0x4c7470/0x4c7488/0x4c72f0.
+        // MenuShopList (SLUS_204.69 0x2a41a4..0x2a41b0): y=80 (0x50), width=270 (0x10e); header 0x4c7858 "List                   Price".
         TitleBand(screen, _shopSelling ? "Sell" : "Buy");
         screen.Window(16, 80, 270, 280);
         screen.Edge(16, 80, 270, 280);
+        screen.Text("List                   Price", 32, 84, edged: true);
         screen.Window(296, 80, 198, 64);
         screen.Edge(296, 80, 198, 64);
         screen.Text($"{_state.Gold} G", 310, 98, edged: true);
+        const int VisibleRows = 9;
         if (_shopSelling)
         {
             var sellable = SellableItems();
-            for (int i = 0; i < sellable.Count && i < 9; i++)
+            int first = Math.Max(0, _shopCursor - VisibleRows + 1);
+            for (int row = 0; row < VisibleRows && first + row < sellable.Count; row++)
             {
-                var (id, name, price) = sellable[i];
-                float top = 88 + 26 * i;
-                screen.Text($"{name} x{_state.ItemCount(id)}  {price}G", 38, top, edged: true);
-                if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+                int idx = first + row;
+                var (kind, id, name, price) = sellable[idx];
+                float top = 110 + 26 * row;
+                screen.Text($"{name} x{_state.ItemCount(id, kind)}  {price}G", 38, top, edged: true);
+                if (idx == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
-            if (sellable.Count == 0) screen.Text("No items.", 38, 88, edged: true);
+            if (sellable.Count == 0) screen.Text("No items.", 38, 110, edged: true);
         }
         else
         {
-            for (int i = 0; i < DefaultShopStock.Length; i++)
+            var stock = ShopStock();
+            int first = Math.Max(0, _shopCursor - VisibleRows + 1);
+            for (int row = 0; row < VisibleRows && first + row < stock.Count; row++)
             {
-                var item = DefaultShopStock[i];
-                float top = 88 + 26 * i;
-                screen.Text($"{item.Name}  {item.Cost}G", 38, top, edged: true);
-                if (i == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
+                int idx = first + row;
+                var item = stock[idx];
+                float top = 110 + 26 * row;
+                int held = _state.ItemCount(item.Id, item.Kind);
+                screen.Text(held > 0 ? $"{item.Name} ({held})  {item.Cost}G" : $"{item.Name}  {item.Cost}G", 38, top, edged: true);
+                if (idx == _shopCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
+        }
+        if (_shopConfirm)
+        {
+            // Retail confirmation strings from SLUS_204.69 0x4c76f8 (" Buy it?") and 0x4c76e8 (" Sell it?").
+            screen.Window(296, 160, 198, 84);
+            screen.Edge(296, 160, 198, 84);
+            screen.Text(_shopSelling ? " Sell it?" : " Buy it?", 310, 168, edged: true);
+            screen.Text("Yes", 334, 196, edged: true);
+            screen.Text("No", 404, 196, edged: true);
+            screen.Quad(arrow, _shopConfirmYes ? 316 : 386, 198, 16, 16, white);
         }
         HelpPanel(screen, _status.Length > 0 ? _status : _shopSelling ? "Sell items and weapons." : "Buy items and weapons.");
     }
@@ -3085,10 +3324,11 @@ public sealed class FieldMenuSession
     private void RefreshShop()
     {
         if (_overlay == null || !ShopOpen || _state == null) return;
-        var buttons = new UIPanelButton[DefaultShopStock.Length + 1];
-        for (int i = 0; i < DefaultShopStock.Length; i++)
-            buttons[i] = new($"shop_{i}", DefaultShopStock[i].Name, false, i == 0);
-        buttons[DefaultShopStock.Length] = new("shop_close", "Leave Shop");
+        var stock = ShopStock();
+        var buttons = new UIPanelButton[stock.Count + 1];
+        for (int i = 0; i < stock.Count; i++)
+            buttons[i] = new($"shop_{i}", $"{stock[i].Name} ({stock[i].Cost} G)", false, i == 0);
+        buttons[stock.Count] = new("shop_close", "Leave Shop");
         _overlay.Present(new UIPanelDocument(
             $"SHOP #{_shopId}",
             $"Gold: {_state.Gold} G",

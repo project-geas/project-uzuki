@@ -2310,10 +2310,14 @@ public sealed class BattleSession
                     fighter.Agility = record.Agility;
                     // The party fights with the statistics its levels have grown to, not the table's first ones.
                     var grown = state.Vitals(member.Character);
+                    var eqBonus = grown.EquipBonuses(state.Units);
                     fighter.Record = record with
                     {
-                        Hp = grown.MaxHp, Ep = grown.MaxEp, Strength = grown.Attack, Vitality = grown.Defense,
-                        EtherAttack = grown.EtherAttack, EtherDefense = grown.EtherDefense,
+                        Hp = grown.MaxHp, Ep = grown.MaxEp,
+                        Strength = Math.Clamp(grown.Attack + eqBonus.Str, 1, 999),
+                        Vitality = Math.Clamp(grown.Defense + eqBonus.Vit, 1, 999),
+                        EtherAttack = Math.Clamp(grown.EtherAttack + eqBonus.Eatk, 1, 999),
+                        EtherDefense = Math.Clamp(grown.EtherDefense + eqBonus.Edef, 1, 999),
                     };
                     fighter.Equipment = state.Units.Equipment(member.Character);
                 }

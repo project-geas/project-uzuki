@@ -148,6 +148,76 @@ public sealed class RetailUnitTable
         return accessory > 0 && accessories > 0 && record + 16 <= _data.Length ? BitConverter.ToUInt16(_data, record + 0x0e) : 0;
     }
 
+    /// <summary>Armor/Accessory record from batdat.bin section 11 (16 bytes/entry, dataAccGet 0xa1a548).</summary>
+    public readonly record struct AccessoryRecord(int Price, int Flags, int EquipMask, int Str, int Vit, int Eatk, int Edef, int Dex, int Eva, int Skill);
+
+    /// <summary>Reads armor/accessory <paramref name="accessory"/> from section 11, or null when out of range.</summary>
+    public AccessoryRecord? Accessory(int accessory)
+    {
+        int accessories = Section(11), record = accessories + (accessory - 1) * 16;
+        if (accessory <= 0 || accessories <= 0 || record + 16 > _data.Length) return null;
+        return new AccessoryRecord(
+            Price: BitConverter.ToInt32(_data, record),
+            Flags: BitConverter.ToUInt16(_data, record + 4),
+            EquipMask: BitConverter.ToUInt16(_data, record + 6),
+            Str: (sbyte)_data[record + 8],
+            Vit: (sbyte)_data[record + 9],
+            Eatk: (sbyte)_data[record + 10],
+            Edef: (sbyte)_data[record + 11],
+            Dex: (sbyte)_data[record + 12],
+            Eva: (sbyte)_data[record + 13],
+            Skill: BitConverter.ToUInt16(_data, record + 14));
+    }
+
+    /// <summary>Retail buy price of consumable item <paramref name="item"/> from batdat.bin section 9 (20 bytes/entry, u32 at +0x0).</summary>
+    public int ItemPrice(int item)
+    {
+        int items = Section(9), record = items + (item - 1) * 20;
+        return item > 0 && items > 0 && record + 20 <= _data.Length ? BitConverter.ToInt32(_data, record) : 0;
+    }
+
+    /// <summary>Whether item <paramref name="item"/> cannot be sold (MenuShopNoSaleCheck 0x2a3c5c: flag 0x1000 at +0x4).</summary>
+    public bool ItemNoSale(int item)
+    {
+        int items = Section(9), record = items + (item - 1) * 20;
+        return item > 0 && items > 0 && record + 20 <= _data.Length && (BitConverter.ToUInt16(_data, record + 4) & 0x1000) != 0;
+    }
+
+    /// <summary>Whether armor/accessory <paramref name="accessory"/> cannot be sold (MenuShopNoSaleCheck 0x2a3c88: flag 0x1000 at +0x4).</summary>
+    public bool AccessoryNoSale(int accessory) => Accessory(accessory) is { } rec && (rec.Flags & 0x1000) != 0;
+
+    /// <summary>Weapon record from batdat.bin section 7 (32 bytes/entry, dataWpnGet 0xa1a3d8 / MenuBoxMoneyGet 0x28f560).</summary>
+    public readonly record struct WeaponRecord(int Price, int Flags, int EquipMask);
+
+    /// <summary>Reads weapon <paramref name="weapon"/> from section 7 (u32 price at +0x2, u16 equip mask at +0x8, u16 flags at +0xc).</summary>
+    public WeaponRecord? Weapon(int weapon)
+    {
+        int weapons = Section(7), record = weapons + (weapon - 1) * 32;
+        if (weapon <= 0 || weapons <= 0 || record + 32 > _data.Length) return null;
+        return new WeaponRecord(
+            Price: BitConverter.ToInt32(_data, record + 2),
+            Flags: BitConverter.ToUInt16(_data, record + 0xc),
+            EquipMask: BitConverter.ToUInt16(_data, record + 8));
+    }
+
+    /// <summary>Whether weapon <paramref name="weapon"/> cannot be sold (MenuShopNoSaleCheck 0x2a3c74: flag 0x1000 at +0xc).</summary>
+    public bool WeaponNoSale(int weapon) => Weapon(weapon) is { } rec && (rec.Flags & 0x1000) != 0;
+
+    /// <summary>Retail buy price of bullet/ammo <paramref name="bullet"/> from batdat.bin section 10 (14 bytes/entry, dataAttGet 0xa1a428, u32 at +0x6).</summary>
+    public int BulletPrice(int bullet)
+    {
+        int bullets = Section(10), record = bullets + (bullet - 1) * 14;
+        return bullet > 0 && bullets > 0 && record + 14 <= _data.Length ? BitConverter.ToInt32(_data, record + 6) : 0;
+    }
+
+    /// <summary>Character equip bitmask from chrEquipGet (SLUS_204.69 0x28fbb8): 0x8000 &gt;&gt; (unit - 1) for human units 1..16.</summary>
+    public static int EquipMaskFor(int unitNumber)
+    {
+        if (unitNumber <= 0) return 0;
+        int shift = unitNumber < 17 ? unitNumber - 1 : unitNumber - 17;
+        return shift is >= 0 and < 16 ? (0x8000 >> shift) : 0;
+    }
+
     /// <summary>
     /// What character <paramref name="character"/>'s skills add where a caller asks with <paramref name="mask"/> and
     /// <paramref name="bits"/> (calcSkill): counts both the three worn accessories (live when supplied, otherwise section 17
