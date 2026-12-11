@@ -1209,20 +1209,25 @@ public sealed class FieldMenuSession
             }
             else if (_charsSub == CharsSubStep.Stats)
             {
-                int cost = ParaUpCost(v.CharacterId, _charsSubCursor);
-                if (v.TechPoints >= cost)
+                // MenuParaUpCheck (0x2917d0) / MenuParaUpMaxGet (0x2914b0) / MenuParaNextPointGet (0x291570):
+                // stats order 0=HP (+10), 1=EP (+2), 2=STR, 3=VIT, 4=EATK, 5=EDEF, 6=DEX, 7=EVA (+1),
+                // capped at highest stat among active party members.
+                int now = ParaNow(v, _charsSubCursor);
+                int cap = ParaMax(_charsSubCursor);
+                int cost = ParaUpCost(v.CharacterId, _charsSubCursor, now);
+                if (now < cap && v.TechPoints >= cost)
                 {
                     v.TechPoints -= cost;
                     switch (_charsSubCursor)
                     {
-                        case 0: v.Attack = Math.Min(999, v.Attack + 1); break;
-                        case 1: v.Defense = Math.Min(999, v.Defense + 1); break;
-                        case 2: v.EtherAttack = Math.Min(999, v.EtherAttack + 1); break;
-                        case 3: v.EtherDefense = Math.Min(999, v.EtherDefense + 1); break;
-                        case 4: v.Dexterity = Math.Min(99, v.Dexterity + 1); break;
-                        case 5: v.Evasion = Math.Min(99, v.Evasion + 1); break;
-                        case 6: v.MaxHp = Math.Min(9999, v.MaxHp + 10); v.Hp = Math.Min(v.MaxHp, v.Hp + 10); break;
-                        case 7: v.MaxEp = Math.Min(99, v.MaxEp + 1); v.Ep = Math.Min(v.MaxEp, v.Ep + 1); break;
+                        case 0: v.MaxHp = Math.Min(9999, v.MaxHp + 10); v.Hp = Math.Min(v.MaxHp, v.Hp + 10); break;
+                        case 1: v.MaxEp = Math.Min(99, v.MaxEp + 2); v.Ep = Math.Min(v.MaxEp, v.Ep + 2); break;
+                        case 2: v.Attack = Math.Min(999, v.Attack + 1); break;
+                        case 3: v.Defense = Math.Min(999, v.Defense + 1); break;
+                        case 4: v.EtherAttack = Math.Min(999, v.EtherAttack + 1); break;
+                        case 5: v.EtherDefense = Math.Min(999, v.EtherDefense + 1); break;
+                        case 6: v.Dexterity = Math.Min(99, v.Dexterity + 1); break;
+                        case 7: v.Evasion = Math.Min(99, v.Evasion + 1); break;
                     }
                     ConfirmSoundRequested?.Invoke();
                 }
@@ -2247,16 +2252,24 @@ public sealed class FieldMenuSession
         if (_charsSub == CharsSubStep.Equip)
         {
             string arrow = $"menu_arrow_{_frame / 4 % 8}";
+            string EquipName(int kind, int id) => id > 0 && ItemName?.Invoke(kind, id) is { Length: > 0 } n ? n : "---";
             screen.Window(16, 66, 236, 150);
             screen.Edge(16, 66, 236, 150);
-            string[] labels = { $"Weapon: #{v.WeaponId}", $"Armor: #{v.ArmorId}", $"Acc 1: {(v.Accessories[0] > 0 ? $"#{v.Accessories[0]}" : "---")}", $"Acc 2: {(v.Accessories[1] > 0 ? $"#{v.Accessories[1]}" : "---")}", $"Acc 3: {(v.Accessories[2] > 0 ? $"#{v.Accessories[2]}" : "---")}" };
+            string[] labels =
+            {
+                EquipName(1, v.WeaponId),
+                EquipName(3, v.ArmorId),
+                EquipName(3, v.Accessories[0]),
+                EquipName(3, v.Accessories[1]),
+                EquipName(3, v.Accessories[2]),
+            };
             for (int i = 0; i < labels.Length; i++)
             {
                 float top = 74 + 26 * i;
                 screen.Text(labels[i], 38, top, edged: true);
                 if (i == _charsSubCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
-            HelpPanel(screen, "Select an equipment slot to toggle or inspect.");
+            HelpPanel(screen, text.Help.Length > 0 ? text.Help[0] : "");
             return;
         }
         if (_charsSub == CharsSubStep.Stats)
@@ -2264,16 +2277,17 @@ public sealed class FieldMenuSession
             string arrow = $"menu_arrow_{_frame / 4 % 8}";
             screen.Window(16, 66, 236, 230);
             screen.Edge(16, 66, 236, 230);
-            string[] statNames = { "STR", "VIT", "EATK", "EDEF", "DEX", "EVA", "HP", "EP" };
-            int[] statVals = { v.Attack, v.Defense, v.EtherAttack, v.EtherDefense, v.Dexterity, v.Evasion, v.MaxHp, v.MaxEp };
+            string[] statNames = { "HP", "EP", "STR", "VIT", "EATK", "EDEF", "DEX", "EVA" };
             for (int i = 0; i < 8; i++)
             {
                 float top = 74 + 26 * i;
-                int cost = ParaUpCost(v.CharacterId, i);
-                screen.Text($"{statNames[i]} {statVals[i]} ({cost} T.Pts)", 38, top, v.TechPoints < cost ? new Vector4(0.5f, 0.5f, 0.5f, 1f) : null, edged: true);
+                int now = ParaNow(v, i), cap = ParaMax(i), cost = ParaUpCost(v.CharacterId, i, now);
+                bool can = now < cap && v.TechPoints >= cost;
+                string shown = now >= cap ? $"{statNames[i]} {now}  MAX" : $"{statNames[i]} {now}  {cost}";
+                screen.Text(shown, 38, top, can ? null : new Vector4(0.5f, 0.5f, 0.5f, 1f), edged: true);
                 if (i == _charsSubCursor) screen.Quad(arrow, 20, top + 2, 16, 16, white);
             }
-            HelpPanel(screen, $"Spend T.Pts to raise {v.Name}'s parameters (paraup.bin).");
+            HelpPanel(screen, text.Help.Length > 2 ? text.Help[2] : "");
             return;
         }
         HelpPanel(screen, _charsCursor < text.Help.Length ? text.Help[_charsCursor] : "");
@@ -2288,19 +2302,46 @@ public sealed class FieldMenuSession
         return owned;
     }
 
-    private int ParaUpCost(int characterId, int statIndex)
+    // 0x36d890 stat index map into paraup.bin (HP=6, EP=7, STR=0, VIT=1, EATK=2, EDEF=3, DEX=4, EVA=5).
+    private static readonly int[] ParaUpMap = { 6, 7, 0, 1, 2, 3, 4, 5 };
+    private static readonly int[] ParaUpDefaultRate = { 200, 140, 200, 180, 200, 180, 200, 200 };
+    private static readonly int[] ParaUpDefaultBase = { 10, 8, 10, 9, 10, 8, 20, 20 };
+
+    private static int ParaNow(GameState.CharacterVitals v, int stat) => stat switch
     {
-        int[] defaults = { 200, 140, 200, 180, 200, 180, 200, 200 };
-        if (ParaUpData != null && characterId >= 1 && statIndex is >= 0 and < 8)
+        0 => v.MaxHp, 1 => v.MaxEp, 2 => v.Attack, 3 => v.Defense,
+        4 => v.EtherAttack, 5 => v.EtherDefense, 6 => v.Dexterity, _ => v.Evasion,
+    };
+
+    // MenuParaUpMaxGet (SLUS_204.69 0x2914b0): highest stat among active party members (HP floored to 10, EP floored to even).
+    private int ParaMax(int stat)
+    {
+        if (_state == null) return 0;
+        int max = 0;
+        foreach (int member in Members())
+            max = Math.Max(max, ParaNow(_state.Vitals(member), stat));
+        if (stat == 0) return (max / 10) * 10;
+        if (stat == 1) return max & ~1;
+        return max;
+    }
+
+    // MenuParaNextPointGet (0x291570) + MenuParaPtRateGet (0x2913c0) + MenuParaPtBaseGet (0x2913e8).
+    private int ParaUpCost(int characterId, int stat, int now)
+    {
+        int mapped = ParaUpMap[Math.Clamp(stat, 0, 7)];
+        int rate = ParaUpDefaultRate[mapped], baseCost = ParaUpDefaultBase[mapped];
+        if (ParaUpData != null && characterId >= 1 && characterId <= 8)
         {
-            int offset = (characterId - 1) * 16 + statIndex * 2;
-            if (offset + 2 <= ParaUpData.Length)
+            int rateOff = (characterId - 1) * 16 + mapped * 2;
+            int baseOff = 0x80 + rateOff;
+            if (baseOff + 2 <= ParaUpData.Length)
             {
-                int val = BitConverter.ToUInt16(ParaUpData, offset);
-                if (val > 0) return val;
+                rate = BitConverter.ToUInt16(ParaUpData, rateOff);
+                baseCost = BitConverter.ToUInt16(ParaUpData, baseOff);
             }
         }
-        return defaults[Math.Clamp(statIndex, 0, defaults.Length - 1)];
+        int scaled = stat == 0 ? now / 10 : now;
+        return baseCost + (rate * scaled) / 99;
     }
 
     private void ItemsWindows(RetailMenuScreen screen)
