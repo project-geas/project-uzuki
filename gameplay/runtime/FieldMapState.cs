@@ -3357,7 +3357,7 @@ public sealed class FieldMapState
         // GameRadarDraw's level: it halves each frame while a window is open (the place 210 intro's), and otherwise closes
         // half its way to 0x80 (the whole way once within 8); at 0 the radar is not drawn. The panel's alpha and the
         // marks scale with it.
-        if (_overlayOpen)
+        if (_overlayOpen || !State.RadarDisplay)
         {
             _portableField.HideScreenQuads("radar");
             return;
@@ -5895,8 +5895,24 @@ public sealed class FieldMapState
                     actor.Turn = new Vector3(RadToDeg(euler.X), RadToDeg(euler.Y), RadToDeg(euler.Z));
                 }
             },
-            ["xeno/Unit.setFilter(I)I"] = static (_, call) => call.Int = 0,
-            ["xeno/Unit.setFilterParam([F)V"] = static (_, _) => { },
+            ["xeno/Unit.setFilter(I)I"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is { } actor)
+                {
+                    int previous = actor.Filter;
+                    actor.Filter = call.Ints[0];
+                    call.Int = previous;
+                }
+            },
+            ["xeno/Unit.setFilterParam([F)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is not { } actor || call.References[0] is not float[] numbers) return;
+                actor.FilterParams = new Vector4(
+                    numbers.Length > 0 ? numbers[0] : 0f, numbers.Length > 1 ? numbers[1] : 0f,
+                    numbers.Length > 2 ? numbers[2] : 0f, numbers.Length > 3 ? numbers[3] : 0f);
+                if (actor.Filter != 0 && _portableField != null && _actorNodes.TryGetValue(actor, out var fNode) && _portableField.HasActor(fNode))
+                    _portableField.SetActorColour(fNode, new Vector4(1f, 1f, 1f, Math.Clamp(actor.FilterParams.X, 0f, 1f)));
+            },
             ["xeno/Unit.setMonitorPrio(I)V"] = static (_, _) => { },
             ["xeno/Unit.setPivot(FFF)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Pivot = new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]); },
             ["xeno/Unit.setShadow(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] != 0; },

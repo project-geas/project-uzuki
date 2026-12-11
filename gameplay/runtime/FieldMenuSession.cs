@@ -85,8 +85,8 @@ public sealed class FieldMenuSession
     private CharsSubStep _charsSub;
     private int _charsSubCursor, _equipPickCursor;
 
-    private bool _agwsView, _partyView, _umnMenuView, _umnDbView;
-    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor, _umnDbCursor;
+    private bool _agwsView, _partyView, _umnMenuView, _umnDbView, _umnPluginsView;
+    private int _agwsCursor, _partyCursor, _partySwap = -1, _umnMenuCursor, _umnDbCursor, _umnPluginsCursor;
 
     private int _shopCursor;
     private bool _shopSelling;
@@ -1087,13 +1087,15 @@ public sealed class FieldMenuSession
         }
         if (_umnMenuView)
         {
-            if (_umnDbView && _state != null)
+            if (_umnPluginsView)
+                _umnPluginsCursor = ((_umnPluginsCursor + step) % 6 + 6) % 6;
+            else if (_umnDbView && _state != null)
             {
                 int c = Math.Max(1, _state.EtherTecIds.Count);
                 _umnDbCursor = ((_umnDbCursor + step) % c + c) % c;
             }
             else
-                _umnMenuCursor = ((_umnMenuCursor + step) % 3 + 3) % 3;
+                _umnMenuCursor = ((_umnMenuCursor + step) % 4 + 4) % 4;
             CursorSoundRequested?.Invoke();
             return;
         }
@@ -1364,7 +1366,7 @@ public sealed class FieldMenuSession
         }
         if (MenuOpen && _umnMenuView && _state != null)
         {
-            if (_umnDbView) { ConfirmSoundRequested?.Invoke(); return; }
+            if (_umnDbView || _umnPluginsView) { ConfirmSoundRequested?.Invoke(); return; }
             if (_umnMenuCursor == 0)
             {
                 if (_state.MailBox.Count > 0 && Mails?.Invoke(_state.MailBox[^1]) is { } mail)
@@ -1392,7 +1394,13 @@ public sealed class FieldMenuSession
                 CloseMenu();
                 EvsReturnRequested?.Invoke(ret.Place);
             }
-            else ConfirmSoundRequested?.Invoke();
+            else if (_umnMenuCursor == 3)
+            {
+                ConfirmSoundRequested?.Invoke();
+                _umnPluginsView = true;
+                _umnPluginsCursor = 0;
+            }
+            else RefuseSoundRequested?.Invoke();
             return;
         }
         if (MenuOpen && _chars && !_charsPicking && _state != null)
@@ -1715,7 +1723,7 @@ public sealed class FieldMenuSession
         else if (_skills == SkillsStep.Menu) _skills = SkillsStep.None;
         else if (_agwsView) _agwsView = false;
         else if (_partyView) { if (_partySwap >= 0) _partySwap = -1; else _partyView = false; }
-        else if (_umnMenuView) { if (_umnDbView) _umnDbView = false; else _umnMenuView = false; }
+        else if (_umnMenuView) { if (_umnPluginsView) _umnPluginsView = false; else if (_umnDbView) _umnDbView = false; else _umnMenuView = false; }
         else if (_chars && !_charsPicking && _charsSub == CharsSubStep.EquipPick) _charsSub = CharsSubStep.Equip;
         else if (_chars && !_charsPicking && _charsSub != CharsSubStep.None) _charsSub = CharsSubStep.None;
         else if (_chars && _charsPicking) _chars = false;
@@ -2809,9 +2817,10 @@ public sealed class FieldMenuSession
         return list;
     }
 
-    private (string Title, string Description) UmnPluginText(int block)
+    /// <summary>Decodes one of the 6 x 128-byte plug-in records in <c>endou/umn/umntxt.bin</c>.</summary>
+    public (string Title, string Description) UmnPluginText(int block)
     {
-        if (UmnTextData is { } data && (block + 1) * 128 <= data.Length)
+        if (UmnTextData is { } data && block >= 0 && (block + 1) * 128 <= data.Length)
         {
             int start = block * 128;
             int tEnd = Array.IndexOf(data, (byte)0, start, 32);
@@ -2822,12 +2831,24 @@ public sealed class FieldMenuSession
         }
         return block switch
         {
-            0 => ("Mail Plug-in", ""),
-            1 => ("Database Plug-in", ""),
-            3 => ("EVS (Environmental Simulator)", ""),
+            0 => ("Mail Plug-in", "A client which enables the use of email functions.\nManufactured by Vector Com., Inc."),
+            1 => ("Database Plug-in", "A client which enables the use of database services.\nManufactured by Omega Byte Store, Inc."),
+            2 => ("Sprinkle", "A client which enables multi-array computing.\nManufactured by Magnelli Systems, Inc."),
+            3 => ("EVS (Environmental Simulator)", "Environmental Simulator client.\nManufactured by Vector Industries, Inc."),
+            4 => ("Code Disarm Key Plug-in", "A plug-in used to decipher coded messages.\nManufactured by Vector Com., Inc."),
+            5 => ("Code Disarm Key Support Plug-in", "A module which augments the Code Disarm Key Plug-in.\nManufactured by Vector N.S.S., Inc."),
             _ => ("", ""),
         };
     }
+
+    // Retail UmnTopMenu (OV02.OVL 0xa03eb0, strings at 0x12ef0..0x13080).
+    private static readonly (string Title, string Help)[] UmnTopEntries =
+    {
+        ("Mail", "Read and reply to emails.\nDownload attachments."),
+        ("Database", "View database relating to the\ncharacters and the Gnosis."),
+        ("EVS (Environmental Simulator)", "Simulate places that you have\nbeen to previously."),
+        ("Plug-in Module", "View list of Plug-ins currently\nequipped."),
+    };
 
     private void UmnMenuWindows(RetailMenuScreen screen)
     {
@@ -2835,6 +2856,20 @@ public sealed class FieldMenuSession
         var white = Vector4.One;
         string arrow = $"menu_arrow_{_frame / 4 % 8}";
         TitleBand(screen, Entries.Length > 7 ? Entries[7].Name : "U.M.N.");
+        if (_umnPluginsView)
+        {
+            screen.Window(16, 66, 478, 220);
+            screen.Edge(16, 66, 478, 220);
+            for (int i = 0; i < 6; i++)
+            {
+                var (title, _) = UmnPluginText(i);
+                float top = 80 + 30 * i;
+                screen.Text(title, 40, top, edged: true);
+                if (i == _umnPluginsCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
+            }
+            HelpPanel(screen, UmnPluginText(_umnPluginsCursor).Description);
+            return;
+        }
         if (_umnDbView)
         {
             var dbPlugin = UmnPluginText(1);
@@ -2856,18 +2891,15 @@ public sealed class FieldMenuSession
             HelpPanel(screen, dbPlugin.Description);
             return;
         }
-        screen.Window(16, 66, 478, 160);
-        screen.Edge(16, 66, 478, 160);
-        int[] blocks = { 0, 1, 3 };
-        for (int i = 0; i < blocks.Length; i++)
+        screen.Window(16, 66, 478, 180);
+        screen.Edge(16, 66, 478, 180);
+        for (int i = 0; i < UmnTopEntries.Length; i++)
         {
-            var (title, _) = UmnPluginText(blocks[i]);
-            float top = 82 + 32 * i;
-            screen.Text(title, 40, top, edged: true);
+            float top = 80 + 34 * i;
+            screen.Text(UmnTopEntries[i].Title, 40, top, edged: true);
             if (i == _umnMenuCursor) screen.Quad(arrow, 22, top + 2, 16, 16, white);
         }
-        var active = UmnPluginText(blocks[Math.Clamp(_umnMenuCursor, 0, blocks.Length - 1)]);
-        HelpPanel(screen, active.Description.Length > 0 ? active.Description : (Entries.Length > 7 ? Entries[7].Help : ""));
+        HelpPanel(screen, UmnTopEntries[Math.Clamp(_umnMenuCursor, 0, UmnTopEntries.Length - 1)].Help);
     }
 
     private void ShopWindows(RetailMenuScreen screen)

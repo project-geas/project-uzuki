@@ -414,9 +414,31 @@ if (decodedStock.Count != 3 || decodedStock[0].Kind != 0 || decodedStock[1].Kind
     throw new InvalidOperationException($"FieldMenuSession.ShopStock decoded {decodedStock.Count} entries unexpectedly.");
 if (!fieldMenuSession.BuyShopItem(2) || state.ItemCount(65, 3) != 1)
     throw new InvalidOperationException("FieldMenuSession.BuyShopItem did not store purchased accessory in kind 3 inventory.");
+var umnBytes = new byte[768];
+System.Text.Encoding.Latin1.GetBytes("Mail Plug-in").CopyTo(umnBytes, 0);
+System.Text.Encoding.Latin1.GetBytes("Email client.").CopyTo(umnBytes, 32);
+fieldMenuSession.UmnTextData = umnBytes;
+var plugin0 = fieldMenuSession.UmnPluginText(0);
+if (plugin0.Title != "Mail Plug-in" || plugin0.Description != "Email client.")
+    throw new InvalidOperationException($"FieldMenuSession.UmnPluginText(0) decoded '{plugin0.Title}' / '{plugin0.Description}'.");
+fieldMenuSession.UmnTextData = null;
 fieldMenuSession.ShopData = null;
 fieldMenuSession.ItemName = null;
 fieldMenuSession.CloseAll();
+state.SoundStereo = false;
+state.CursorMemory = false;
+state.Vibration = false;
+state.RadarDisplay = false;
+string cfgSave = Path.Combine(Path.GetTempPath(), $"saga_cfg_{Guid.NewGuid():N}.json");
+try
+{
+    state.SaveTo(cfgSave, 210, 1);
+    var loadedCfg = new GameState();
+    loadedCfg.LoadFrom(cfgSave);
+    if (loadedCfg.SoundStereo || loadedCfg.CursorMemory || loadedCfg.Vibration || loadedCfg.RadarDisplay)
+        throw new InvalidOperationException("GameState config toggles did not round-trip through SaveTo/LoadFrom.");
+}
+finally { if (File.Exists(cfgSave)) File.Delete(cfgSave); }
 
 var attract = new TitleAttractState();
 attract.Start();

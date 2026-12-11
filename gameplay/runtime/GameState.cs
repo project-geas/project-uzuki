@@ -737,6 +737,13 @@ public sealed class GameState
                 ["z"] = evs.Z,
                 ["yaw"] = evs.Yaw,
             } : null,
+            ["config"] = new JsonObject
+            {
+                ["sound_stereo"] = SoundStereo,
+                ["cursor_memory"] = CursorMemory,
+                ["vibration"] = Vibration,
+                ["radar_display"] = RadarDisplay,
+            },
         };
         string? directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
@@ -774,6 +781,13 @@ public sealed class GameState
         _mask = (int)document["mask"]!;
         Gold = (int)document["gold"]!;
         PlaySeconds = document["playSeconds"] is JsonValue played ? (double)played : 0;
+        if (document["config"] is JsonObject cfg)
+        {
+            if (cfg["sound_stereo"] is JsonValue ss) SoundStereo = (bool)ss;
+            if (cfg["cursor_memory"] is JsonValue cm) CursorMemory = (bool)cm;
+            if (cfg["vibration"] is JsonValue vb) Vibration = (bool)vb;
+            if (cfg["radar_display"] is JsonValue rd) RadarDisplay = (bool)rd;
+        }
         if (document["items"] is JsonArray savedItems)
             foreach (var entry in savedItems)
                 AddItem((int)entry!["id"]!, (int)entry["count"]!, entry["kind"] is JsonValue kind ? (int)kind : ItemKind);
