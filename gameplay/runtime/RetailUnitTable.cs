@@ -427,6 +427,53 @@ public sealed class RetailUnitTable
         return character < 1 || Section(17) <= 0 || at + 2 > _data.Length ? 0 : BitConverter.ToInt16(_data, at) is var agws and >= 17 and <= 32 ? agws : 0;
     }
 
+    /// <summary>An A.G.W.S. frame record in <c>batdat.bin</c> section 18 (16 bytes each, <c>dataFrmGet</c>).</summary>
+    public readonly record struct FrameRecord(int Price, int Flags, int EquipMask, int Hp, int Vitality, int EtherDefence, int Agility);
+
+    /// <summary>An A.G.W.S. generator/engine record in <c>batdat.bin</c> section 19 (12 bytes each, <c>dataEngGet</c>).</summary>
+    public readonly record struct EngineRecord(int Price, int Flags, int EquipMask, int Strength);
+
+    /// <summary>Reads frame <paramref name="frame"/> from <c>batdat.bin</c> section 18.</summary>
+    public FrameRecord? Frame(int frame)
+    {
+        int at = Section(18) + (frame - 1) * 16;
+        if (frame < 1 || Section(18) <= 0 || at + 16 > _data.Length) return null;
+        return new FrameRecord(
+            (int)BitConverter.ToUInt32(_data, at),
+            BitConverter.ToUInt16(_data, at + 4),
+            BitConverter.ToUInt16(_data, at + 6),
+            BitConverter.ToUInt16(_data, at + 8),
+            BitConverter.ToUInt16(_data, at + 0x0a),
+            BitConverter.ToUInt16(_data, at + 0x0c),
+            _data[at + 0x0e]);
+    }
+
+    /// <summary>Reads generator/engine <paramref name="engine"/> from <c>batdat.bin</c> section 19.</summary>
+    public EngineRecord? Engine(int engine)
+    {
+        int at = Section(19) + (engine - 1) * 12;
+        if (engine < 1 || Section(19) <= 0 || at + 12 > _data.Length) return null;
+        return new EngineRecord(
+            (int)BitConverter.ToUInt32(_data, at),
+            BitConverter.ToUInt16(_data, at + 4),
+            BitConverter.ToUInt16(_data, at + 6),
+            BitConverter.ToUInt16(_data, at + 8));
+    }
+
+    /// <summary>Default frame id for A.G.W.S. unit <paramref name="unit"/> (section 17 halfword 0x1a).</summary>
+    public int AgwsDefaultFrame(int unit)
+    {
+        int at = Section(17) + (unit - 1) * 32;
+        return unit < 1 || Section(17) <= 0 || at + 32 > _data.Length ? 0 : Math.Max(0, (int)BitConverter.ToInt16(_data, at + 0x1a));
+    }
+
+    /// <summary>Default generator/engine id for A.G.W.S. unit <paramref name="unit"/> (section 17 halfword 0x1c).</summary>
+    public int AgwsDefaultEngine(int unit)
+    {
+        int at = Section(17) + (unit - 1) * 32;
+        return unit < 1 || Section(17) <= 0 || at + 32 > _data.Length ? 0 : Math.Max(0, (int)BitConverter.ToInt16(_data, at + 0x1c));
+    }
+
     /// <summary>
     /// What A.G.W.S. unit <paramref name="unit"/>'s frame and engine add to it as it is made from its pilot: its default
     /// equipment names the frame at halfword 0x1a and the engine at 0x1c (dataPlUnitInit copies them to the unit's 0x58
@@ -434,18 +481,13 @@ public sealed class RetailUnitTable
     /// 0x0c to ether defence and its byte 0x0e to agility; an engine (dataEngGet, word 19, 12 bytes each) its halfword 8
     /// to strength. The VX's frame adds 4 ether defence and nothing else.
     /// </summary>
-    public (int Hp, int Vitality, int EtherDefence, int Agility, int Strength) AgwsParts(int unit)
+    public (int Hp, int Vitality, int EtherDefence, int Agility, int Strength) AgwsParts(int unit, int frameOverride = 0, int engineOverride = 0)
     {
-        int at = Section(17) + (unit - 1) * 32;
-        if (unit < 1 || Section(17) <= 0 || at + 32 > _data.Length) return default;
-        int frame = BitConverter.ToInt16(_data, at + 0x1a), engine = BitConverter.ToInt16(_data, at + 0x1c);
-        int frames = Section(18) + (frame - 1) * 16, engines = Section(19) + (engine - 1) * 12;
-        (int hp, int vitality, int ether, int agility, int strength) = (0, 0, 0, 0, 0);
-        if (frame > 0 && Section(18) > 0 && frames + 16 <= _data.Length)
-            (hp, vitality, ether, agility) = (BitConverter.ToUInt16(_data, frames + 8), BitConverter.ToUInt16(_data, frames + 0x0a),
-                BitConverter.ToUInt16(_data, frames + 0x0c), _data[frames + 0x0e]);
-        if (engine > 0 && Section(19) > 0 && engines + 12 <= _data.Length) strength = BitConverter.ToUInt16(_data, engines + 8);
-        return (hp, vitality, ether, agility, strength);
+        int frame = frameOverride > 0 ? frameOverride : AgwsDefaultFrame(unit);
+        int engine = engineOverride > 0 ? engineOverride : AgwsDefaultEngine(unit);
+        var f = Frame(frame);
+        var e = Engine(engine);
+        return (f?.Hp ?? 0, f?.Vitality ?? 0, f?.EtherDefence ?? 0, f?.Agility ?? 0, e?.Strength ?? 0);
     }
 
     /// <summary>

@@ -5857,7 +5857,7 @@ public sealed class FieldMapState
                     _portableField.SetActorColour(fNode, new Vector4(1f, 1f, 1f, Math.Clamp(actor.FilterParams.X, 0f, 1f)));
             },
             ["xeno/Chr.setFlags(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Flags = call.Ints[0]; },
-            ["xeno/Chr.setHand(I)V"] = static (_, _) => { },
+            ["xeno/Chr.setHand(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.Hand = call.Ints[0]; },
             // The offset the character's place in the drawing order is moved by (Java_xeno_Chr_setSortOffset__F,
             // 0x3004e8): the retail keeps it in the character's own block, at 0x9e0 of it. The engine draws the field
             // with a depth buffer, so the order it keeps makes no picture of its own, and the game carries the
@@ -5867,7 +5867,7 @@ public sealed class FieldMapState
             ["xeno/Chr.setShadow(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] != 0; },
             ["xeno/Chr.shadow_map_id(I)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = call.Ints[0] >= 0; },
             ["xeno/Chr.shadow_map_reset()V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowEnabled = false; },
-            ["xeno/Chr.shadow_clip_scale(F)V"] = static (_, _) => { },
+            ["xeno/Chr.shadow_clip_scale(F)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.ShadowClipScale = call.Floats[0]; },
             ["xeno/Chr.setMotionFlags(IZ)V"] = (_, call) =>
             {
                 if (ActorOf(call.This) is not { } actor) return;
@@ -5940,7 +5940,11 @@ public sealed class FieldMapState
             // the character's own hair words, at 0x754 and 0x758 of its block. The field's characters are drawn whole,
             // their hair with the model, so the game carries the numbers.
             ["xeno/Chr.hairStop(II)V"] = (_, call) => { if (ActorOf(call.This) is { } actor) actor.HairStop = (call.Ints[0], call.Ints[1]); },
-            ["xeno/Chr.ignoreShape(I)V"] = static (_, _) => { },
+            ["xeno/Chr.ignoreShape(I)V"] = (_, call) =>
+            {
+                if (ActorOf(call.This) is { } actor)
+                    actor.ShapeFlags = call.Ints[0] != 0 ? actor.ShapeFlags | 0x400 : actor.ShapeFlags & ~0x400;
+            },
             ["xeno/Chr.dispRadar(Z)V"] = (_, call) =>
             {
                 if (ActorOf(call.This) is not { } actor) return;

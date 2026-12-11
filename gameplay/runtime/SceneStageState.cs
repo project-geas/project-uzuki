@@ -559,7 +559,7 @@ public sealed class SceneStageState
         natives["xeno/Unit.setVisible(Z)V"] = (_, call) => Show(call.This, call.Ints[0] != 0);
         // The shadow a character casts and the flags of its motion are not drawn yet.
         natives["xeno/Chr.setShadow(II)V"] = (_, call) => SetActorShadow(call.This, call.Ints[0] != 0 || call.Ints[1] != 0);
-        natives["xeno/Chr.shadow_map_id(I)V"] = static (_, _) => { };
+        natives["xeno/Chr.shadow_map_id(I)V"] = (_, call) => SetActorShadow(call.This, call.Ints[0] >= 0);
         natives["xeno/Chr.shadow_map_reset()V"] = (_, call) => SetActorShadow(call.This, false);
         natives["xeno/Sound.effectPlay(III)V"] = (_, call) => { LastSoundEffect = call.Ints[0]; OnEffectPlay?.Invoke(call.Ints[0], call.Ints[1]); };
         natives["xeno/Sound.effectStop(I)V"] = (_, call) => { if (LastSoundEffect == call.Ints[0]) LastSoundEffect = 0; OnEffectStop?.Invoke(call.Ints[0]); };
@@ -644,7 +644,7 @@ public sealed class SceneStageState
         natives["xeno/Chr.setRotCNSParam(IFFFFF)V"] = static (_, _) => { };
         natives["xeno/Chr.rotCNS(IFFF)V"] = (_, call) => FacePoint(call.This, new Vector3(call.Floats[0], call.Floats[1], call.Floats[2]));
         natives["xeno/Unit.setShadow(II)V"] = (_, call) => SetActorShadow(call.This, call.Ints[0] != 0 || call.Ints[1] != 0);
-        natives["xeno/Unit.shadow_map_id(I)V"] = static (_, _) => { };
+        natives["xeno/Unit.shadow_map_id(I)V"] = (_, call) => SetActorShadow(call.This, call.Ints[0] >= 0);
         // The same filter for a unit (the retail's Java_xeno_Unit_setFilter__I, 0x304928): the retail keeps the
         // filter of a unit in its own block, at 0x2e8 of it, where the number 2 is the Gunosys filter and the number
         // 3 the Stealth one; any other number takes the filter away. The retail answers 3 for the number 2 and 4 for

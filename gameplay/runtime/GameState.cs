@@ -128,6 +128,49 @@ public sealed class GameState
     public sealed record ReturnPoint(int Place, float X, float Y, float Z, float Yaw);
     public ReturnPoint? EvsReturn { get; set; }
 
+    /// <summary>Enemy/Gnosis unit ids encountered in battle, shown in U.M.N. Database -> Gnosis.</summary>
+    public SortedSet<int> EncounteredUnits { get; } = new();
+
+    /// <summary>Live customizable equipment &amp; tuning state for an A.G.W.S. unit (unit ids 17..32).</summary>
+    public sealed class AgwsLoadout
+    {
+        public int UnitId { get; }
+        public int FrameId { get; set; }
+        public int EngineId { get; set; }
+        /// <summary>6 weapon slots: R. Arm, L. Arm, R. Shoulder, L. Shoulder, R. Alt, L. Alt.</summary>
+        public int[] Weapons { get; } = new int[6];
+        public int[] Accessories { get; } = new int[3];
+        /// <summary>Accumulated FHP damage requiring restoration at A.G.W.S. Tuning.</summary>
+        public int DamageHp { get; set; }
+
+        public AgwsLoadout(int unitId) => UnitId = unitId;
+    }
+
+    private readonly Dictionary<int, AgwsLoadout> _agwsLoadouts = new();
+
+    /// <summary>Returns the live customizable loadout for A.G.W.S. unit <paramref name="unitId"/>, initialized from <c>batdat.bin</c> defaults.</summary>
+    public AgwsLoadout Agws(int unitId)
+    {
+        if (_agwsLoadouts.TryGetValue(unitId, out var existing)) return existing;
+        var loadout = new AgwsLoadout(unitId);
+        if (Units != null && unitId > 0)
+        {
+            loadout.FrameId = Units.AgwsDefaultFrame(unitId);
+            loadout.EngineId = Units.AgwsDefaultEngine(unitId);
+            for (int s = 0; s < 3; s++) loadout.Weapons[s] = Units.AgwsWeapon(unitId, s);
+        }
+        _agwsLoadouts[unitId] = loadout;
+        return loadout;
+    }
+
+    /// <summary>Live A.G.W.S. frame+generator stat bonuses including any tuned FrameId/EngineId overrides.</summary>
+    public (int Hp, int Vitality, int EtherDefence, int Agility, int Strength) LiveAgwsParts(int unitId)
+    {
+        if (Units == null || unitId <= 0) return default;
+        var l = Agws(unitId);
+        return Units.AgwsParts(unitId, l.FrameId, l.EngineId);
+    }
+
     /// <summary>Where one of a character's Tech Attacks stands: its level, its speed (1 HI, 2 LW), its wait and its highest level.</summary>
     public sealed class TechAttack
     {
@@ -582,6 +625,8 @@ public sealed class GameState
         ShootRange = 5f;
         ShootHeightCheck = false;
         EvsReturn = null;
+        EncounteredUnits.Clear();
+        _agwsLoadouts.Clear();
         RecoveryCount = 0;
         BattleParty = 0;
     }
@@ -701,6 +746,25 @@ public sealed class GameState
                 ["weapon_bonus"] = v.WeaponBonus,
                 ["armor"] = v.Armor,
                 ["armor_bonus"] = v.ArmorBonus,
+                ["weapon_id"] = v.WeaponId,
+                ["armor_id"] = v.ArmorId,
+                ["accessories"] = new JsonArray(v.Accessories.Select(a => (JsonNode)a).ToArray()),
+                ["equipped_skills"] = new JsonArray(v.EquippedSkills.Select(s => (JsonNode)s).ToArray()),
+                ["extracted_skills"] = new JsonArray(v.ExtractedSkills.Select(s => (JsonNode)s).ToArray()),
+                ["agws_id"] = v.AgwsId,
+            });
+        var encountered = new JsonArray();
+        foreach (int uid in EncounteredUnits) encountered.Add(uid);
+        var agwsLoadouts = new JsonArray();
+        foreach (var al in _agwsLoadouts.Values)
+            agwsLoadouts.Add(new JsonObject
+            {
+                ["unit"] = al.UnitId,
+                ["frame"] = al.FrameId,
+                ["engine"] = al.EngineId,
+                ["damage_hp"] = al.DamageHp,
+                ["weapons"] = new JsonArray(al.Weapons.Select(w => (JsonNode)w).ToArray()),
+                ["accessories"] = new JsonArray(al.Accessories.Select(a => (JsonNode)a).ToArray()),
             });
         var document = new JsonObject
         {
@@ -720,6 +784,8 @@ public sealed class GameState
             ["mail_attachments"] = Convert.ToBase64String(_mailAttachments),
             ["mail_box"] = mailBox,
             ["ether_tecs"] = ethers,
+            ["encountered_units"] = encountered,
+            ["agws_loadouts"] = agwsLoadouts,
             ["vitals"] = vitals,
             ["header"] = new JsonObject
             {
@@ -799,6 +865,21 @@ public sealed class GameState
             foreach (var id in savedBox) _mailBox.Add((int)id!);
         if (document["ether_tecs"] is JsonArray savedEthers)
             foreach (var id in savedEthers) _etherTecs.Add((int)id!);
+        if (document["encountered_units"] is JsonArray savedEnc)
+            foreach (var id in savedEnc) EncounteredUnits.Add((int)id!);
+        if (document["agws_loadouts"] is JsonArray savedAgws)
+            foreach (var entry in savedAgws)
+            {
+                if (entry is not JsonObject obj || obj["unit"] == null) continue;
+                var al = Agws((int)obj["unit"]!);
+                if (obj["frame"] != null) al.FrameId = (int)obj["frame"]!;
+                if (obj["engine"] != null) al.EngineId = (int)obj["engine"]!;
+                if (obj["damage_hp"] != null) al.DamageHp = Math.Max(0, (int)obj["damage_hp"]!);
+                if (obj["weapons"] is JsonArray ws)
+                    for (int i = 0; i < Math.Min(al.Weapons.Length, ws.Count); i++) al.Weapons[i] = (int)ws[i]!;
+                if (obj["accessories"] is JsonArray accs)
+                    for (int i = 0; i < Math.Min(al.Accessories.Length, accs.Count); i++) al.Accessories[i] = (int)accs[i]!;
+            }
         if (document["vitals"] is JsonArray savedVitals)
             foreach (var entry in savedVitals)
             {
@@ -841,6 +922,18 @@ public sealed class GameState
                 if (entry["weapon_bonus"] != null) v.WeaponBonus = (int)entry["weapon_bonus"]!;
                 if (entry["armor"] != null) v.Armor = (string)entry["armor"]!;
                 if (entry["armor_bonus"] != null) v.ArmorBonus = (int)entry["armor_bonus"]!;
+                if (entry["weapon_id"] != null) v.WeaponId = (int)entry["weapon_id"]!;
+                if (entry["armor_id"] != null) v.ArmorId = (int)entry["armor_id"]!;
+                if (entry["accessories"] is JsonArray accArr)
+                    for (int i = 0; i < Math.Min(v.Accessories.Length, accArr.Count); i++) v.Accessories[i] = (int)accArr[i]!;
+                if (entry["equipped_skills"] is JsonArray skArr)
+                    for (int i = 0; i < Math.Min(v.EquippedSkills.Length, skArr.Count); i++) v.EquippedSkills[i] = (int)skArr[i]!;
+                if (entry["extracted_skills"] is JsonArray exArr)
+                {
+                    v.ExtractedSkills.Clear();
+                    foreach (var s in exArr) v.ExtractedSkills.Add((int)s!);
+                }
+                if (entry["agws_id"] != null) v.AgwsId = (int)entry["agws_id"]!;
                 v.Hp = Math.Clamp((int)entry["hp"]!, 0, v.MaxHp);
                 v.Ep = Math.Clamp((int)entry["ep"]!, 0, v.MaxEp);
             }
