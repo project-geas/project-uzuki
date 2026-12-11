@@ -758,6 +758,7 @@ public sealed class GameState
                 ["eva"] = v.Evasion,
                 ["growth"] = new JsonArray(v.Growth.Select(g => (JsonNode)g).ToArray()),
                 ["ethers"] = new JsonArray(v.Ethers.Select(e => (JsonNode)e).ToArray()),
+                ["battle_ethers"] = new JsonArray(v.BattleEthers.Select(e => (JsonNode)e).ToArray()),
                 ["specials"] = new JsonArray(v.Specials.Select(t => (JsonNode)t).ToArray()),
                 ["tech_attacks"] = new JsonArray(v.TechAttacks.Select(t => (JsonNode)new JsonArray(t.Key, t.Value.Level, t.Value.Speed, t.Value.Wait, t.Value.Limit, t.Value.Used, t.Value.Defeated)).ToArray()),
                 ["weapon"] = v.Weapon,
@@ -922,6 +923,15 @@ public sealed class GameState
                 {
                     v.Ethers.Clear();
                     foreach (var ether in learnt) v.Ethers.Add((int)ether!);
+                }
+                if (entry["battle_ethers"] is JsonArray battleEthers)
+                {
+                    v.BattleEthers.Clear();
+                    foreach (var ether in battleEthers) v.BattleEthers.Add((int)ether!);
+                }
+                else if (v.BattleEthers.Count == 0 && v.Ethers.Count > 0)
+                {
+                    v.BattleEthers.AddRange(v.Ethers);
                 }
                 if (entry["specials"] is JsonArray savedSpecials)
                     for (int slot = 0; slot < Math.Min(v.Specials.Length, savedSpecials.Count); slot++) v.Specials[slot] = (int)savedSpecials[slot]!;

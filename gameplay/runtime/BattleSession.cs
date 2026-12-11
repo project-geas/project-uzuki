@@ -2642,7 +2642,7 @@ public sealed class BattleSession
                 // restores HP, at what its technique takes (calcTakeEpGet) and restores (calcDmg's kind 1: ether attack
                 // × power).
                 int ether = choice > 0 ? choice : hurt != null && _state?.Units is { } table && actor.Record != null
-                    ? _state.Vitals(actor.CharacterId).Ethers.FirstOrDefault(e => table.Restores(table.EtherTechnique(e)))
+                    ? EquippedBattleEthers(actor.CharacterId).FirstOrDefault(e => table.Restores(table.EtherTechnique(e)))
                     : 0;
                 int restoring = ether > 0 ? _state!.Units!.EtherTechnique(ether) : 0;
                 if (choice > 0)
@@ -2667,7 +2667,7 @@ public sealed class BattleSession
                 // unitCmdEther: a once-a-battle ether disables every slot holding it.
                 if (ether > 0 && _state!.Units!.EtherOnce(ether))
                 {
-                    var slots = _state.Vitals(actor.CharacterId).Ethers;
+                    var slots = EquippedBattleEthers(actor.CharacterId);
                     for (int slotIndex = 0; slotIndex < slots.Count && slotIndex < 12; slotIndex++)
                         if (slots[slotIndex] == ether) actor.EthersSpent |= 1 << slotIndex;
                 }
@@ -3802,9 +3802,18 @@ public sealed class BattleSession
     /// tutorial's "Observing"); otherwise it strikes with its slot's technique the member the command names, or the
     /// first who stands.
     /// </summary>
+    private IReadOnlyList<int> EquippedBattleEthers(int characterId)
+    {
+        if (_state == null || characterId <= 0) return Array.Empty<int>();
+        var v = _state.Vitals(characterId);
+        return v.BattleEthers.Count > 0 ? v.BattleEthers : v.Ethers;
+    }
+
     private int LiveSkillBonus(int characterId, int mask, int bits)
     {
         if (_state?.Units is not { } units) return 0;
+        if (characterId >= 17)
+            return units.SkillBonus(characterId, mask, bits, _state.Agws(characterId).Accessories, Array.Empty<int>());
         var vitals = _state.Vitals(characterId);
         return units.SkillBonus(characterId, mask, bits, vitals.Accessories, vitals.EquippedSkills);
     }
@@ -5009,7 +5018,7 @@ public sealed class BattleSession
         if (_state?.Units is not { } units) return;
         _listEntries.Clear();
         if (list == 1)
-            foreach (int ether in _state.Vitals(member.CharacterId).Ethers)
+            foreach (int ether in EquippedBattleEthers(member.CharacterId))
             {
                 if (ether <= 0) continue;
                 int technique = units.EtherTechnique(ether);
@@ -5047,7 +5056,7 @@ public sealed class BattleSession
         bool second = Holds(member, 7, 0x2), first = Holds(member, 7, 0x1);
         if (second ? ether == 0x2b : ether is 0x2c or 0x2d) return false;
         if (first ? ether == 0x2e : ether is 0x2f or 0x30) return false;
-        var slots = _state.Vitals(member.CharacterId).Ethers;
+        var slots = EquippedBattleEthers(member.CharacterId);
         for (int slot = 0; slot < slots.Count && slot < 12; slot++)
             if (slots[slot] == ether && (member.EthersSpent & 1 << slot) != 0) return false;
         return true;
@@ -5226,7 +5235,7 @@ public sealed class BattleSession
     /// </summary>
     private bool MenuRowOpen(BattleCombatant member, int result) => result switch
     {
-        1 => !Holds(member, 1, 0x1000) && _state != null && member.CharacterId > 0 && _state.Vitals(member.CharacterId).Ethers.Count > 0,
+        1 => !Holds(member, 1, 0x1000) && _state != null && member.CharacterId > 0 && EquippedBattleEthers(member.CharacterId).Count > 0,
         2 => _state != null && Enumerable.Range(1, 34).Any(item => _state.ItemCount(item) > 0) && ((member.Record?.Flags ?? 0) & 0x40) == 0,
         3 => true,
         // menuCmdExecChk's A.G.W.S.: the battle allows one (cfEvent's 0x4 clear), the unit's record does not bar it

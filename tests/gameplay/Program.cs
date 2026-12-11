@@ -444,6 +444,9 @@ shionV.AgwsId = 17;
 shionV.Accessories[0] = 9;
 shionV.EquippedSkills[0] = 4;
 if (!shionV.ExtractedSkills.Contains(4)) shionV.ExtractedSkills.Add(4);
+shionV.BattleEthers.Clear();
+shionV.BattleEthers.Add(1);
+shionV.BattleEthers.Add(3);
 string cfgSave = Path.Combine(Path.GetTempPath(), $"saga_cfg_{Guid.NewGuid():N}.json");
 try
 {
@@ -458,8 +461,9 @@ try
     if (loadedAgws.FrameId != 3 || loadedAgws.EngineId != 2 || loadedAgws.DamageHp != 250 || loadedAgws.Weapons[0] != 42 || loadedAgws.Accessories[0] != 15)
         throw new InvalidOperationException("GameState.AgwsLoadout did not round-trip through SaveTo/LoadFrom.");
     var loadedShion = loadedCfg.Vitals(1);
-    if (loadedShion.WeaponId != 7 || loadedShion.ArmorId != 12 || loadedShion.AgwsId != 17 || loadedShion.Accessories[0] != 9 || loadedShion.EquippedSkills[0] != 4 || !loadedShion.ExtractedSkills.Contains(4))
-        throw new InvalidOperationException("CharacterVitals equipment/skills/AGWS did not round-trip through SaveTo/LoadFrom.");
+    if (loadedShion.WeaponId != 7 || loadedShion.ArmorId != 12 || loadedShion.AgwsId != 17 || loadedShion.Accessories[0] != 9 || loadedShion.EquippedSkills[0] != 4 || !loadedShion.ExtractedSkills.Contains(4)
+        || loadedShion.BattleEthers.Count != 2 || loadedShion.BattleEthers[0] != 1 || loadedShion.BattleEthers[1] != 3)
+        throw new InvalidOperationException("CharacterVitals equipment/skills/AGWS/BattleEthers did not round-trip through SaveTo/LoadFrom.");
 }
 finally { if (File.Exists(cfgSave)) File.Delete(cfgSave); }
 
