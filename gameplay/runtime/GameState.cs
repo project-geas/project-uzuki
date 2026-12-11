@@ -200,6 +200,21 @@ public sealed class GameState
         public int EffectiveAttack => Attack + WeaponBonus;
         public int EffectiveDefense => Defense + ArmorBonus;
 
+        /// <summary>Live equipment stat bonus from worn Armor + 3 Accessories via batdat.bin section 11.</summary>
+        public (int Str, int Vit, int Eatk, int Edef, int Dex, int Eva) EquipBonuses(RetailUnitTable? units)
+        {
+            if (units == null) return default;
+            int str = 0, vit = 0, eatk = 0, edef = 0, dex = 0, eva = 0;
+            void Add(int acc)
+            {
+                if (acc <= 0 || units.Accessory(acc) is not { } r) return;
+                str += r.Str; vit += r.Vit; eatk += r.Eatk; edef += r.Edef; dex += r.Dex; eva += r.Eva;
+            }
+            Add(ArmorId);
+            for (int i = 0; i < 3; i++) Add(Accessories[i]);
+            return (str, vit, eatk, edef, dex, eva);
+        }
+
         public CharacterVitals(int characterId, string name, int maxHp, int maxEp, int attack, int defense)
         {
             CharacterId = characterId; Name = name; MaxHp = maxHp; Hp = maxHp; MaxEp = maxEp; Ep = maxEp; Attack = attack; Defense = defense;
@@ -993,6 +1008,9 @@ public sealed class GameState
         foreach (var (held, number, count) in _items) if (held == kind && number == item) return count;
         return 0;
     }
+
+    /// <summary>All held items across every kind (0=Item, 1=Weapon, 2=Bullet, 3=Armor/Accessory, 10=Event).</summary>
+    public IReadOnlyList<(int Kind, int Item, int Count)> Inventory => _items;
 
     /// <summary>Whether the party holds at least <paramref name="count"/> of an item.</summary>
     public bool HasItem(int item, int count, int kind = ItemKind) => ItemCount(item, kind) >= count;

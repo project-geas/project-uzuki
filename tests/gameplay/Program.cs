@@ -286,7 +286,7 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 137 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
+    || RetailInstallation.Schema != 138 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
 // 7a. Verify the U.M.N.'s talk file reads as the retail's text maker reads it, on a made-up talk: each speech's speaker
@@ -400,6 +400,22 @@ if (!fieldMenuSession.EquipUpgrade())
 fieldMenuSession.OpenShop(state, 1);
 if (!fieldMenuSession.ShopOpen || !fieldMenuSession.BuyShopItem(0))
     throw new InvalidOperationException("FieldMenuSession shop contract failed.");
+// Verify retail menu_shopdata.bin decoding (0x170 bytes/shop, items +0x00, weapons +0x28, acc +0x50) and EquipMaskFor.
+if (RetailUnitTable.EquipMaskFor(1) != 0x8000 || RetailUnitTable.EquipMaskFor(2) != 0x4000 || RetailUnitTable.EquipMaskFor(6) != 0x0400)
+    throw new InvalidOperationException("RetailUnitTable.EquipMaskFor did not match chrEquipGet (0x28fbb8).");
+var shopBytes = new byte[0x170 * 2];
+BitConverter.TryWriteBytes(shopBytes.AsSpan(0x170 + 0x00), (ushort)1);
+BitConverter.TryWriteBytes(shopBytes.AsSpan(0x170 + 0x28), (ushort)2);
+BitConverter.TryWriteBytes(shopBytes.AsSpan(0x170 + 0x50), (ushort)65);
+fieldMenuSession.ShopData = shopBytes;
+fieldMenuSession.ItemName = (kind, id) => $"{kind}:{id}";
+var decodedStock = fieldMenuSession.ShopStock();
+if (decodedStock.Count != 3 || decodedStock[0].Kind != 0 || decodedStock[1].Kind != 1 || decodedStock[2].Kind != 3)
+    throw new InvalidOperationException($"FieldMenuSession.ShopStock decoded {decodedStock.Count} entries unexpectedly.");
+if (!fieldMenuSession.BuyShopItem(2) || state.ItemCount(65, 3) != 1)
+    throw new InvalidOperationException("FieldMenuSession.BuyShopItem did not store purchased accessory in kind 3 inventory.");
+fieldMenuSession.ShopData = null;
+fieldMenuSession.ItemName = null;
 fieldMenuSession.CloseAll();
 
 var attract = new TitleAttractState();
