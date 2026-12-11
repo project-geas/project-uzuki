@@ -267,8 +267,8 @@ public sealed class BattleSession
                 var unit = battle.UnitOf(Value(call.Ints[1]));
                 Set(call.Ints[0], unit != null && Math.Abs(unit.Place) > 3 ? 1 : 0);
             };
-            natives["think/ATKTBL_SORT(II)V"] = (_, call) => battle.SortAttackTable(this, Value(call.Ints[0]), Value(call.Ints[1]), descending: false);
-            natives["think/ATKTBL_SORT_REV(II)V"] = (_, call) => battle.SortAttackTable(this, Value(call.Ints[0]), Value(call.Ints[1]), descending: true);
+            natives["think/ATKTBL_SORT(II)V"] = (_, call) => battle.SortAttackTable(this, Value(call.Ints[0]), Value(call.Ints[1]), descending: true);
+            natives["think/ATKTBL_SORT_REV(II)V"] = (_, call) => battle.SortAttackTable(this, Value(call.Ints[0]), Value(call.Ints[1]), descending: false);
             natives["think/ATKTBL_SEARCH(IIII)V"] = (_, call) =>
                 Set(call.Ints[0], battle.SearchAttackTable(this, Value(call.Ints[1]), Value(call.Ints[2]), Value(call.Ints[3])));
             natives["think/THINK_CAM_EVENT(I)V"] = (_, call) =>
@@ -382,7 +382,6 @@ public sealed class BattleSession
     /// </summary>
     private float _perspective;
     private float _bank;
-    private int _escapeAttempts;
     private float VerticalField => _perspective > 0 ? _perspective : 40f;
 
     /// <summary>
@@ -2336,7 +2335,6 @@ public sealed class BattleSession
                 member.BoostPoints = 0;
                 if ((encounter.Bonus & 2) != 0) member.BoostGauge = Math.Min(MostBoosts, member.BoostGauge + 1);
             }
-        _escapeAttempts = 0;
         _bank = 0f;
         string enemyName = BattleRules.FormatEnemyName(encounter.Source.Model, encounter.Group);
         bool forced = (encounter.Mode & 8) != 0;
@@ -2751,21 +2749,11 @@ public sealed class BattleSession
                 break;
             }
             case BattleActionKind.Escape:
+                // unitCmdEscape (OV01.OVL 0xa06c88): deterministic escape when battle mode bit 8 is clear; plays unitTelOut and exits.
                 if ((_encounter.Mode & 8) != 0) { _sounds.Add(SoundRefused); _log = "Cannot escape from this battle!"; Refresh(); return; }
-                SpendAp(actor, 4);
-                _escapeAttempts++;
-                int partyAgl = _party.Where(p => p.Alive).Select(p => p.Record?.Agility ?? 10).DefaultIfEmpty(10).Sum() / Math.Max(1, _party.Count(p => p.Alive));
-                int enemyAgl = _enemies.Where(e => e.Alive).Select(e => e.Record?.Agility ?? 10).DefaultIfEmpty(10).Sum() / Math.Max(1, _enemies.Count(e => e.Alive));
-                int chance = Math.Clamp(50 + (partyAgl - enemyAgl) * 3 + (_escapeAttempts - 1) * 25, 25, 95);
-                if (Dice.Next(100) < chance)
-                {
-                    _sounds.Add(SoundTaken);
-                    End(BattleOutcome.Escaped);
-                    return;
-                }
-                _sounds.Add(SoundRefused);
-                _log = "Could not escape!";
-                break;
+                _sounds.Add(SoundTaken);
+                End(BattleOutcome.Escaped);
+                return;
         }
         Settle(actor, slot, extraTurn);
     }
@@ -3778,7 +3766,8 @@ public sealed class BattleSession
         return units.SkillBonus(characterId, mask, bits, vitals.Accessories, vitals.EquippedSkills);
     }
 
-    private void SortAttackTable(ThinkContext ctx, int table, int key, bool descending)
+    // cmdAtktblSortSub (OV01.OVL 0xa200a8): sorts attack table entries by cmdUnitparaSub(target, paraId) (mode 0 descending, mode 1 ascending).
+    private void SortAttackTable(ThinkContext ctx, int table, int paraId, bool descending)
     {
         int count = ctx.Half(table);
         if (count <= 1 || count > 64) return;
@@ -3787,7 +3776,7 @@ public sealed class BattleSession
         {
             int tech = ctx.Half(table + 2 + 4 * i);
             int tgt = ctx.Half(table + 4 + 4 * i);
-            entries.Add((tech, tgt, key == 0 ? tech : tgt));
+            entries.Add((tech, tgt, UnitParameter(tgt, paraId)));
         }
         entries.Sort((a, b) => descending ? b.Score.CompareTo(a.Score) : a.Score.CompareTo(b.Score));
         for (int i = 0; i < count; i++)

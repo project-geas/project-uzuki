@@ -1043,18 +1043,15 @@ public sealed class GameSession : IDisposable
     {
         StopBattleMusic();
         if (_field.CreateAudioSandbox() is not { } sandbox) return;
+        // dataSndMuLoad (OV01.OVL 0xa2e160): tables at 0xa424d0 (BATTLE1/2/3) and 0xa424e0 (JINGLE1/JINGLE2/null).
         bool finalBoss = Battle.Enemies.Any(e => e.CharacterId == 186);
         bool boss = !finalBoss && Battle.Enemies.Any(e => e.CharacterId is >= 151 and <= 185);
         string track = finalBoss ? "BATTLE3" : boss ? "BATTLE2" : "BATTLE1";
-        string jingle = boss ? "JINGLE2" : "JINGLE1";
+        string? jingle = finalBoss ? null : boss ? "JINGLE2" : "JINGLE1";
         if (_catalog.MusicSequence(track).Length == 0 || _catalog.SoundSet(track).Length == 0) return;
         var sets = new List<string> { track };
-        if (finalBoss && _catalog.SoundSet("BATTLE1").Length > 0) sets.Add("BATTLE1");
-        var tracks = new[]
-        {
-            new PlaceMusicTrack(track, true),
-            new PlaceMusicTrack(jingle, false),
-        };
+        var tracks = new List<PlaceMusicTrack> { new(track, true) };
+        if (jingle != null) tracks.Add(new(jingle, false));
         _field.SetMusicPaused(true);
         _battleVictoryPlayed = false;
         _battleMusic = new RetailMusic(sandbox, _catalog, tracks, sets, _audio);
