@@ -496,6 +496,13 @@ class DesktopRelease:
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
+                shared_rt = stage / "shared/gameplay/runtime"
+                shared_rt.mkdir(parents=True)
+                for shared_file in self.SHARED_EP3_RUNTIME_FILES:
+                    shutil.copy2(self.root / "gameplay/runtime" / shared_file, shared_rt / shared_file)
+                shared_harness = stage / "shared/tests/harness"
+                shared_harness.mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", shared_harness / "Presentation.cs")
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
                 for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "runtime", "scenes"):
