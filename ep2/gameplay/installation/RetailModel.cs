@@ -7,7 +7,6 @@ using System.Text;
 using Wol.Engine.Imaging;
 using Wol.Engine.Install;
 using Wol.Engine.World;
-using Wol.Games.Saga.Installation;
 
 namespace Wol.Games.Saga2.Installation;
 
@@ -558,7 +557,6 @@ public sealed class RetailModel
             portableSurfaces.Add(new PortableSurface
             {
                 TextureName = texName,
-                Blend = "opaque",
                 DoubleSided = true,
                 AlphaCutout = texName.Length > 0,
                 WrapU = true,

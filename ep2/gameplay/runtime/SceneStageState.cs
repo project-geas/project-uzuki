@@ -7,7 +7,6 @@ using Wol.Engine.Display;
 using Wol.Engine.Imaging;
 using Wol.Engine.Install;
 using Wol.Engine.World;
-using Wol.Games.Saga.Runtime;
 using Wol.Games.Saga2.Installation;
 
 namespace Wol.Games.Saga2.Runtime;

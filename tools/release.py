@@ -96,6 +96,10 @@ class DesktopRelease:
             ),
         },
     }
+    SHARED_EP3_RUNTIME_FILES = (
+        "Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
+        "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs",
+    )
 
     def __init__(self, args):
         self.args = args
@@ -486,7 +490,7 @@ class DesktopRelease:
         with tempfile.TemporaryDirectory(prefix=f"saga-{game}-export-", dir=self.cache, ignore_cleanup_errors=True) as temp:
             stage = Path(temp)
             if game == "ep1":
-                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes", "shared"):
+                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
                     source = self.root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
@@ -494,7 +498,7 @@ class DesktopRelease:
                         shutil.copy2(source, stage / name)
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
-                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
+                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "runtime", "scenes"):
                     source = ep_root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
@@ -502,10 +506,18 @@ class DesktopRelease:
                         shutil.copy2(source, stage / name)
                 for name in ("global.json", "Directory.Build.props"):
                     shutil.copy2(self.root / name, stage / name)
-                shutil.copytree(self.root / "shared", stage / "shared", ignore=shutil.ignore_patterns("bin", "obj"))
+                shared_rt = stage / "shared/gameplay/runtime"
+                shared_rt.mkdir(parents=True)
+                for shared_file in self.SHARED_EP3_RUNTIME_FILES:
+                    shutil.copy2(self.root / "gameplay/runtime" / shared_file, shared_rt / shared_file)
+                shared_harness = stage / "shared/tests/harness"
+                shared_harness.mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", shared_harness / "Presentation.cs")
             # The staged project builds against the target's platform, not the host's.
             props = stage / "Directory.Build.props"
             extra_props = f"    <WolEngineTarget>{self.args.target}</WolEngineTarget>\n"
+            if game_cfg["source_subdir"] is not None:
+                extra_props += "    <SagaSharedRoot>$(MSBuildThisFileDirectory)shared</SagaSharedRoot>\n"
             props.write_text(props.read_text().replace(
                 "<Project>",
                 f"<Project>\n  <PropertyGroup>\n{extra_props}  </PropertyGroup>",
@@ -689,7 +701,7 @@ class DesktopRelease:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=DesktopRelease.TARGETS, nargs="?")
-    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I) or ep3 (Xenosaga III)")
+    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I), ep2 (Xenosaga II) or ep3 (Xenosaga III)")
     parser.add_argument("--version", default="development")
     parser.add_argument("--output")
     parser.add_argument("--vendor-runtime", nargs="+", metavar="SDK_ZIP", help="Vendor the upstream release SDKs; this maintainer operation is never run by CI")

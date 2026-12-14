@@ -66,7 +66,6 @@ public partial class EffectRender : Node
             };
             field.AddChild(ground);
             var samples = new List<(string Blend, Vector2 At)>();
-            var blends = new HashSet<Node>();
             int blend = 0;
             foreach (string name in new[] { "mix", "add", "subtract" })
             {
@@ -74,12 +73,10 @@ public partial class EffectRender : Node
                 {
                     Texture = texture,
                     PixelSize = 0.1f,
-                    // Below the effect, whose smoke rises over the top of the picture.
-                    Position = new Vector3((blend - 1) * 1.2f, -1.6f, 0),
+                    Position = new Vector3((blend - 1) * 1.2f, 1.6f, 0),
                     MaterialOverride = field.PictureMaterial(texture, name),
                 };
                 field.AddChild(sprite);
-                blends.Add(sprite);
                 samples.Add((name, camera.UnprojectPosition(sprite.Position)));
                 blend++;
             }
@@ -107,8 +104,7 @@ public partial class EffectRender : Node
             while (stack.Count > 0)
             {
                 var cur = stack.Pop();
-                // The samples of the blends are the scene's own, not the effect's.
-                if (cur is Sprite3D found && found.Visible && !blends.Contains(found)) sprites.Add(found);
+                if (cur is Sprite3D found && found.Visible) sprites.Add(found);
                 foreach (Node child in cur.GetChildren()) stack.Push(child);
             }
             if (sprites.Count == 0) throw new InvalidOperationException("The effect drew no picture.");
