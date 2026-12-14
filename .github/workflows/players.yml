@@ -62,6 +62,7 @@ jobs:
           sparse-checkout: |
             /global.json
             /Directory.Build.props
+            /shared/
             /gameplay/
             /tests/gameplay/
             /ep2/gameplay/

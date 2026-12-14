@@ -505,12 +505,16 @@ class DesktopRelease:
                 shutil.copy2(self.root / "tests/harness/Presentation.cs", shared_harness / "Presentation.cs")
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
-                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "runtime", "scenes"):
+                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "scenes"):
                     source = ep_root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
+                # Episode II carries Godot-side runtime scripts; Episode III does not.
+                runtime = ep_root / "runtime"
+                if runtime.is_dir():
+                    shutil.copytree(runtime, stage / "runtime", ignore=shutil.ignore_patterns("bin", "obj"))
                 for name in ("global.json", "Directory.Build.props"):
                     shutil.copy2(self.root / name, stage / name)
                 shared_rt = stage / "shared/gameplay/runtime"
