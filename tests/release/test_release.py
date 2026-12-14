@@ -115,12 +115,12 @@ class ReleasePreflightTests(unittest.TestCase):
         # Git does not preserve the old, now-empty installation directory.
         for name in ('project.godot', 'Saga.csproj', 'Saga.sln', 'Directory.Build.props', 'export_presets.cfg', 'EngineBootstrap.cs'):
             (self.root / name).write_text('deliberate project fixture')
-        for name in ('gameplay/installation', 'gameplay/runtime', 'scenes', 'tests/harness'):
+        for name in ('gameplay/installation', 'scenes', 'shared/gameplay/runtime', 'shared/runtime'):
             (self.root / name).mkdir(parents=True)
-        # The stage builds the shared tree from these Episode I runtime sources and the harness.
-        for shared_file in release_module.DesktopRelease.SHARED_EP3_RUNTIME_FILES:
-            (self.root / 'gameplay/runtime' / shared_file).write_text('deliberate shared fixture')
-        (self.root / 'tests/harness/Presentation.cs').write_text('deliberate harness fixture')
+        # The stage copies the repository's shared tree, the single source every episode
+        # compiles against; the fixture supplies the shared runtime sources and harness.
+        (self.root / 'shared/gameplay/runtime/Gaze.cs').write_text('deliberate shared fixture')
+        (self.root / 'shared/runtime/Presentation.cs').write_text('deliberate harness fixture')
         catalog = self.root / 'gameplay/installation/retail_digests.json'
         catalog.write_text('{"synthetic": "catalog fixture"}')
         self.release.cache.mkdir()
