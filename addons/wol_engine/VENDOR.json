@@ -38,6 +38,7 @@
     "native/bin/libspatial.macos.template_release.universal.dylib": "5a57cdbf22ff0216e4219f2c74b17698a3956c9c9cb4b4559fa3338ec543bf5a",
     "native/bin/libspatial.windows.template_release.x86_64.dll": "794aaf0ce4707e26ebee04499a9d5eb7edaa4dcd36518966277ae544c346c3c1",
     "native/spatial.gdextension": "a2b7c3586c93acb934e2757b501560a21160a6a23a172b0754b1d8d824747a7e",
+    "native/spatial.gdextension.uid": "c069a8672a1a2bd84b928808645ecdb8308d6ecc21201114888d4549de746693",
     "platforms/android-arm64/.dependencies/godot-api/api/Debug/GodotSharp.dll": "7befcb016b9f4f730d30ffce938155a4ddde825066116a3782448135bc1538e1",
     "platforms/android-arm64/.dependencies/godot-api/api/Debug/GodotSharpEditor.dll": "7e2e727dba1e73571995528d9f3fa86fb1a221c939f89f04f3567e041be991e4",
     "platforms/android-arm64/.dependencies/godot-api/api/Release/GodotSharp.dll": "ec67934d9dfcd7dd78634adc91da5f05b5462b1a582f5c04e91729e5c71a3359",
