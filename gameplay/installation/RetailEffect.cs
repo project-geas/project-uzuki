@@ -33,6 +33,12 @@ public sealed class RetailEffect
     /// <summary>The kind of the chunk that holds the colours of a picture.</summary>
     private const int ColourKind = 3;
 
+    /// <summary>The kind of the chunk that holds a model a particle is drawn as (a .lex).</summary>
+    private const int ModelKind = 6;
+
+    /// <summary>The kind of the chunk that holds the texture sheet of such a model (a .xtx).</summary>
+    private const int SheetKind = 9;
+
     /// <summary>The number the retail's table of the effects names a picture by when it names none.</summary>
     private const int None = 0xffff;
 
@@ -98,6 +104,9 @@ public sealed class RetailEffect
     /// <summary>The pictures the particles of the effect are drawn with.</summary>
     public IReadOnlyList<Picture> Pictures { get; }
 
+    /// <summary>The models the particles of the effect are drawn as.</summary>
+    public IReadOnlyList<Model> Models { get; }
+
     /// <summary>
     /// A slot of the effect: the frame it starts at and the lines it makes.
     /// </summary>
@@ -122,6 +131,12 @@ public sealed class RetailEffect
         public int Count { get; init; }
         /// <summary>The flags the scheduler record gives the line.</summary>
         public int Flags { get; init; }
+        /// <summary>
+        /// The line of the same slot whose particles this one starts from (the scheduler record's fourth word), or -1:
+        /// such a line makes its particles once for each living particle of that one, where it stands and along its
+        /// way (sefExecLineGlobalData, sefGetPoint and sefGetSpeed's mode 4).
+        /// </summary>
+        public int Parent { get; set; } = -1;
         /// <summary>The gravity of the line, as the retail counts it.</summary>
         public int Gravity { get; init; }
         /// <summary>The collision of the line, as the retail counts it.</summary>
@@ -184,9 +199,9 @@ public sealed class RetailEffect
         /// <summary>The reference the script names the colour table of the picture by.</summary>
         public int Colours { get; init; }
         /// <summary>The chunk of the picture in the file of the effect, when the reference names one of it.</summary>
-        public int Image { get; init; } = None;
+        public int Image { get; set; } = None;
         /// <summary>The chunk of the colour table in the file of the effect, when the reference names one of it.</summary>
-        public int Table { get; init; } = None;
+        public int Table { get; set; } = None;
         /// <summary>The record the picture gives way to: -1 for the next one, -2 to stop, or the record to hold at.</summary>
         public int Jump { get; init; } = -1;
     }
@@ -211,6 +226,25 @@ public sealed class RetailEffect
     /// <summary>A key of a track: the frame it holds and the value it gives.</summary>
     public sealed record Key(int Frame, int[] Value, int Jump);
 
+    /// <summary>
+    /// A model a particle is drawn as in place of a picture (sefDrawParticleList's third pass, svDrawModel): a worn
+    /// reference that names a model chunk, with the reference of its colours naming the model's texture sheet.
+    /// </summary>
+    public sealed class Model
+    {
+        /// <summary>The reference the worn pictures name the model by. Its sheet is the first the effect puts on it.</summary>
+        public int Id { get; init; }
+        /// <summary>
+        /// The actor asset the installation holds the model as: a model of a bank is held once for every effect that
+        /// wears it, under the bank's list, its chunk and its sheet's chunk; a model of the effect's own file under the effect.
+        /// </summary>
+        public string Asset { get; init; } = "";
+        /// <summary>The model's file (.lex), as the chunk holds it.</summary>
+        public byte[] Lex { get; init; } = Array.Empty<byte>();
+        /// <summary>The model's texture sheet (.xtx), or null when the reference of its colours names none.</summary>
+        public byte[]? Sheet { get; init; }
+    }
+
     /// <summary>A picture of an effect, with the colours of its pixels.</summary>
     public sealed class Picture
     {
@@ -233,11 +267,74 @@ public sealed class RetailEffect
         public byte[] Pixels { get; init; } = Array.Empty<byte>();
     }
 
-    private RetailEffect(string name, IReadOnlyList<Slot> slots, IReadOnlyList<Picture> pictures)
+    /// <summary>
+    /// A camera an effect may drive the battle's camera by (the scheduler record's camera table; sdvSelectCamera,
+    /// sdvProgressPrm): the chance of it in hundredths, and the keys of its eye, of the point it looks at and of its
+    /// lens, each key the words the retail keeps for it — the eye's and the target's twelve (frame; path and curve;
+    /// three values and the kind of the point; three values and the kind of its offset), the lens's four (frame, a
+    /// word, the field of view in degrees, the bank in degrees), the shake's six (frame, the angles it shakes, its
+    /// size, its period, the steps it holds and the steps it dies down over). Each list ends before its key at frame
+    /// 0x400.
+    /// </summary>
+    public sealed record Camera(int Weight, IReadOnlyList<int[]> Eye, IReadOnlyList<int[]> Target, IReadOnlyList<int[]> Lens, IReadOnlyList<int[]> Shake);
+
+    /// <summary>
+    /// The cameras the effect's record offers, five places (a place may hold none): a roll of a hundred picks the first
+    /// place whose share it falls in, and a boss's effect takes the fifth when it holds one.
+    /// </summary>
+    public IReadOnlyList<Camera?> Cameras { get; }
+
+    private RetailEffect(string name, IReadOnlyList<Slot> slots, IReadOnlyList<Picture> pictures, IReadOnlyList<Model> models, IReadOnlyList<Camera?> cameras)
     {
         Name = name;
         Slots = slots;
         Pictures = pictures;
+        Models = models;
+        Cameras = cameras;
+    }
+
+    /// <summary>The scheduler record the script runs: the first command's, or the variant's place in an EFFECT2 list.</summary>
+    private static int Record(ushort[] words, int variant)
+    {
+        if (words.Length < 10) return -1;
+        int record = words[8] switch
+        {
+            Effect => words[9],
+            // The list's length, then its records.
+            Effect2 => variant < words[9] && 10 + variant < words.Length ? words[10 + variant] : -1,
+            Effect3 => words[10],
+            _ => -1,
+        };
+        return record < words.Length ? record : -1;
+    }
+
+    /// <summary>The cameras of the record's camera table (its second word), none when it has no table.</summary>
+    private static IReadOnlyList<Camera?> ReadCameras(ushort[] words, int variant)
+    {
+        int record = Record(words, variant);
+        if (record < 0 || record + 1 >= words.Length || words[record + 1] == None) return Array.Empty<Camera?>();
+        int table = words[record + 1];
+        var cameras = new Camera?[5];
+        for (int place = 0; place < 5 && table + 2 * place + 1 < words.Length; place++)
+        {
+            int at = words[table + 2 * place];
+            if (at == None || at + 4 >= words.Length) continue;
+            IReadOnlyList<int[]> Keys(int track, int length)
+            {
+                var keys = new List<int[]>();
+                int key = words[at + track];
+                if (key == None) return keys;
+                for (; key + length <= words.Length && (short)words[key] is >= 0 and < 0x400; key += length)
+                {
+                    var values = new int[length];
+                    for (int i = 0; i < length; i++) values[i] = (short)words[key + i];
+                    keys.Add(values);
+                }
+                return keys;
+            }
+            cameras[place] = new Camera(words[table + 2 * place + 1], Keys(0, 12), Keys(1, 12), Keys(2, 4), Keys(3, 6));
+        }
+        return cameras;
     }
 
     /// <summary>
@@ -246,11 +343,86 @@ public sealed class RetailEffect
     /// </summary>
     /// <param name="data">The bytes of the file of the effect.</param>
     /// <param name="name">The effect's name, as the retail names it ("ef10001").</param>
-    public static RetailEffect Read(byte[] data, string name)
+    /// <param name="banks">
+    /// The banks of pictures the game loads, by the number of their list (sresDataMapping, <see cref="ListOf"/>): a
+    /// picture the effect's own file does not hold is looked up in the bank of the list its reference chooses, and
+    /// kept under its whole reference.
+    /// </param>
+    /// <param name="variant">
+    /// Which of the effects a shared file holds: a script that opens on a list of scheduler records runs the record
+    /// at this place in the list (the retail's effects 2600 to 2611 all run def001.esd, the first its record 0).
+    /// </param>
+    /// <summary>The list of the common bank (default.esp), of the effect's own pack, of the other bank and of the field's (cf_def.esp).</summary>
+    public const int CommonList = 0, OwnList = 2, OtherList = 14, FieldList = 15;
+
+    /// <summary>
+    /// The effects that dim the battle while they play (scSetAmbient as a script's EFFECT starts one, and
+    /// sdvSetAmbStateSub): those srsAnalyzeEftNo counts as kind 14, and 2853, but none of 2300 to 2481. srsAnalyzeEftNo
+    /// counts by ranges: 2600 to 2661 kind 0, 2800 to 2999 kind 2, 600 to 999 kind 15, 1000 to 1999 kind 16, 2000 to 2218
+    /// kind 14; then the twelve characters' rows of the table at 0x411208 (the character and four ranges: its techniques
+    /// kind 2, its specials and its combos kind 14, its decorations kind 2); then the 161 rows of the table at 0x4112e0
+    /// (a number and a range: kind 11 below number 0x97 or from effect 2680, else 14). Anything else is kind 14.
+    /// </summary>
+    public static IEnumerable<int> Dimming(RetailExecutable executable)
+    {
+        var characters = new short[12][];
+        for (int row = 0; row < 12; row++)
+        {
+            characters[row] = new short[9];
+            byte[] words = executable.Data(0x411208 + (uint)row * 18, 18);
+            for (int i = 0; i < 9; i++) characters[row][i] = BitConverter.ToInt16(words, i * 2);
+        }
+        var others = new short[161][];
+        for (int row = 0; row < 161; row++)
+        {
+            others[row] = new short[3];
+            byte[] words = executable.Data(0x4112e0 + (uint)row * 6, 6);
+            for (int i = 0; i < 3; i++) others[row][i] = BitConverter.ToInt16(words, i * 2);
+        }
+        int Kind(int effect)
+        {
+            if (effect - 1 >= 0xbff || effect >= 0xbe2) return 14;
+            if (effect is >= 2600 and <= 2661) return 0;
+            if (effect is >= 2800 and <= 2999) return 2;
+            if (effect is >= 600 and <= 999) return 15;
+            if (effect is >= 2200 and <= 2217) return 14;
+            if (effect is >= 1000 and <= 1999) return 16;
+            if (effect is >= 2000 and <= 2218) return 14;
+            foreach (short[] row in characters)
+            {
+                if (effect >= row[1] && effect <= row[2]) return 2;
+                if (effect >= row[3] && effect <= row[4]) return 14;
+                if (effect >= row[5] && effect <= row[6]) return 14;
+                if (effect >= row[7] && effect <= row[8]) return 2;
+            }
+            foreach (short[] row in others)
+                if (effect >= row[1] && effect <= row[2])
+                    return row[0] < 0x97 || effect >= 0xa78 ? 11 : 14;
+            return 14;
+        }
+        for (int effect = 1; effect < 0xc00; effect++)
+            if ((Kind(effect) == 14 || effect == 2853) && effect is not (>= 2300 and <= 2481)) yield return effect;
+    }
+
+    /// <summary>
+    /// The list a picture's reference looks in, by the flags of its high byte (svGetImageListItem): 0x100 the common
+    /// bank, 0x200, 0x400 and 0x1000 the effect's own pack, 0x800 the field's bank, and none of them the other bank.
+    /// The low byte is the picture's number in it.
+    /// </summary>
+    public static int ListOf(int reference) =>
+        (reference & 0x100) != 0 ? CommonList
+        : (reference & 0x600) != 0 ? OwnList
+        : (reference & 0x800) != 0 ? FieldList
+        : (reference & 0x1000) != 0 ? OwnList
+        : OtherList;
+
+    public static RetailEffect Read(byte[] data, string name, IReadOnlyDictionary<int, byte[]>? banks = null, int variant = 0)
     {
         ushort[] words = Array.Empty<ushort>();
         var pictures = new Dictionary<int, (int Width, int Height, int Bits, byte[] Data)>();
         var colours = new Dictionary<int, byte[]>();
+        var lexes = new Dictionary<int, byte[]>();
+        var sheets = new Dictionary<int, byte[]>();
         foreach (Chunk chunk in Chunks(data))
         {
             switch (chunk.Kind)
@@ -265,16 +437,64 @@ public sealed class RetailEffect
                 case ColourKind:
                     colours[chunk.Id] = chunk.Data;
                     break;
+                case ModelKind:
+                    lexes[chunk.Id] = chunk.Data;
+                    break;
+                case SheetKind:
+                    sheets[chunk.Id] = Sheet(chunk.Data);
+                    break;
             }
         }
-        var slots = ReadSlots(words);
-        // The pictures the particles wear are the ones the script names by a reference to the file of the effect.
+        var slots = ReadSlots(words, variant);
+        var banked = new Dictionary<int, (Dictionary<int, (int Width, int Height, int Bits, byte[] Data)> Pictures, Dictionary<int, byte[]> Colours, Dictionary<int, byte[]> Lexes, Dictionary<int, byte[]> Sheets)>();
+        var worn3d = new List<Model>();
+        var modelled = new HashSet<int>();
+        // The pictures the particles wear are the ones the script names by a reference to the file of the effect, or
+        // to a bank the battle loads.
         var drawn = new List<Picture>();
         var seen = new HashSet<int>();
         foreach (Slot slot in slots)
             foreach (Line line in slot.Lines)
                 foreach (Worn worn in line.Worn)
                 {
+                    // A reference that names a model of the effect's own file draws the particle as that model.
+                    if (worn.Image != None && lexes.TryGetValue(worn.Image, out var ownLex))
+                    {
+                        if (modelled.Add(worn.Image))
+                            worn3d.Add(new Model { Id = worn.Image, Asset = $"effect/{name}/model{worn.Image}-{worn.Table}", Lex = ownLex, Sheet = worn.Table != None ? sheets.GetValueOrDefault(worn.Table) : null });
+                        continue;
+                    }
+                    if (!(worn.Image != None && worn.Table != None && pictures.ContainsKey(worn.Image) && colours.ContainsKey(worn.Table))
+                        && ListOf(worn.Picture) == ListOf(worn.Colours) && banks != null && banks.TryGetValue(ListOf(worn.Picture), out var bank))
+                    {
+                        if (!banked.TryGetValue(ListOf(worn.Picture), out var held))
+                        {
+                            held = (new(), new(), new(), new());
+                            foreach (Chunk chunk in Chunks(bank))
+                                if (chunk.Kind is PictureKind or PackedPictureKind) held.Pictures[chunk.Id] = (chunk.Width, chunk.Height, chunk.Bits, chunk.Data);
+                                else if (chunk.Kind == ColourKind) held.Colours[chunk.Id] = chunk.Data;
+                                else if (chunk.Kind == ModelKind) held.Lexes[chunk.Id] = chunk.Data;
+                                else if (chunk.Kind == SheetKind) held.Sheets[chunk.Id] = Sheet(chunk.Data);
+                            banked[ListOf(worn.Picture)] = held;
+                        }
+                        // A bank's model: the same chunk is the same model in every effect that wears it.
+                        if (held.Lexes.TryGetValue(worn.Picture & 0xff, out var bankLex))
+                        {
+                            worn.Image = worn.Picture;
+                            worn.Table = worn.Colours;
+                            if (modelled.Add(worn.Image))
+                                worn3d.Add(new Model { Id = worn.Image, Asset = $"effect/bank{ListOf(worn.Picture)}/model{worn.Picture & 0xff}-{worn.Colours & 0xff}", Lex = bankLex, Sheet = held.Sheets.GetValueOrDefault(worn.Colours & 0xff) });
+                            continue;
+                        }
+                        if (held.Pictures.TryGetValue(worn.Picture & 0xff, out var shown) && held.Colours.TryGetValue(worn.Colours & 0xff, out var tinted))
+                        {
+                            worn.Image = worn.Picture;
+                            worn.Table = worn.Colours;
+                            if (seen.Add(worn.Image * 0x10000 + worn.Table))
+                                drawn.Add(new Picture { Id = worn.Image, Colours = worn.Table, Width = shown.Width, Height = shown.Height, Pixels = Pixels(shown, tinted) });
+                        }
+                        continue;
+                    }
                     if (worn.Image == None || worn.Table == None) continue;
                     if (!pictures.TryGetValue(worn.Image, out var image)) continue;
                     if (!colours.TryGetValue(worn.Table, out var table)) continue;
@@ -289,7 +509,7 @@ public sealed class RetailEffect
                         Pixels = Pixels(image, table),
                     });
                 }
-        return new RetailEffect(name, slots, drawn);
+        return new RetailEffect(name, slots, drawn, worn3d, ReadCameras(words, variant));
     }
 
     /// <summary>The name the installation holds a picture of the effect under.</summary>
@@ -300,19 +520,11 @@ public sealed class RetailEffect
     /// The slots of the effect: the scheduler record names them, and each of them names the lines it makes.
     /// </summary>
     /// <param name="words">The table of words of the script.</param>
-    private static IReadOnlyList<Slot> ReadSlots(ushort[] words)
+    private static IReadOnlyList<Slot> ReadSlots(ushort[] words, int variant)
     {
         var slots = new List<Slot>();
-        if (words.Length < 10) return slots;
-        int opcode = words[8];
-        int record = opcode switch
-        {
-            Effect => words[9],
-            Effect2 => words[10],
-            Effect3 => words[10],
-            _ => -1,
-        };
-        if (record < 0 || record >= words.Length) return slots;
+        int record = Record(words, variant);
+        if (record < 0) return slots;
         // The scheduler record: four timelines and a list of the slots of the effect.
         int at = record + 4;
         while (at + 3 <= words.Length)
@@ -323,16 +535,24 @@ public sealed class RetailEffect
             at += 3;
             if (commands == None || commands >= words.Length) continue;
             var lines = new List<Line>();
-            // The command list: a record of six words for every line the slot makes.
+            // The command list: a record of six words for every line the slot makes. A line's parent names the record
+            // of another, which the slot keeps among its lines only if it has a header.
+            var kept = new Dictionary<int, int>();
+            var links = new List<int>();
             int command = commands;
-            while (command + 6 <= words.Length)
+            for (int index = 0; command + 6 <= words.Length; index++, command += 6)
             {
                 int start = words[command], end = words[command + 1], header = words[command + 2];
-                int link = words[command + 3], count = words[command + 4], flags = words[command + 5];
+                int link = (short)words[command + 3], count = words[command + 4], flags = words[command + 5];
                 if (start == End) break;
-                if (header != None && header < words.Length) lines.Add(ReadLine(words, header, start, end, count, flags));
-                command += 6;
+                if (header == None || header >= words.Length) continue;
+                kept[index] = lines.Count;
+                links.Add(link);
+                lines.Add(ReadLine(words, header, start, end, count, flags));
             }
+            for (int i = 0; i < lines.Count; i++)
+                if (links[i] >= 0 && kept.TryGetValue(links[i], out int parent) && parent != i)
+                    lines[i].Parent = parent;
             // The start of a slot is the frame it begins at, which the retail keeps in the low bits of its category.
             slots.Add(new Slot { Start = category & 0x3ff, Lines = lines });
         }
@@ -357,7 +577,8 @@ public sealed class RetailEffect
             End = end,
             Count = count,
             Flags = flags,
-            Gravity = words[header + 2],
+            // The retail reads the gravity as a signed word: 65535 lifts the particles.
+            Gravity = (short)words[header + 2],
             Collision = words[header + 3],
             Height = words[header + 4],
         };
@@ -491,13 +712,35 @@ public sealed class RetailEffect
                 ["size"] = new JsonArray(picture.Size.X, picture.Size.Y),
                 ["file"] = PictureFile(picture),
             });
+        var models = new JsonArray();
+        foreach (Model model in Models) models.Add(new JsonObject { ["id"] = model.Id, ["actor"] = model.Asset });
+        static JsonArray Keys(IReadOnlyList<int[]> keys) => new(keys.Select(key => (JsonNode)new JsonArray(key.Select(value => (JsonNode)value).ToArray())).ToArray());
+        var cameras = new JsonArray();
+        foreach (Camera? camera in Cameras)
+            cameras.Add(camera == null ? null : new JsonObject
+            {
+                ["weight"] = camera.Weight,
+                ["eye"] = Keys(camera.Eye),
+                ["target"] = Keys(camera.Target),
+                ["lens"] = Keys(camera.Lens),
+                ["shake"] = Keys(camera.Shake),
+            });
         return new JsonObject
         {
             ["schema"] = 1,
             ["name"] = Name,
             ["slots"] = slots,
             ["pictures"] = pictures,
+            ["models"] = models,
+            ["cameras"] = cameras,
         };
+    }
+
+    /// <summary>A texture sheet as its chunk holds it, cut to the size its own header gives when the chunk is padded.</summary>
+    private static byte[] Sheet(byte[] data)
+    {
+        int size = data.Length >= 8 ? BitConverter.ToInt32(data, 4) : 0;
+        return size > 0 && size < data.Length ? data[..size] : data;
     }
 
     /// <summary>
@@ -515,6 +758,7 @@ public sealed class RetailEffect
         ["end"] = line.End,
         ["count"] = line.Count,
         ["flags"] = line.Flags,
+        ["parent"] = line.Parent,
         ["gravity"] = line.Gravity,
         ["collision"] = line.Collision,
         ["height"] = line.Height,
@@ -626,9 +870,10 @@ public sealed class RetailEffect
         {
             // The eight-bit tables of the retail are held in the order of the GS: inside every group of thirty two
             // the eighth to the fifteenth entry and the sixteenth to the twenty third are swapped.
-            int at = i;
-            if (i >= 8 && i < 16) at = i + 8;
-            else if (i >= 16 && i < 24) at = i - 8;
+            // A sixteen-colour table is held as it is.
+            int at = i, within = i & 0x1f;
+            if (image.Bits == 8 && within >= 8 && within < 16) at = i + 8;
+            else if (image.Bits == 8 && within >= 16 && within < 24) at = i - 8;
             if (at * 4 + 3 >= table.Length) continue;
             colours[i * 4] = table[at * 4];
             colours[i * 4 + 1] = table[at * 4 + 1];

@@ -31,6 +31,15 @@ public partial class SceneScriptContracts : Node
             if (placeholder.Unpresented.Count != 0) throw new InvalidOperationException("SCE010OP calls only natives the scene carries out.");
 
             var (scene, played, shown) = Run(content.OpeningScenes[1], content.SystemFont);
+            // The production session binds the game state and the stage's natives into the script it runs; every native
+            // the opening's scripts call must be one of those bindings, or the opening would fall silent mid-scene.
+            var bound = new System.Collections.Generic.Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal);
+            new GameState().Bind(bound);
+            new SceneStageState().Bind(bound);
+            bound["xeno/util/Runtime.setLocation(III)V"] = static (_, _) => { };
+            foreach (var (signature, count) in scene.Unpresented)
+                if (!bound.ContainsKey(signature))
+                    throw new InvalidOperationException($"SCE01001 calls {signature} x{count}, which no production host binds.");
             // The scene's own flow and the threads it starts; the retail runs a script's thread of its own, and the
             // motion a character plays runs on a thread of its own as well, so the scene holds a thread for each of
             // the motions it names.

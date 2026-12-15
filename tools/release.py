@@ -96,6 +96,7 @@ class DesktopRelease:
             ),
         },
     }
+
     def __init__(self, args):
         self.args = args
         self.game = getattr(args, "game", "ep1") or "ep1"
@@ -326,10 +327,7 @@ class DesktopRelease:
         if self.runtime["godot"] != self.VERSION or self.args.target not in self.runtime["targets"]:
             raise RuntimeError("Vendored engine Godot version or target mismatch")
         expected = set(self.runtime["files"]) | {"VENDOR.json"}
-        # Godot generates .import metadata beside the vendored sources when the editor imports the
-        # addon; those are gitignored build artifacts, not vendored files, so they are not counted.
-        actual = {p.relative_to(self.engine).as_posix() for p in self.engine.rglob("*")
-                  if p.is_file() and not p.name.endswith(".import")}
+        actual = {p.relative_to(self.engine).as_posix() for p in self.engine.rglob("*") if p.is_file()}
         if actual != expected:
             raise RuntimeError("Vendored runtime file list does not match VENDOR.json")
         for name, checksum in self.runtime["files"].items():
@@ -488,40 +486,23 @@ class DesktopRelease:
         with tempfile.TemporaryDirectory(prefix=f"saga-{game}-export-", dir=self.cache, ignore_cleanup_errors=True) as temp:
             stage = Path(temp)
             if game == "ep1":
-                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
+                for name in ("project.godot", "Saga.csproj", "Saga.sln", "global.json", "Directory.Build.props", "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes", "shared"):
                     source = self.root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
-                # The shared presentation harness is the single source every episode compiles
-                # against; it lives under the repository's tests tree, so stage it there.
-                (stage / "tests/harness").mkdir(parents=True)
-                shutil.copy2(self.root / "tests/harness/Presentation.cs", stage / "tests/harness/Presentation.cs")
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
-                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "scenes"):
+                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "EngineBootstrap.cs", "gameplay", "scenes"):
                     source = ep_root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
-                # Episode II carries Godot-side runtime scripts; Episode III does not.
-                runtime = ep_root / "runtime"
-                if runtime.is_dir():
-                    shutil.copytree(runtime, stage / "runtime", ignore=shutil.ignore_patterns("bin", "obj"))
                 for name in ("global.json", "Directory.Build.props"):
                     shutil.copy2(self.root / name, stage / name)
-                # The shared runtime sources are the single source every episode compiles against;
-                # they live at the repository root, so stage exactly the seven the episode projects
-                # include and point SagaSharedRoot at the stage root.
-                for name in ("Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
-                             "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs"):
-                    shutil.copy2(self.root / "gameplay/runtime" / name, stage / "gameplay/runtime" / name)
-                # The shared presentation harness is the single source every episode compiles
-                # against; it lives under the repository's tests tree, so stage it there.
-                (stage / "tests/harness").mkdir(parents=True)
-                shutil.copy2(self.root / "tests/harness/Presentation.cs", stage / "tests/harness/Presentation.cs")
+                shutil.copytree(self.root / "shared", stage / "shared", ignore=shutil.ignore_patterns("bin", "obj"))
             # The staged project builds against the target's platform, not the host's.
             props = stage / "Directory.Build.props"
             extra_props = f"    <WolEngineTarget>{self.args.target}</WolEngineTarget>\n"
@@ -708,7 +689,7 @@ class DesktopRelease:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=DesktopRelease.TARGETS, nargs="?")
-    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I), ep2 (Xenosaga II) or ep3 (Xenosaga III)")
+    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I) or ep3 (Xenosaga III)")
     parser.add_argument("--version", default="development")
     parser.add_argument("--output")
     parser.add_argument("--vendor-runtime", nargs="+", metavar="SDK_ZIP", help="Vendor the upstream release SDKs; this maintainer operation is never run by CI")

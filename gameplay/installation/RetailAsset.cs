@@ -13,7 +13,7 @@ namespace Wol.Games.Saga.Installation;
 /// it, one file each.
 /// </summary>
 /// <remarks>
-/// The file holds the model's name and, for every surface, the name of its picture, whether the retail draws it
+/// The file holds the model's name, its skin joints and its sphere and, for every surface, the name of its picture, whether the retail draws it
 /// plain, the group of the retail's model the surface belongs to — or none, when the surface draws several groups at
 /// once — and the vertices, texture coordinates, colours and normals of its triangles. A surface without normals of
 /// its own is lit by the faces' own, as the retail draws it.
@@ -26,7 +26,7 @@ public sealed class RetailAsset
     public const string Magic = "XSGM";
 
     /// <summary>The version of the file the installation writes.</summary>
-    public const byte Version = 3;
+    public const byte Version = 10;
 
     /// <summary>The group number that means the surface draws no group of the retail's own.</summary>
     private const ushort NoGroup = ushort.MaxValue;
@@ -39,6 +39,9 @@ public sealed class RetailAsset
     /// character's chains. Zero for a model that is not skinned, such as a map.
     /// </summary>
     public int Samples { get; }
+
+    /// <summary>The sphere the retail gives the model (<see cref="RetailModel.Model.Bounds"/>): centre, then radius.</summary>
+    public Vector4 Bounds { get; init; }
 
     /// <summary>The surfaces the model is drawn in.</summary>
     public IReadOnlyList<RetailModel.Surface> Surfaces { get; }
@@ -65,18 +68,31 @@ public sealed class RetailAsset
         string name = reader.ReadString();
         int samples = reader.ReadInt32();
         if (samples < 0) throw new InvalidDataException("The installed model holds a negative number of skin joints.");
+        var bounds = new Vector4(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
         int count = reader.ReadInt32();
         if (count < 0) throw new InvalidDataException("The installed model holds a negative number of surfaces.");
         var surfaces = new List<RetailModel.Surface>();
         for (int index = 0; index < count; index++)
         {
             string texture = reader.ReadString();
-            bool unshaded = (reader.ReadByte() & 1) != 0;
+            // The surface's flags: unshaded, then whether its picture repeats across it horizontally and vertically, then
+            // whether its edge is soft, whose reference follows, then whether it has a specular colour, which follows, then
+            // the power its L·R is raised to, then whether its highlights keep their own strength (32), then whether it adds a reflection, whose window in its picture
+            // and strength follow.
+            int flags = reader.ReadByte();
+            int softEdge = (flags & 8) != 0 ? reader.ReadByte() : 0;
+            var specular = (flags & 16) != 0 ? new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()) : Vector3.Zero;
+            int power = (flags & 16) != 0 ? reader.ReadUInt16() : 2;
+            var reflection = (flags & 64) != 0 ? new Vector4(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()) : Vector4.Zero;
+            float reflects = (flags & 64) != 0 ? reader.ReadSingle() : 0f;
+            bool unshaded = (flags & 1) != 0;
             int named = reader.ReadUInt16();
             int group = named == NoGroup ? RetailModel.NoGroup : named;
+            // The share of the directional lights the surface takes on each channel.
+            var diffuse = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
             int vertices = reader.ReadInt32();
             if (vertices < 0) throw new InvalidDataException("The installed model holds a negative number of vertices.");
-            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Group = group };
+            var surface = new RetailModel.Surface { TextureName = texture, Unshaded = unshaded, Diffuse = diffuse, Group = group, WrapU = (flags & 2) != 0, WrapV = (flags & 4) != 0, SoftEdge = softEdge, Specular = specular, SpecularPower = power, SpecularOwn = (flags & 32) != 0, ReflectionWindow = reflection, ReflectionStrength = reflects };
             for (int i = 0; i < vertices; i++)
                 surface.Vertices.Add(new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle()));
             for (int i = 0; i < vertices; i++)
@@ -96,7 +112,7 @@ public sealed class RetailAsset
             }
             surfaces.Add(surface);
         }
-        return new RetailAsset(name, surfaces, samples);
+        return new RetailAsset(name, surfaces, samples) { Bounds = bounds };
     }
 
     /// <summary>
@@ -111,11 +127,19 @@ public sealed class RetailAsset
         writer.Write(Version);
         writer.Write(Name);
         writer.Write(Samples);
+        writer.Write(Bounds.X); writer.Write(Bounds.Y); writer.Write(Bounds.Z); writer.Write(Bounds.W);
         writer.Write(Surfaces.Count);
         foreach (var surface in Surfaces)
         {
             writer.Write(surface.TextureName);
-            writer.Write((byte)(surface.Unshaded ? 1 : 0));
+            writer.Write((byte)((surface.Unshaded ? 1 : 0) | (surface.WrapU ? 2 : 0) | (surface.WrapV ? 4 : 0) | (surface.SoftEdge > 0 ? 8 : 0) | (surface.Specular != Vector3.Zero ? 16 : 0) | (surface.SpecularOwn ? 32 : 0) | (surface.ReflectionWindow != Vector4.Zero ? 64 : 0)));
+            if (surface.SoftEdge > 0) writer.Write((byte)surface.SoftEdge);
+            if (surface.Specular != Vector3.Zero) { writer.Write(surface.Specular.X); writer.Write(surface.Specular.Y); writer.Write(surface.Specular.Z); writer.Write((ushort)surface.SpecularPower); }
+            if (surface.ReflectionWindow != Vector4.Zero)
+            {
+                writer.Write(surface.ReflectionWindow.X); writer.Write(surface.ReflectionWindow.Y); writer.Write(surface.ReflectionWindow.Z); writer.Write(surface.ReflectionWindow.W);
+                writer.Write(surface.ReflectionStrength);
+            }
             if (surface.Group == RetailModel.NoGroup) writer.Write(NoGroup);
             else
             {
@@ -123,6 +147,7 @@ public sealed class RetailAsset
                     throw new InvalidDataException($"The model holds a group the installation cannot name: {surface.Group}.");
                 writer.Write((ushort)surface.Group);
             }
+            writer.Write(surface.Diffuse.X); writer.Write(surface.Diffuse.Y); writer.Write(surface.Diffuse.Z);
             writer.Write(surface.Vertices.Count);
             foreach (var vertex in surface.Vertices) { writer.Write(vertex.X); writer.Write(vertex.Y); writer.Write(vertex.Z); }
             foreach (var uv in surface.Uv) { writer.Write(uv.X); writer.Write(uv.Y); }

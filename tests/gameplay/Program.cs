@@ -26,10 +26,14 @@ state.SetFlag(5, 0x0F, 9);
 state.SetRegister(3, 42);
 state.AddGold(250);
 state.AddItem(1, 3);
+// An event item (the retail's kind 10, such as the Mission Key, 12) is held apart from the item of the same number.
+state.AddItem(12, 1, GameState.EventItemKind);
+// An opened item box (the retail's flag 0x79ec7 plus its serial) stays open.
+state.OpenItemBox(17);
 state.EvsReturn = new GameState.ReturnPoint(240, 1f, 0f, 2f, 0f);
 var shion = state.Vitals(1);
 shion.AwardProgress(150, 30, 25, 20);
-if (shion.Level < 2 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
+if (shion.Exp != 150 || shion.TechPoints != 30 || !shion.SpendTechUpgrade() || !shion.SpendEtherUpgrade() || !shion.SpendSkillUpgrade())
     throw new InvalidOperationException("GameState progression/upgrade contract failed.");
 
 string tempSave = Path.Combine(Path.GetTempPath(), $"saga-gameplay-save-{Guid.NewGuid():N}.json");
@@ -39,7 +43,8 @@ try
     var loaded = new GameState();
     var saved = loaded.LoadFrom(tempSave) ?? throw new InvalidOperationException("Save/Load returned null.");
     if (saved.Place != 240 || saved.Entrance != 2 || loaded.Flag(5, 0x0F) != 9 || loaded.Register(3) != 42
-        || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.EvsReturn?.Place != 240
+        || loaded.Gold != 250 || loaded.ItemCount(1) != 3 || loaded.ItemCount(12, GameState.EventItemKind) != 1 || loaded.ItemCount(12) != 0 || loaded.EvsReturn?.Place != 240
+        || !loaded.ItemBoxOpened(17) || loaded.ItemBoxOpened(16)
         || loaded.Vitals(1).Level != shion.Level || loaded.Vitals(1).TechRank != shion.TechRank)
         throw new InvalidOperationException("GameState save/load round-trip mismatch.");
 }
@@ -92,6 +97,58 @@ using (var doc = JsonDocument.Parse(flowDoc))
         throw new InvalidOperationException("SceneScript -> ISceneHost contract failed.");
 }
 
+// 4a. Verify the retail's Java strings are the runtime's own: a string buffer builds the text a script prints, as
+// ST0240 builds the item box's message with String.valueOf and StringBuffer.
+const string stringsDoc = """
+{
+  "scene": "TEST_STRINGS",
+  "classes": {
+    "TEST_STRINGS": { "super": null, "ints": 0, "floats": 0, "references": 0, "static_ints": 0, "static_floats": 0, "static_references": 0 },
+    "java/lang/StringBuffer": { "super": null, "ints": 1, "floats": 0, "references": 1, "static_ints": 0, "static_floats": 0, "static_references": 0 }
+  },
+  "flows": [
+    {
+      "id": "TEST_STRINGS",
+      "slots": { "ints": 0, "floats": 0, "references": 4 },
+      "flow": {
+        "id": "TEST_STRINGS",
+        "entry": "start",
+        "nodes": {
+          "start": {
+            "transitions": [
+              {
+                "automatic": true,
+                "effects": [
+                  { "set": "local", "slot": 0, "k": "A", "v": { "new": "java/lang/StringBuffer" } },
+                  { "call": "java/lang/StringBuffer.<init>(Ljava/lang/String;)V", "args": [ { "s": "Mission Key" } ], "this": { "l": 0, "k": "A" } },
+                  { "set": "local", "slot": 1, "k": "A", "v": { "call": "java/lang/StringBuffer.append(Ljava/lang/String;)Ljava/lang/StringBuffer;", "args": [ { "s": " obtained!" } ], "this": { "l": 0, "k": "A" } } },
+                  { "set": "local", "slot": 2, "k": "A", "v": { "call": "java/lang/StringBuffer.toString()Ljava/lang/String;", "args": [], "this": { "l": 1, "k": "A" } } },
+                  { "call": "xeno/util/Window.print(Ljava/lang/String;)V", "args": [ { "l": 2, "k": "A" } ] },
+                  { "set": "local", "slot": 3, "k": "A", "v": { "call": "java/lang/String.valueOf(Ljava/lang/Object;)Ljava/lang/String;", "args": [ { "l": 2, "k": "A" } ] } },
+                  { "call": "xeno/util/Window.print(Ljava/lang/String;)V", "args": [ { "l": 3, "k": "A" } ] }
+                ],
+                "end": "complete"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
+""";
+var stringHost = new InMemorySceneHost();
+using (var doc = JsonDocument.Parse(stringsDoc))
+{
+    var script = new SceneScript(doc.RootElement, stringHost);
+    script.Start();
+    script.Advance();
+    if (script.Unpresented.Count != 0)
+        throw new InvalidOperationException($"The Java string natives are not carried out: {string.Join(", ", script.Unpresented.Keys)}.");
+    if (stringHost.Messages.Count != 2 || stringHost.Messages[0] != "Mission Key obtained!" || stringHost.Messages[1] != "Mission Key obtained!")
+        throw new InvalidOperationException($"A string buffer did not build the text the script prints: '{string.Join("', '", stringHost.Messages)}'.");
+}
+
 
 // 5. Verify BattleRules, PokerRules, SlotsRules, XenocardRules, and AgwsArenaRules without Godot.
 int[] forcedPlaces = { 9001, 9002, 9003, 9004, 9005, 9011, 9012, 9013, 9014, 9015, 9021, 9022, 9023, 9024, 9025, 9026 };
@@ -102,14 +159,40 @@ foreach (int place in forcedPlaces)
 }
 if (BattleRules.PostBattleEvent(210) != 0)
     throw new InvalidOperationException("Non-battle place 210 unexpectedly mapped to a post-battle event.");
+// A member is no A.G.W.S. until it calls one: the battle changes it for the A.G.W.S.'s own unit (unitCmdUnitChange).
 var combatant = BattleRules.MakePartyMember(state, 1);
-int baseAtk = combatant.EffectiveAttack;
-int baseDef = combatant.EffectiveDefense;
-combatant.InAgws = true;
-if (combatant.EffectiveAttack != baseAtk + 20 || combatant.EffectiveDefense != baseDef + 10)
-    throw new InvalidOperationException("BattleCombatant AGWS stat bonus contract failed.");
+if (combatant.IsAgws || combatant.Pilot != null)
+    throw new InvalidOperationException("A party member should not start as an A.G.W.S.");
 if (BattleRules.FormatEnemyName("enemy/gnosis_cyclops", 2) != "GNOSIS CYCLOPS")
     throw new InvalidOperationException("BattleRules.FormatEnemyName contract failed.");
+// The battle's message window is mixed with the scene under it, so the colour it shows is its own fill and its lighter
+// lines over whatever lies behind: over the simulation room's wall the longplay's reads (44, 64, 95) and (57, 77, 107)
+// (900 s), and over the hangar's dark wall (10, 28, 54) and (25, 42, 69) (1680 s). The video's own compression moves a
+// reading by a unit or two, so the box is held to four.
+var (battleWindowFill, battleWindowLines) = BattleSession.WindowColours;
+foreach (var (under, shown, lighter) in new[]
+{
+    ((113, 121, 137), (44, 64, 95), (57, 77, 107)),
+    ((18, 15, 20), (10, 28, 54), (25, 42, 69)),
+})
+{
+    var dark = Mixed(battleWindowFill, under);
+    var light = Mixed(battleWindowLines, under);
+    if (Math.Abs(dark.Item1 - shown.Item1) > 4 || Math.Abs(dark.Item2 - shown.Item2) > 4 || Math.Abs(dark.Item3 - shown.Item3) > 4
+        || Math.Abs(light.Item1 - lighter.Item1) > 4 || Math.Abs(light.Item2 - lighter.Item2) > 4 || Math.Abs(light.Item3 - lighter.Item3) > 4)
+        throw new InvalidOperationException($"The battle's window over ({under.Item1}, {under.Item2}, {under.Item3}) should read "
+            + $"({shown.Item1}, {shown.Item2}, {shown.Item3}) and ({lighter.Item1}, {lighter.Item2}, {lighter.Item3}), but reads "
+            + $"({dark.Item1}, {dark.Item2}, {dark.Item3}) and ({light.Item1}, {light.Item2}, {light.Item3}).");
+}
+Console.WriteLine("SAGA_GAMEPLAY_CONTRACTS_OK: the battle's window is mixed with the scene under it as the retail's reads");
+
+static (int, int, int) Mixed(System.Numerics.Vector4 tint, (int Red, int Green, int Blue) under)
+{
+    float alpha = tint.W;
+    return ((int)MathF.Round(tint.X * alpha * 255f + under.Red * (1 - alpha)),
+        (int)MathF.Round(tint.Y * alpha * 255f + under.Green * (1 - alpha)),
+        (int)MathF.Round(tint.Z * alpha * 255f + under.Blue * (1 - alpha)));
+}
 
 var joker = new PokerCard(PokerSuit.Joker, 15);
 static PokerCard C(PokerSuit s, int r) => new(s, r);
@@ -117,8 +200,8 @@ if (PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 14), C(PokerSuit.Hearts,
     || PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 10), C(PokerSuit.Spades, 11), C(PokerSuit.Spades, 12), C(PokerSuit.Spades, 13), C(PokerSuit.Spades, 14) }) != PokerHandRank.RoyalFlush
     || PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 14), C(PokerSuit.Hearts, 2), C(PokerSuit.Diamonds, 3), C(PokerSuit.Clubs, 4), C(PokerSuit.Spades, 5) }) != PokerHandRank.Straight
     || PokerRules.EvaluateHand(new[] { C(PokerSuit.Spades, 10), C(PokerSuit.Hearts, 10), C(PokerSuit.Diamonds, 3), C(PokerSuit.Clubs, 7), C(PokerSuit.Spades, 9) }) != PokerHandRank.None
-    || PokerRules.PayoutMultiplier(PokerHandRank.FiveOfAKind) != 500
-    || PokerRules.PayoutMultiplier(PokerHandRank.RoyalFlush) != 250)
+    || PokerRules.PayoutMultiplier(PokerHandRank.FiveOfAKind) != 100
+    || PokerRules.PayoutMultiplier(PokerHandRank.RoyalFlush) != 100)
     throw new InvalidOperationException("PokerRules evaluation/payout contract failed.");
 
 if (SlotsRules.EvaluateMultiplier(SlotsSymbol.Seven, SlotsSymbol.Seven, SlotsSymbol.Seven) != 100
@@ -164,7 +247,7 @@ var effectJson = System.Text.Json.Nodes.JsonNode.Parse("""
   "slots": [{
     "start": 0,
     "lines": [{
-      "start": 0, "end": 10, "count": 1, "flags": 0, "gravity": 0, "collision": 0, "height": 0,
+      "start": 0, "end": 10, "count": 1, "flags": 0, "parent": -1, "gravity": 0, "collision": 0, "height": 0,
       "position": { "prefix": [], "keys": [] }, "volume": { "prefix": [], "keys": [] },
       "target": { "prefix": [], "keys": [] }, "targetVolume": { "prefix": [], "keys": [] },
       "direction": { "prefix": [], "keys": [] }, "speed": { "prefix": [], "keys": [] },
@@ -203,14 +286,89 @@ if (typeof(RetailInstallation).Assembly != gameplayAssembly || typeof(SystemSoun
     || typeof(Wol.Engine.Display.IScreenOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.UI.IUIOverlay).Assembly != coreAssembly
     || typeof(Wol.Engine.Audio.IAudioHost).Assembly != coreAssembly
-    || RetailInstallation.Schema != 17 || SystemSounds.Title.Length != 3)
+    || RetailInstallation.Schema != 138 || SystemSounds.Title.Length != 3 || SystemSounds.SystemAsset(1) != "system_sound_1")
     throw new InvalidOperationException("RetailInstallation / SystemSounds Godot-free boundary check failed.");
 
+// 7a. Verify the U.M.N.'s talk file reads as the retail's text maker reads it, on a made-up talk: each speech's speaker
+// after <char>, its message between <msg> and </msg> in C's octal escapes, cut into pages at the button wait (\37), its
+// colour code (\14 and three bytes) a colour tag and its other codes (\15 and one byte) dropped.
+{
+    byte[] talk = System.Text.Encoding.Latin1.GetBytes("<speech>01\n<char>UKUN\n<msg>\n\\15\\2So, \\14\\200\\100\\100RIOS\\14\\200\\200\\200.\nYes\\37Next\\37\n</msg>\n</speech>\n<speech>02\n<char>SHION\n<msg>Sure.\\37</msg>\n</speech>\n");
+    var pages = System.Linq.Enumerable.ToList(RetailInstallation.UmnTalkPages(talk));
+    if (pages.Count != 3 || pages[0] != ("UKUN", "So, /[color 0x804040]RIOS/[color 0x808080].\nYes") || pages[1] != ("UKUN", "Next") || pages[2] != ("SHION", "Sure."))
+        throw new InvalidOperationException("The U.M.N. talk pages did not read as the retail's: " + string.Join(" | ", pages));
+}
+
+// 7b. Verify the Ether screen's tree lays a character's ethers out as the retail's subPosSet passes do, on a made-up tree
+// of the same shape as the longplay's Shion's: 1 evolving into 2 and 3, those into 4 to 7, and on to the leaves; each
+// evolution 57 to the right, a pair 36 above and below spread 36 for each further leaf, and two-way parents centred
+// between their first and last. Ethers learnt from another character sit in rows of four under the lowest leaf.
+{
+    var shape = new int[12][];
+    for (int ether = 0; ether < shape.Length; ether++) shape[ether] = Array.Empty<int>();
+    shape[0] = new[] { 2, 3 }; shape[1] = new[] { 4, 5 }; shape[2] = new[] { 6, 7 }; shape[3] = new[] { 8, 9 }; shape[4] = new[] { 10, 11 }; shape[5] = new[] { 12 };
+    var roots = new int[7][];
+    for (int character = 0; character < roots.Length; character++) roots[character] = character == 2 ? new[] { 1 } : Array.Empty<int>();
+    var tree = new RetailEtherTree(roots, shape);
+    var tiles = System.Linq.Enumerable.ToDictionary(tree.Tiles(3, new[] { 1, 20 }), tile => tile.Ether, tile => tile.At);
+    var expected = new Dictionary<int, (float X, float Y)>
+    {
+        [1] = (57, -36), [2] = (114, -144), [3] = (114, 72), [4] = (171, -216), [5] = (171, -72), [6] = (171, 36), [7] = (171, 108),
+        [8] = (228, -252), [11] = (228, -36), [12] = (228, 36), [20] = (57, 180),
+    };
+    foreach (var (ether, (x, y)) in expected)
+        if (!tiles.TryGetValue(ether, out var at) || Math.Abs(at.X - x) > 0.01f || Math.Abs(at.Y - y) > 0.01f)
+            throw new InvalidOperationException($"Ether tree tile {ether} at {(tiles.TryGetValue(ether, out var got) ? got.ToString() : "nowhere")}, expected ({x}, {y}).");
+    if (RetailEtherTree.Owner(1) != 3 || RetailEtherTree.Owner(17) != 2 || RetailEtherTree.Owner(80) != 0 || tree.Evolutions(1).Count != 2)
+        throw new InvalidOperationException("Ether tree ownership or evolutions are wrong.");
+}
+
+// 8. Verify think code translates into flows that run its control flow: a program of the overlay's own form (opcode,
+// operands; registers with bit 15) sets r1 to 2, branches on it, calls a subroutine that positions the camera, selects
+// through ONGO, waits three ticks and shows a message, then ends.
+{
+    List<ushort> program = new();
+    void Code(params int[] words) { foreach (int word in words) program.Add((ushort)word); }
+    Code(7, 0x8001, 2);                // 0x00 RSET r1, 2
+    Code(4, 0x8001, 0, 2, 0x16);       // 0x06 BRA r1 EQ 2 -> 0x16
+    Code(0);                           // 0x10 EXIT (not taken)
+    Code(0, 0);                        // 0x12 padding
+    Code(2, 0x30);                     // 0x16 GOSUB 0x30
+    Code(5, 0x8001, 3, 0x2c, 0x2c, 0x3a); // 0x1a ONGO r1 of 3 -> 0x3a (index 2)
+    Code(0, 0, 0, 0, 0);               // 0x26..0x2e EXIT
+    Code(65, 10, 20, 30);              // 0x30 CAM_SET_POS 10 20 30   (subroutine)
+    Code(3);                           // 0x36 RETURN
+    Code(82, 3);                       // 0x3a WAIT_CNT 3
+    Code(33);                          // 0x3e MSG "Hi" 1
+    Code('H' | ('i' << 8), 0, 1);
+    Code(0);                           // EXIT
+    byte[] image = new byte[program.Count * 2];
+    for (int index = 0; index < program.Count; index++) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(index * 2), program[index]);
+    var flows = ThinkTranslation.Translate("probe", image, new[] { ("main", 0) });
+    int[] registers = new int[8];
+    var calls = new List<string>();
+    int Value(int raw) => (raw & 0x8000) != 0 ? registers[raw & 0x3fff] : ((raw & 0x7fff) ^ 0x4000) - 0x4000;
+    var natives = new Dictionary<string, Action<SceneScript, NativeCall>?>(StringComparer.Ordinal)
+    {
+        [ThinkTranslation.ValueCall] = (_, call) => call.Int = Value(call.Ints[0]),
+        ["think/RSET(II)V"] = (_, call) => { calls.Add("rset"); registers[call.Ints[0] & 0x3fff] = Value(call.Ints[1]); },
+        ["think/CAM_SET_POS(III)V"] = (_, call) => calls.Add($"cam {call.Ints[0]} {call.Ints[1]} {call.Ints[2]}"),
+        ["think/MSG(Ljava/lang/String;I)V"] = (_, call) => calls.Add($"msg {call.References[0]} {call.Ints[0]}"),
+    };
+    using var document = JsonDocument.Parse(flows.ToJsonString());
+    var script = new SceneScript(document.RootElement, natives);
+    if (!script.InvokeHandler("main", null)) throw new InvalidOperationException("ThinkTranslation contract: the flow did not start.");
+    int ticks = 0;
+    while (calls.Count < 3 && ticks++ < 20) script.Advance();
+    if (string.Join("|", calls) != "rset|cam 10 20 30|msg Hi 1" || ticks != 3)
+        throw new InvalidOperationException($"ThinkTranslation contract failed: {string.Join("|", calls)} after {ticks} ticks.");
+}
+
 var testOverlay = new InMemoryScreenOverlay();
-defocus.Quick(0, 1, 12, 4);
+defocus.Quick(0, 5, 12, 4);
 defocus.Present(testOverlay);
 MessageLayout.Present(testOverlay, "system_font", null, fontMetrics, laidOut, 0, 320);
-if (testOverlay.Quads.Count != 2 || testOverlay.Glyphs.Count == 0)
+if (testOverlay.Quads.Count != 1 || testOverlay.Glyphs.Count == 0)
     throw new InvalidOperationException("DefocusState / MessageLayout -> IScreenOverlay contract failed.");
 
 var uiOverlay = new InMemoryUIOverlay();
@@ -231,9 +389,9 @@ pokerSession.Close();
 var fieldMenuSession = new FieldMenuSession(uiOverlay);
 state.AddGold(200);
 state.AddItem(1, 1);
-state.Vitals(1).Hp = Math.Max(1, state.Vitals(1).MaxHp - 50);
+state.Vitals(state.LeaderMember).Hp = Math.Max(1, state.Vitals(state.LeaderMember).MaxHp - 50);
 fieldMenuSession.OpenMenu(state, 210, "MC_VOK21");
-if (!fieldMenuSession.MenuOpen || uiOverlay.LastDocument == null || uiOverlay.LastDocument.Buttons.Count != 15)
+if (!fieldMenuSession.MenuOpen || uiOverlay.LastDocument == null || uiOverlay.LastDocument.Buttons.Count != 12)
     throw new InvalidOperationException("FieldMenuSession -> IUIOverlay contract failed.");
 if (!fieldMenuSession.HealOrRestore())
     throw new InvalidOperationException("FieldMenuSession.HealOrRestore failed.");
@@ -242,7 +400,114 @@ if (!fieldMenuSession.EquipUpgrade())
 fieldMenuSession.OpenShop(state, 1);
 if (!fieldMenuSession.ShopOpen || !fieldMenuSession.BuyShopItem(0))
     throw new InvalidOperationException("FieldMenuSession shop contract failed.");
+// Verify retail menu_shopdata.bin decoding (0x170 bytes/shop, items +0x00, weapons +0x28, acc +0x50) and EquipMaskFor.
+if (RetailUnitTable.EquipMaskFor(1) != 0x8000 || RetailUnitTable.EquipMaskFor(2) != 0x4000 || RetailUnitTable.EquipMaskFor(6) != 0x0400)
+    throw new InvalidOperationException("RetailUnitTable.EquipMaskFor did not match chrEquipGet (0x28fbb8).");
+var shopBytes = new byte[0x170 * 2];
+BitConverter.TryWriteBytes(shopBytes.AsSpan(0x170 + 0x00), (ushort)1);
+BitConverter.TryWriteBytes(shopBytes.AsSpan(0x170 + 0x28), (ushort)2);
+BitConverter.TryWriteBytes(shopBytes.AsSpan(0x170 + 0x50), (ushort)65);
+fieldMenuSession.ShopData = shopBytes;
+fieldMenuSession.ItemName = (kind, id) => $"{kind}:{id}";
+var decodedStock = fieldMenuSession.ShopStock();
+if (decodedStock.Count != 3 || decodedStock[0].Kind != 0 || decodedStock[1].Kind != 1 || decodedStock[2].Kind != 3)
+    throw new InvalidOperationException($"FieldMenuSession.ShopStock decoded {decodedStock.Count} entries unexpectedly.");
+if (!fieldMenuSession.BuyShopItem(2) || state.ItemCount(65, 3) != 1)
+    throw new InvalidOperationException("FieldMenuSession.BuyShopItem did not store purchased accessory in kind 3 inventory.");
+var umnBytes = new byte[768];
+System.Text.Encoding.Latin1.GetBytes("Mail Plug-in").CopyTo(umnBytes, 0);
+System.Text.Encoding.Latin1.GetBytes("Email client.").CopyTo(umnBytes, 32);
+fieldMenuSession.UmnTextData = umnBytes;
+var plugin0 = fieldMenuSession.UmnPluginText(0);
+if (plugin0.Title != "Mail Plug-in" || plugin0.Description != "Email client.")
+    throw new InvalidOperationException($"FieldMenuSession.UmnPluginText(0) decoded '{plugin0.Title}' / '{plugin0.Description}'.");
+fieldMenuSession.UmnTextData = null;
+fieldMenuSession.ShopData = null;
+fieldMenuSession.ItemName = null;
 fieldMenuSession.CloseAll();
+state.SoundStereo = false;
+state.CursorMemory = false;
+state.Vibration = false;
+state.RadarDisplay = false;
+state.EncounteredUnits.Add(101);
+state.EncounteredUnits.Add(105);
+var agws17 = state.Agws(17);
+agws17.FrameId = 3;
+agws17.EngineId = 2;
+agws17.DamageHp = 250;
+agws17.Weapons[0] = 42;
+agws17.Accessories[0] = 15;
+var shionV = state.Vitals(1);
+shionV.WeaponId = 7;
+shionV.ArmorId = 12;
+shionV.AgwsId = 17;
+shionV.Accessories[0] = 9;
+shionV.EquippedSkills[0] = 4;
+if (!shionV.ExtractedSkills.Contains(4)) shionV.ExtractedSkills.Add(4);
+shionV.BattleEthers.Clear();
+shionV.BattleEthers.Add(1);
+shionV.BattleEthers.Add(3);
+string cfgSave = Path.Combine(Path.GetTempPath(), $"saga_cfg_{Guid.NewGuid():N}.json");
+try
+{
+    state.SaveTo(cfgSave, 210, 1);
+    var loadedCfg = new GameState();
+    loadedCfg.LoadFrom(cfgSave);
+    if (loadedCfg.SoundStereo || loadedCfg.CursorMemory || loadedCfg.Vibration || loadedCfg.RadarDisplay)
+        throw new InvalidOperationException("GameState config toggles did not round-trip through SaveTo/LoadFrom.");
+    if (!loadedCfg.EncounteredUnits.Contains(101) || !loadedCfg.EncounteredUnits.Contains(105))
+        throw new InvalidOperationException("GameState.EncounteredUnits did not round-trip through SaveTo/LoadFrom.");
+    var loadedAgws = loadedCfg.Agws(17);
+    if (loadedAgws.FrameId != 3 || loadedAgws.EngineId != 2 || loadedAgws.DamageHp != 250 || loadedAgws.Weapons[0] != 42 || loadedAgws.Accessories[0] != 15)
+        throw new InvalidOperationException("GameState.AgwsLoadout did not round-trip through SaveTo/LoadFrom.");
+    var loadedShion = loadedCfg.Vitals(1);
+    if (loadedShion.WeaponId != 7 || loadedShion.ArmorId != 12 || loadedShion.AgwsId != 17 || loadedShion.Accessories[0] != 9 || loadedShion.EquippedSkills[0] != 4 || !loadedShion.ExtractedSkills.Contains(4)
+        || loadedShion.BattleEthers.Count != 2 || loadedShion.BattleEthers[0] != 1 || loadedShion.BattleEthers[1] != 3)
+        throw new InvalidOperationException("CharacterVitals equipment/skills/AGWS/BattleEthers did not round-trip through SaveTo/LoadFrom.");
+}
+finally { if (File.Exists(cfgSave)) File.Delete(cfgSave); }
+
+// Verify OV02.OVL UmnSimulationScriptNoTbl (7 retail EVS stages) & multi-quantity shop buy.
+if (FieldMenuSession.EvsStages.Length != 7 || FieldMenuSession.EvsStages[0].PlaceId != 239 || FieldMenuSession.EvsStages[0].Entry != 3 || FieldMenuSession.EvsStages[6].PlaceId != 2869)
+    throw new InvalidOperationException("FieldMenuSession.EvsStages did not match OV02.OVL UmnSimulationScriptNoTbl.");
+state.AddGold(1000);
+fieldMenuSession.OpenShop(state, 0);
+int beforeCount = state.ItemCount(1, 0);
+if (!fieldMenuSession.BuyShopItem(0, 3) || state.ItemCount(1, 0) != beforeCount + 3)
+    throw new InvalidOperationException("FieldMenuSession.BuyShopItem multi-quantity contract failed.");
+fieldMenuSession.CloseShop();
+
+// Verify OV11.OVL PokerRate (0,1,2,3,5,7,10,20,50,100) & PokerCoinRate (5,10,30,100) + Mail attachment download.
+if (!PokerRules.CoinRates.SequenceEqual(new[] { 5, 10, 30, 100 })
+    || PokerRules.PayoutMultiplier(PokerHandRank.Straight) != 5
+    || PokerRules.PayoutMultiplier(PokerHandRank.Flush) != 7
+    || PokerRules.PayoutMultiplier(PokerHandRank.FullHouse) != 10
+    || PokerRules.PayoutMultiplier(PokerHandRank.FourOfAKind) != 20
+    || PokerRules.PayoutMultiplier(PokerHandRank.RoyalFlush) != 100)
+    throw new InvalidOperationException("PokerRules payouts/coin rates did not match OV11.OVL.");
+state.SetMailAttachment(2, 1);
+if (state.MailAttachmentState(2) != 1 || state.MailFlag((2 << 24) | 2) != 1)
+    throw new InvalidOperationException("GameState mail attachment pending state failed.");
+if (!state.DownloadMailAttachment(2) || state.MailAttachmentState(2) != 2 || state.MailFlag((2 << 24) | 2) != 2 || state.DownloadMailAttachment(2))
+    throw new InvalidOperationException("GameState mail attachment download contract failed.");
+
+// Verify OV01.OVL calcCfEncount (Bonus bit 1 -> Critical slot + Wait=0; bit 2 -> +1 BoostGauge + Wait=0) and RetailMusic.FoldToMono.
+var bonusBattle = new BattleSession();
+var dummySource = new FieldActor { Model = "enemy/test" };
+bonusBattle.Start(new BattleTrigger(1, 0, dummySource, Bonus: 1), state, 210);
+if (bonusBattle.CurrentEventSlot != BattleEventSlotKind.Critical)
+    throw new InvalidOperationException("BattleSession calcCfEncount stunned bonus (bit 1) did not set Critical event slot.");
+foreach (var pm in bonusBattle.Party)
+    if (pm.Wait != 0) throw new InvalidOperationException("BattleSession calcCfEncount stunned bonus (bit 1) did not zero Wait.");
+bonusBattle.Start(new BattleTrigger(1, 0, dummySource, Bonus: 2), state, 210);
+foreach (var pm in bonusBattle.Party)
+    if (pm.Wait != 0 || pm.BoostGauge < 1) throw new InvalidOperationException("BattleSession calcCfEncount burnt bonus (bit 2) contract failed.");
+byte[] stereoSample = new byte[4];
+BitConverter.TryWriteBytes(stereoSample.AsSpan(0), (short)1000);
+BitConverter.TryWriteBytes(stereoSample.AsSpan(2), (short)-200);
+RetailMusic.FoldToMono(stereoSample);
+if (BitConverter.ToInt16(stereoSample, 0) != 400 || BitConverter.ToInt16(stereoSample, 2) != 400)
+    throw new InvalidOperationException("RetailMusic.FoldToMono contract failed.");
 
 var attract = new TitleAttractState();
 attract.Start();

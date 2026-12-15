@@ -28,6 +28,8 @@ A PSS is an MPEG-2 program stream whose sound is in private stream 1 (`SShd`/`SS
 
 New Game plays the prologue, then the opening, with the retail pause overlay and skip above; skipping a paused movie starts the next one playing. The scene scripts follow (below) and transition into field place 210 (`MC_VOK21`).
 
+The scene's subtitles are set in the system font a quarter wider than the font holds its letters, a column apart, each inked twice a column over: the longplay's lines stand 1.4 times as wide as the font's own widths at the same height, with the heavier stroke.
+
 ## The scripts after the movies
 
 The installer translates `SCE010OP` and event 1010's `SCE01001` into flows (see [SCRIPTS.md](SCRIPTS.md)). It verifies and installs `movie\mpeg2\1001_1.pss` (49.8 s) directly for `PS2Movie` playback and converts its voice stream (`sound\vda\s191000.vds`, 179.2 s, to Vorbis).
@@ -38,9 +40,36 @@ New Game runs the scripts after the opening movies on the 30-a-second script clo
 - Its realtime part then plays the voice stream and shows the message window's English text in the retail proportional font (white letters with a two-pixel `0x181818` outline, 480 × 86 at (16, 20), three lines 26 pixels apart).
 - After its 5380 ticks the script jumps to field place 210, entering playable field gameplay.
 
-The realtime part is drawn in the place the script names (`MC_VOK23`), with the characters it places, the camera it moves and the light it sets. The camera's angles are the retail's own — its heading counts from +Z towards +X, and its tilt is positive when it looks down (see [SCRIPTS.md](SCRIPTS.md)) — and the characters are drawn through their skeletons, posed by the motions the script plays.
+The realtime part is drawn in the place the script names (`MC_VOK23`), with the characters it places, the camera it moves and the light it sets. The camera's angles are the retail's own — its heading counts from +Z towards +X, and its tilt is positive when it looks up (see [SCRIPTS.md](SCRIPTS.md)) — and the characters are drawn through their skeletons, posed by the motions the script plays.
 
 The characters' models are drawn in the retail's own groups, and the script shows and hides the groups it names. It swaps Shion's front hair for the ornament beside it and back, and at the end it hides the groups of her body one after another, so that only her hair is left standing.
+
+## The opening scene in the longplay
+
+The longplay holds the retail's own copy of the scene after the opening movies: its realtime part runs from 10:26.0 to 13:25.3, and the tutorial battle that follows it begins at 13:28. The script's clock is 30 ticks a second, so tick 0 of the realtime part is 10:26.0 of the longplay and tick 5380 is 13:25.3. The dialogue fixes the two ends of it: the first line, "Morning, KOS-MOS. / How do you feel?", stands at tick 59 (10:28.0) and the last, "Affirmative.", at tick 5254 (13:13.5).
+
+| Tick | Longplay | The retail's shot |
+|---|---|---|
+| 59 | 10:28.0 | the close-up: KOS-MOS's helmet in front, Shion's face behind it — "Morning, KOS-MOS. / How do you feel?" |
+| 299 | 10:36.0 | KOS-MOS's back in the foreground, Shion facing the camera, the fire behind her — "Well, how about / introducing yourself?" |
+| 1139 | 11:04.0 | the wide shot of the yard, the burnt car between the two — "All right, that's good enough." |
+| 1269 | 11:08.3 | Shion's back — "All I have for you today are the usual startup tests..." |
+| 1664 | 11:21.5 | Shion's face, close — "Do you feel sad...or anything?" |
+| 2709 | 11:56.3 | KOS-MOS facing the camera, Shion's back at the right — "I guess you're right." |
+| 3229 | 12:13.6 | Shion close, three-quarters — "Of course, I'm happy that you're / awake...But the fact that" |
+| 4554 | 12:41.8 | the two of them by the fence — "All right, KOS-MOS, / shall we get started?" |
+| 5254 | 13:13.5 | KOS-MOS's face, close — "Affirmative." |
+| 5380 | 13:25.3 | the scene ends, and the script jumps to field place 210 |
+
+The port's clock is the script's own: its 46 messages stand at the ticks the retail's dialogue stands at, and the camera and the characters follow the script's numbers. The camera's first move is the retail's own spline — the place (-1.16, 1.4, 13.2) at its tick 1, (-1.15, 1.4, 13.14) at its tick 600, and the turn from -40.81 to -18.6 degrees — and the acts of the characters follow it: act 5 at tick 0, act 6 at 295, act 7 at 1270, act 8 at 1510, act 9 at 1645, act 10 at 1755, act 11 at 2645, act 12 at 3165, act 13 at 3225, act 14 at 3470, act 15 at 3855, act 16 at 3930, act 17 at 4020, act 18 at 4255, act 19 at 4810, act 20 at 5025 and act 21 at 5235.
+
+The port's picture is the retail's picture at 10:28 and at 11:21, and at 10:36, 11:04, 11:56 and 12:13 it is the same shot with the characters' own poses different: the arm of Shion at 10:36, and the way she stands at 11:04, 11:56 and 12:13. She turns while she plays a motion — the retail's Shion faces the camera at 11:04, has her back to it at 11:08 and stands in profile at 11:10, while the rotation her act gives her is fixed at -170 degrees for the whole of act 6 — and the port draws a character at the rotation its act gives it, without the turn the motion carries.
+
+The scene check photographs the scene at the ticks it is given, so that a whole scene can be compared with the longplay in one run:
+
+```sh
+gamescope --backend headless -w 1280 -h 960 -W 1280 -H 960 -- godot-dotnet --fixed-fps 60 --display-driver x11 --audio-driver Dummy --path . res://tests/scene_render.tscn -- --install-root=/path/to/install --scene=SCE01001 --ticks=5380 --out=/path/to/open.png --shots=59,299,1139
+```
 
 ## The effects of the scene
 
@@ -56,7 +85,15 @@ The effect stands where the retail puts it: the retail makes the effect's own pe
 
 Not settled yet: the GS's own register behind the table of the blends, and whether the pictures of an effect are drawn in the screen's own space or in the place's — the retail draws them as sprites of the GS, and the port draws them in the place of the scene, at the size the hundredths of a place unit give them.
 
-The script turns the effect renderer off before the realtime scene begins (`Stage.setEffectRender(0)`), and the retail writes the effects to the screen only while the renderer is on, so the scene is drawn without its seven effects, although their particles keep running.
+The script calls `Stage.setEffectRender(0)` before the realtime scene begins, and the retail still draws the scene's seven effects: the longplay shows the fire of effect 1402 burning behind Shion and under the fallen barrel, so the port draws them.
+
+A particle whose line's direction names a mode from 5 up (the opening's fire `eve003` uses `0x800` on all three of its lines) is aimed at its target (`sefGetSpeed`): the line's direction, bent toward z by the line's value track in 512ths (`MMathSpecialVectorSub`), is turned so that z points from the particle to its target (`sefGetVecMatrix`, `sefGetDirMatrix`, `sefGetDirVector`). `eve003` aims at a point 5 m straight above the fire, so its flames climb from where effect 1402 stands, spread by their keyed direction (1,1,1), as the longplay shows above the rubble in front of the burning doorway.
+
+## The map of the scene
+
+`MC_VOK23` draws its faces from both sides: the opening's camera looks at buildings whose walls it sees from within, and the longplay shows those walls, not the sky behind them. The characters are drawn from the front only.
+
+The map's sky (the groups whose pictures are named `sky*`) is a unit of its own. The script's `MAPUnit` holds it, and `allMAP.act7_sky` turns it by −60 degrees about the way up while the ground stays where it lies; the port draws the sky in an actor of its own and gives that actor to the `MAPUnit`.
 
 Not presented yet:
 - the message window's retail frame (its font, proportional widths, tags and layout are presented; see [SCRIPTS.md](SCRIPTS.md));

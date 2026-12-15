@@ -122,8 +122,10 @@ public partial class ModelContracts : Node
                 throw new InvalidOperationException($"The head should take the window at 768, 128 through the palette at 992, not {registers.WindowX}, {registers.WindowY} through {registers.Palette}.");
             foreach (var group in converted)
                 foreach (var part in group.Parts)
+                    // A window that is a mask repeats its picture across the triangle, whose coordinates run as far as
+                    // the retail's do; a plain window holds them.
                     foreach (var coordinate in part.Uv)
-                        if (coordinate.X < 0 || coordinate.X > 1 || coordinate.Y < 0 || coordinate.Y > 1)
+                        if ((part.Texture.MaskU == 0 && (coordinate.X < 0 || coordinate.X > 1)) || (part.Texture.MaskV == 0 && (coordinate.Y < 0 || coordinate.Y > 1)))
                             throw new InvalidOperationException($"A texture coordinate of {group.Name} lies outside its window.");
 
             // The sheet the character wears: the face the head draws is a 128 x 128 square of skin colours.
@@ -192,7 +194,11 @@ public partial class ModelContracts : Node
             if (mesh.GetSurfaceCount() != surfaces.Count) throw new InvalidOperationException($"The engine's mesh should hold {surfaces.Count} surfaces, not {mesh.GetSurfaceCount()}.");
             int engineTriangles = 0;
             for (int surface = 0; surface < mesh.GetSurfaceCount(); surface++) engineTriangles += (int)mesh.SurfaceGetArrayLen(surface) / 3;
-            if (engineTriangles != 3290) throw new InvalidOperationException($"The engine's mesh should hold the model's 3290 triangles, not {engineTriangles}.");
+            // The model's own 3290 triangles, and the pieces of those its repeating pictures are cut into.
+            int convertedTriangles = 0;
+            foreach (var part in surfaces) convertedTriangles += part.Vertices.Count / 3;
+            if (convertedTriangles < 3290 || engineTriangles != convertedTriangles)
+                throw new InvalidOperationException($"The engine's mesh should hold the model's {convertedTriangles} triangles (3290 and their cut pieces), not {engineTriangles}.");
             // The engine lights the character by the retail normals, not by the faces' own.
             var engineNormals = mesh.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Normal].AsVector3Array();
             if (engineNormals.Length < headPart.Normals.Count) throw new InvalidOperationException($"The engine's mesh should hold at least {headPart.Normals.Count} normals, not {engineNormals.Length}.");
@@ -200,7 +206,8 @@ public partial class ModelContracts : Node
             {
                 // ToPortableModel swaps corners 1 and 2 of each triangle to convert PS2 CCW strips to Godot CW front faces.
                 int mapped = (vertex % 3) switch { 1 => vertex + 1, 2 => vertex - 1, _ => vertex };
-                if (engineNormals[mapped].DistanceTo(new Vector3(headPart.Normals[vertex].X, headPart.Normals[vertex].Y, headPart.Normals[vertex].Z)) > 0.001f)
+                // The retail normal's length carries the material's diffuse share (the vertex light's); the mesh keeps its direction.
+                if (engineNormals[mapped].DistanceTo(new Vector3(headPart.Normals[vertex].X, headPart.Normals[vertex].Y, headPart.Normals[vertex].Z).Normalized()) > 0.001f)
                     throw new InvalidOperationException($"The engine's normal {vertex} is not the retail's.");
             }
 

@@ -47,6 +47,12 @@ public sealed class RetailMotion
     /// <summary>The key time that marks the end of a curve.</summary>
     private const int EndOfCurve = 0xffff;
 
+    /// <summary>
+    /// The channel flag that says the first link of a chain bends toward another joint, its pole (the joint's
+    /// <see cref="Joint.Pivot"/>).
+    /// </summary>
+    public const int LinkPole = 0x0002;
+
     /// <summary>The channel flag that says the joint takes its translation from another joint.</summary>
     public const int LinkTranslation = 0x0004;
 
@@ -276,6 +282,7 @@ public sealed class RetailMotion
                 // A joint may take its place or its turn from another joint, which the motion reaches before it.
                 if ((joint.Flags & LinkTranslation) != 0) pose.TranslationFrom[index] = joint.Translation;
                 if ((joint.Flags & LinkRotation) != 0) pose.RotationFrom[index] = joint.Rotation;
+                if ((joint.Flags & LinkPole) != 0) pose.PoleFrom[index] = joint.Pivot;
                 for (int bit = 0; bit < 10; bit++)
                 {
                     var curve = joint.Curves[bit];
@@ -350,7 +357,7 @@ public sealed class RetailMotion
         /// <summary>The joint the translation is copied from, when the joint's record says so.</summary>
         public int Translation { get; init; }
 
-        /// <summary>The joint used as a pivot, when the joint's record says so.</summary>
+        /// <summary>The joint a chain's first link bends toward, when the joint's record says so.</summary>
         public int Pivot { get; init; }
 
         /// <summary>The joint the rotation is copied from, when the joint's record says so.</summary>

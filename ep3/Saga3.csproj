@@ -17,7 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="gameplay/**/*.cs;tests/gameplay/**/*.cs;shared/**/*.cs" />
-    <Compile Include="$(SagaSharedRoot)/tests/harness/Presentation.cs" Link="shared/Presentation.cs" Condition="'$(SagaSharedRoot)' != '' and Exists('$(SagaSharedRoot)/tests/harness/Presentation.cs')" />
     <ProjectReference Include="gameplay/Saga3.Gameplay.csproj" />
   </ItemGroup>
   <Import Project="$(WolEngineSdkRoot)/WolEngine.props" />

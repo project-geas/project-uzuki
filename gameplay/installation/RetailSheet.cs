@@ -5,54 +5,13 @@ using System.IO;
 using Wol.Engine.Imaging;
 using Wol.Engine.Install.PS2;
 
-using Wol.Engine.Install;
-
 namespace Wol.Games.Saga.Installation;
 
 /// <summary>
-/// A texture sheet (<c>char\pc\NAME.xtx</c>): the rectangles of 32-bit pixels the game uploads to the Graphics
-/// Synthesizer's local memory, and the pictures those pages hold when a model reads them back.
+/// Episode I model texture atlas packing and windowed reads on top of the shared <see cref="RetailSheet"/>.
 /// </summary>
-public sealed class RetailSheet
+public sealed partial class RetailSheet
 {
-    /// <summary>The size of a page of local memory, of a block in it, and of the header a rectangle's pixels carry.</summary>
-    private const int PageBytes = 8192, BlockBytes = 256, TransferHeader = 32;
-
-    private readonly IPs2GraphicsLayout _layout;
-    private readonly byte[] _memory;
-
-    /// <summary>
-    /// The sheet the model and its texture set are read from: the rectangles are uploaded to the texture area the way
-    /// the game uploads them, as 32-bit pixels.
-    /// </summary>
-    /// <param name="file">The retail 'XTX' container.</param>
-    /// <param name="layout">The engine's PS2 GS VRAM layout port.</param>
-    public RetailSheet(byte[] file, IPs2GraphicsLayout layout)
-    {
-        _layout = layout;
-        if (file.Length < 0x14 || file[0] != 'X' || file[1] != 'T' || file[2] != 'X' || file[3] != 0)
-            throw new InvalidDataException("The texture is not a retail 'XTX' container.");
-        if (Word(file, 4) != file.Length) throw new InvalidDataException("The texture's size does not match its container.");
-        int count = Word(file, 8);
-        var memory = Array.Empty<byte>();
-        for (int index = 0; index < count; index++)
-        {
-            int at = 0x10 + 20 * index;
-            if (at + 20 > file.Length) throw new InvalidDataException("The texture's rectangle table runs past its container.");
-            int width = Half(file, at), bufferWidth = Half(file, at + 2), height = Half(file, at + 4);
-            if (bufferWidth == 0) bufferWidth = (width + 63) / 64;
-            int offset = Word(file, at + 8) * 4, packet = Word(file, at + 16);
-            if (width <= 0 || height <= 0 || packet + TransferHeader + width * height * 4 > file.Length)
-                throw new InvalidDataException("A rectangle of the texture is outside its container.");
-            if (offset % PageBytes != 0) throw new InvalidDataException("A rectangle of the texture does not land on a page.");
-            var uploaded = layout.Upload(layout.FormatCt32, bufferWidth, width, height,
-                file[(packet + TransferHeader)..(packet + TransferHeader + width * height * 4)], memory, offset);
-            if (uploaded.Length == 0) throw new InvalidDataException($"A rectangle of the texture ({width} by {height}, in a buffer of {bufferWidth} units) is not a valid upload.");
-            memory = uploaded;
-        }
-        _memory = memory;
-    }
-
     public readonly record struct WindowPlace(float X, float Y, float Width, float Height);
 
     /// <summary>Draws several windows of the sheet into one picture, side by side, and says where each of them lies in it.</summary>
@@ -134,9 +93,4 @@ public sealed class RetailSheet
             }
         return new RasterImage(texture.WindowWidth, texture.WindowHeight, RasterFormat.Rgba8, rgba);
     }
-
-    private static int Word(byte[] data, int offset) =>
-        data[offset] | data[offset + 1] << 8 | data[offset + 2] << 16 | data[offset + 3] << 24;
-
-    private static int Half(byte[] data, int offset) => data[offset] | data[offset + 1] << 8;
 }

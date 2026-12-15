@@ -18,13 +18,10 @@
     <EmbeddedResource Include="installation/retail_digests_disc2.json" LogicalName="Wol.Games.Saga3.Installation.RetailDigestsDisc2" />
   </ItemGroup>
   <ItemGroup Condition="'$(SagaSharedRoot)' != ''">
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/Gaze.cs" Link="shared/Gaze.cs" />
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/FieldActor.cs" Link="shared/FieldActor.cs" />
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/FieldWindow.cs" Link="shared/FieldWindow.cs" />
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/EffectDefinition.cs" Link="shared/EffectDefinition.cs" />
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/EffectSimulation.cs" Link="shared/EffectSimulation.cs" />
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/MessageLayout.cs" Link="shared/MessageLayout.cs" />
-    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/TitleAttractState.cs" Link="shared/TitleAttractState.cs" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/runtime/*.cs" Link="shared/runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/gameplay/installation/*.cs" Link="shared/installation/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/ep23/gameplay/runtime/*.cs" Link="shared/ep23/runtime/%(Filename)%(Extension)" />
+    <Compile Include="$(SagaSharedRoot)/ep23/gameplay/installation/*.cs" Link="shared/ep23/installation/%(Filename)%(Extension)" />
   </ItemGroup>
   <Import Project="$(WolEngineCoreRoot)/WolEngine.Core.props" />
   <Import Project="$(WolEngineCoreRoot)/WolEngine.PS2.props" />
