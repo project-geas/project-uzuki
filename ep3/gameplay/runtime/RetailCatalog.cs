@@ -7,7 +7,6 @@ using System.Text.Json;
 using Wol.Engine.Audio;
 using Wol.Engine.Install.PS2;
 using Wol.Engine.Media;
-using Wol.Games.Saga.Installation;
 using Wol.Games.Saga3.Installation;
 
 namespace Wol.Games.Saga3.Runtime;

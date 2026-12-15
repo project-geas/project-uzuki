@@ -38,53 +38,11 @@ public sealed class RetailScene
     /// <summary>The stage script the place runs, the name the <c>script</c> command gives; empty when it runs none.</summary>
     public string Stage { get; }
 
-    /// <summary>
-    /// The set of enemy presets the place loads (its <c>loadene</c> command: <c>matumoto/NAME.dat</c>, Enemy_LoadPreset);
-    /// empty when it loads none.
-    /// </summary>
-    public string Enemies { get; }
-
     /// <summary>The ids of the actors the place holds, the names its <c>loadact</c> commands give.</summary>
     public IReadOnlyList<string> Actors { get; }
 
     /// <summary>The ids of the faces the place loads, the names its <c>loadface</c> commands give.</summary>
     public IReadOnlyList<string> Faces { get; }
-
-    /// <summary>
-    /// The motion packs the place loads, by the buffer its <c>loadmot</c> command fills: a script's
-    /// <c>Toolkit.loadResource</c> names an actor's motions by that buffer (ACT_loadMotion's id 0x03000000 and up).
-    /// </summary>
-    public IReadOnlyDictionary<int, string> Motions { get; }
-
-    /// <summary>
-    /// The movies the place plays before its script runs, in the order the file names them: the names its
-    /// <c>mpeg2</c>, <c>mpeg2_btl</c> and <c>mpeg2_nofade</c> commands give. Each plays
-    /// <c>data\movie\mpeg2\NAME.pss</c> (command_mpeg2_core, 0x24bff8) the same way: GameMpeg2Play (0x2507c8) reads
-    /// the mode they pass only when the movie is skipped (movie_skip), and <c>mpeg2_btl</c> also sets the script's fade
-    /// state to 2 first (SCRIPT_fade). ev1032 plays 1003B2, the Hilbert effect's movie, before SCE01003B2.
-    /// </summary>
-    public IReadOnlyList<string> Movies { get; }
-
-    /// <summary>
-    /// The music the place loads (its <c>loadsmd</c> command), in the order the file names them: the slot a script's
-    /// <c>Sound.sequencePlay</c> names is the number of the music in this list. A name the retail's file gives a plus
-    /// sign plays as the place is loaded, a minus sign keeps the place from loading it at all.
-    /// </summary>
-    public IReadOnlyList<Track> Music { get; }
-
-    /// <summary>
-    /// The place's own sound sets (the names its <c>loadse</c> command gives), among which the one its music plays
-    /// from: the music names the bank it plays from by its id, and the place's sets carry those ids. A set the file
-    /// skips is not loaded, and is left out.
-    /// </summary>
-    public IReadOnlyList<string> SoundSets { get; }
-
-    /// <summary>
-    /// The sound sets the place loads for its enemies, by the actor id each <c>enese</c> command names them for
-    /// (command_enenpcse: the id, then the set <c>sound\sed\NAME</c>, kept in the 8-entry table RES_GetEnemySeBank reads,
-    /// with byte 2 clear: an enemy's walk and run sounds play as it starts to walk or run, not from its motions' cues).
-    /// </summary>
-    public IReadOnlyDictionary<string, string> EnemySounds { get; }
 
     private RetailScene(int id, List<Command> commands)
     {
@@ -92,7 +50,6 @@ public sealed class RetailScene
         Commands = commands;
         Map = Argument("loadmap");
         Stage = Argument("script");
-        Enemies = Argument("loadene");
         var actors = new List<string>();
         var faces = new List<string>();
         foreach (var command in commands)
@@ -110,39 +67,6 @@ public sealed class RetailScene
                 }
         Actors = actors;
         Faces = faces;
-        var motions = new Dictionary<int, string>();
-        foreach (var command in commands)
-            if (command.Name == "loadmot" && command.Buffer >= 0 && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } pack)
-                motions[command.Buffer] = pack;
-        Motions = motions;
-        var movies = new List<string>();
-        foreach (var command in commands)
-            if (command.Name is "mpeg2" or "mpeg2_btl" or "mpeg2_nofade" && command.Arguments.Count > 0 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } movie)
-                movies.Add(movie);
-        Movies = movies;
-        var music = new List<Track>();
-        var sets = new List<string>();
-        foreach (var command in commands)
-            if (command.Name == "loadsmd")
-                foreach (string name in Names(command.Arguments))
-                {
-                    string plain = name.Trim('+', '-');
-                    if (plain.Length > 0) music.Add(new Track(plain, name.Contains('+'), name.Contains('-')));
-                }
-            else if (command.Name == "loadse")
-                foreach (string name in Names(command.Arguments))
-                {
-                    string plain = name.Trim('+', '-');
-                    if (plain.Length > 0 && !name.Contains('-')) sets.Add(plain);
-                }
-        Music = music;
-        SoundSets = sets;
-        var enemySounds = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var command in commands)
-            if (command.Name == "enese" && command.Arguments.Count > 1 && command.Arguments[0].TrimEnd(',') is { Length: > 0 } actor
-                && command.Arguments[1].TrimEnd(',') is { Length: > 0 } set)
-                enemySounds[actor] = set;
-        EnemySounds = enemySounds;
     }
 
     /// <summary>
@@ -235,20 +159,6 @@ public sealed class RetailScene
         }
         return "";
     }
-
-    /// <summary>The names a command gives, the ones the retail's own files write with a comma between them.</summary>
-    private static IEnumerable<string> Names(IReadOnlyList<string> arguments)
-    {
-        foreach (string argument in arguments)
-            foreach (string name in argument.Split(','))
-            {
-                string trimmed = name.Trim();
-                if (trimmed.Length > 0) yield return trimmed;
-            }
-    }
-
-    /// <summary>One of the place's music sequences: its name and the flags the retail's file gives it.</summary>
-    public sealed record Track(string Name, bool Plays, bool Skipped);
 
     /// <summary>One command of a place: the buffer it fills, its name and its arguments.</summary>
     public sealed class Command

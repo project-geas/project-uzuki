@@ -45,9 +45,7 @@ public sealed class FieldHost : ISceneHost
 
     public void BindNatives(IDictionary<string, Action<SceneScript, NativeCall>> natives)
     {
-        natives["xeno/util/Runtime.setDefocus(II[I)V"] = (_, call) => Defocus.Set(call.Ints[0], call.Ints[1], call.References[0] as int[]);
-        natives["xeno/util/Runtime.setDefocusQuick(IIII)V"] = (_, call) => Defocus.Quick(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]);
-        natives["xeno/util/Runtime.setDefocusParam(III)V"] = (_, call) => Defocus.Number(call.Ints[0], call.Ints[1], call.Ints[2]);
+        Defocus.Bind(natives);
         natives["runtime.getNumber"] = (_, call) => call.Int = _state.GetFlag(call.Ints[0]);
         natives["runtime.setNumber"] = (_, call) =>
         {

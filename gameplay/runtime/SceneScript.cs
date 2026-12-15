@@ -93,14 +93,6 @@ public sealed class NativeCall
 /// </summary>
 public sealed class SceneScript : IFlowPresentation<SceneCommand>
 {
-    /// <summary>
-    /// The question a translated script asks while it waits on a character's motion (Chr.mtn with its last argument
-    /// true): one while the motion has yet to play through, zero once it has. It is the translation's own, not the
-    /// retail's: CHR_motion (0x2fe5f8) parks the calling thread on the character, and the flow asks each tick instead.
-    /// A runtime that does not answer it lets the script go on at once.
-    /// </summary>
-    public const string MotionPlaying = "saga/Chr.motionPlaying()I";
-
     private readonly Dictionary<string, ScriptClass> _classes = new(StringComparer.Ordinal);
     private readonly ScriptSlots[] _slots;
     private readonly FlowRuntime<SceneScript, SceneCommand> _runtime;
@@ -131,17 +123,6 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     /// <summary>The voice stream the script last started, and how many it has started, so a presentation sees each start.</summary>
     public SceneStream? Stream { get; private set; }
     public int StreamStarts { get; private set; }
-
-    /// <summary>
-    /// Records the voice stream the script starts, so the presentation that shows the scene can play it. The stream
-    /// is the script's own, and the scene that shows it owns the voice it plays on.
-    /// </summary>
-    public void StartStream(SceneStream stream)
-    {
-        Stream = stream;
-        StreamStarts++;
-        _host?.OnVoiceRequested(stream);
-    }
     /// <summary>
     /// Whether the characters' own actions are to be cleared when they next start. The retail's system signals it
     /// once, and the next character that starts with the sequence path clears its own action; the signal is taken
@@ -197,7 +178,6 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         {
             if (ids[program] == $"{Scene}.entered") _entered = program;
             if (ids[program] == $"{Scene}.broken") _broken = program;
-            if (ids[program] == $"{Scene}.KickEvent") _kick = program;
         }
     }
 
@@ -205,8 +185,6 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     private int _entered = -1;
     /// <summary>The program the engine runs when the player breaks one of the place's objects; none when the script has no such method.</summary>
     private int _broken = -1;
-    /// <summary>The program the engine runs when the player reaches one of the map's event points; none when the script has no such method.</summary>
-    private int _kick = -1;
 
     /// <summary>
     /// The engine calls the script when the player enters one of the place's objects: the number of the object is given
@@ -225,28 +203,10 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
     public bool Break(int id) => Call(_broken, id);
 
     /// <summary>
-    /// The engine calls the script when a character reaches one of the map's event points (<c>KickEvent</c>): the kind
-    /// of the character, 100 for the player, and the number of the pair of points, as the retail's own engine gives them.
-    /// </summary>
-    /// <param name="kind">The kind of the character that reached the points: 100 for the player.</param>
-    /// <param name="id">The number of the pair of points the character reached.</param>
-    /// <returns>Whether the script has a method the engine can call.</returns>
-    public bool Kick(int kind, int id) => Call(_kick, kind, id);
-
-    /// <summary>
     /// Invokes a translated <c>Chr.talkto</c> or <c>Chr.touchto</c> handler (<c>Scene.method</c>) on this stage with
     /// the stage instance in reference slot 0, <paramref name="actor"/> in slot 1, and <paramref name="window"/> in
     /// slot 2.
     /// </summary>
-    /// <summary>Whether the handler <paramref name="method"/> of the scene's class is still running.</summary>
-    public bool Running(string method)
-    {
-        string id = $"{Scene}.{method}";
-        for (int i = 0; i < Flows.Count; i++)
-            if (Flows[i] == id) return _runtime.Status(i) is not (FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled);
-        return false;
-    }
-
     public bool InvokeHandler(string method, object? actor, object? window = null)
     {
         if (string.IsNullOrEmpty(method)) return false;
@@ -265,8 +225,8 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         return true;
     }
 
-    /// <summary>Runs the flow the engine calls, with the numbers the engine gives as its first numbers.</summary>
-    private bool Call(int program, params int[] numbers)
+    /// <summary>Runs the flow the engine calls, with the number of the object as its first number.</summary>
+    private bool Call(int program, int id)
     {
         if (program < 0) return false;
         // A flow that is still running is left alone: the retail's engine runs the method on a task of its own, and a
@@ -274,7 +234,7 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         if (_runtime.Status(program) is not (FlowStatus.Idle or FlowStatus.Complete or FlowStatus.Cancelled)) return false;
         var refs = _slots[program].References;
         if (refs.Length > 0 && _slots[0].References.Length > 0) refs[0] = _slots[0].References[0];
-        for (int number = 0; number < numbers.Length; number++) _slots[program].Ints[number] = numbers[number];
+        _slots[program].Ints[0] = id;
         if (!_runtime.Start(program)) return false;
         Drain();
         return true;
@@ -314,12 +274,8 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         return value;
     }
 
-    /// <summary>
-    /// The actor the game puts under the player's control, when the script has made one: the stage's player field, or
-    /// the character that last called <c>Chr.setPlayer</c> (a place's own player class calls it from its <c>init</c>,
-    /// which the retail runs as it makes the stage, STAGE_instance).
-    /// </summary>
-    public ScriptObject? Player { get; set; }
+    /// <summary>The actor the game puts under the player's control, when the script has made one.</summary>
+    public ScriptObject? Player { get; private set; }
 
     /// <summary>A class the script names, with the slots a native needs it to have.</summary>
     /// <param name="name">The class's name ("xeno/util/Layout").</param>
@@ -489,38 +445,6 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         if (_natives.TryGetValue(signature, out var bound)) return bound;
         return signature switch
         {
-        // The retail's strings are the runtime's own: a Java string is the runtime's string, and a string buffer is a
-        // script object whose own reference slot holds the text it has built (the class's "strings" field) and whose int
-        // slot holds how long that text is (its "count").
-        "java/lang/String.valueOf(Ljava/lang/Object;)Ljava/lang/String;" => static (_, call) => call.Reference = call.References[0] switch
-        {
-            null => "null",
-            string text => text,
-            var other => other.ToString() ?? "null",
-        },
-        "java/lang/StringBuffer.<init>(Ljava/lang/String;)V" => static (_, call) =>
-        {
-            if (call.This is not ScriptObject buffer) return;
-            string text = call.References[0] as string ?? "";
-            if (buffer.References.Length > 0) buffer.References[0] = text;
-            if (buffer.Ints.Length > 0) buffer.Ints[0] = text.Length;
-        },
-        "java/lang/StringBuffer.append(Ljava/lang/String;)Ljava/lang/StringBuffer;" => static (_, call) =>
-        {
-            if (call.This is ScriptObject buffer && buffer.References.Length > 0)
-            {
-                string text = buffer.References[0] as string ?? "";
-                string added = call.References[0] as string ?? "";
-                buffer.References[0] = text + added;
-                if (buffer.Ints.Length > 0) buffer.Ints[0] = text.Length + added.Length;
-            }
-            call.Reference = call.This;
-        },
-        "java/lang/StringBuffer.toString()Ljava/lang/String;" => static (_, call) =>
-        {
-            string text = call.This is ScriptObject buffer && buffer.References.Length > 0 ? (buffer.References[0] as string ?? "") : "";
-            call.Reference = text;
-        },
         "xeno/vm/System.println(Ljava/lang/String;)V" => static (_, _) => { },
         "xeno/vm/Math.sin(F)F" => static (_, call) => call.Float = MathF.Sin(call.Floats[0]),
         "xeno/vm/Math.cos(F)F" => static (_, call) => call.Float = MathF.Cos(call.Floats[0]),
@@ -566,9 +490,13 @@ public sealed class SceneScript : IFlowPresentation<SceneCommand>
         },
         "xeno/util/Window.setLocation(II)V" => static (scene, call) => { scene.WindowX = call.Ints[0]; scene.WindowY = call.Ints[1]; },
         "xeno/util/Window.setSize(II)V" => static (scene, call) => { scene.WindowLines = call.Ints[0]; scene.WindowColumns = call.Ints[1]; },
-        "xeno/Sound.streamPlay(IIII)V" => static (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3])),
-        // The short form gives the stream and its rate, at full volume (127) and centred (64).
-        "xeno/Sound.streamPlay(II)V" => static (scene, call) => scene.StartStream(new SceneStream(call.Ints[0], call.Ints[1], 127, 64)),
+        "xeno/Sound.streamPlay(IIII)V" => static (scene, call) =>
+        {
+            var stream = new SceneStream(call.Ints[0], call.Ints[1], call.Ints[2], call.Ints[3]);
+            scene.Stream = stream;
+            scene.StreamStarts++;
+            scene._host?.OnVoiceRequested(stream);
+        },
         "xeno/util/Input.create(I)Lxeno/util/Input;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/util/Input")),
         "xeno/Camera.create(I)Lxeno/Camera;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/Camera")),
         "xeno/util/Spline.create()Lxeno/util/Spline;" => static (scene, call) => call.Reference = new ScriptObject(scene.Named("xeno/util/Spline")),
