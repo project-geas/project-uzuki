@@ -57,6 +57,25 @@ class DesktopRelease:
             },
             "digest_files": ("gameplay/installation/retail_digests.json",),
         },
+        "ep2": {
+            "archive_prefix": "ProjectUzukiEp2",
+            "csproj": "Saga2.csproj",
+            "sln": "Saga2.sln",
+            "deps_name": "Saga2.deps.json",
+            "source_subdir": "ep2",
+            "executables": {
+                "linux-x64": "ProjectUzukiEp2.x86_64",
+                "windows-x64": "ProjectUzukiEp2.exe",
+                "macos-universal": "Project Uzuki Ep2.app",
+                "android-arm64": "ProjectUzukiEp2.apk",
+                "ios-arm64": "Project Uzuki Ep2.ipa",
+            },
+            "digest_files": (
+                "ep2/gameplay/installation/retail_digests_disc1.json",
+                "ep2/gameplay/installation/retail_digests_disc2.json",
+                "gameplay/installation/retail_digests.json",
+            ),
+        },
         "ep3": {
             "archive_prefix": "ProjectUzukiEp3",
             "csproj": "Saga3.csproj",
@@ -77,11 +96,6 @@ class DesktopRelease:
             ),
         },
     }
-    SHARED_EP3_RUNTIME_FILES = (
-        "Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
-        "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs",
-    )
-
     def __init__(self, args):
         self.args = args
         self.game = getattr(args, "game", "ep1") or "ep1"
@@ -312,7 +326,10 @@ class DesktopRelease:
         if self.runtime["godot"] != self.VERSION or self.args.target not in self.runtime["targets"]:
             raise RuntimeError("Vendored engine Godot version or target mismatch")
         expected = set(self.runtime["files"]) | {"VENDOR.json"}
-        actual = {p.relative_to(self.engine).as_posix() for p in self.engine.rglob("*") if p.is_file()}
+        # Godot generates .import metadata beside the vendored sources when the editor imports the
+        # addon; those are gitignored build artifacts, not vendored files, so they are not counted.
+        actual = {p.relative_to(self.engine).as_posix() for p in self.engine.rglob("*")
+                  if p.is_file() and not p.name.endswith(".import")}
         if actual != expected:
             raise RuntimeError("Vendored runtime file list does not match VENDOR.json")
         for name, checksum in self.runtime["files"].items():
@@ -477,28 +494,37 @@ class DesktopRelease:
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
+                # The shared presentation harness is the single source every episode compiles
+                # against; it lives under the repository's tests tree, so stage it there.
+                (stage / "tests/harness").mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", stage / "tests/harness/Presentation.cs")
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
-                for name in ("project.godot", "Saga3.csproj", "Saga3.sln", "export_presets.cfg", "gameplay", "runtime", "scenes"):
+                for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "scenes"):
                     source = ep_root / name
                     if source.is_dir():
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
+                # Episode II carries Godot-side runtime scripts; Episode III does not.
+                runtime = ep_root / "runtime"
+                if runtime.is_dir():
+                    shutil.copytree(runtime, stage / "runtime", ignore=shutil.ignore_patterns("bin", "obj"))
                 for name in ("global.json", "Directory.Build.props"):
                     shutil.copy2(self.root / name, stage / name)
-                shared_rt = stage / "shared/gameplay/runtime"
-                shared_rt.mkdir(parents=True)
-                for shared_file in self.SHARED_EP3_RUNTIME_FILES:
-                    shutil.copy2(self.root / "gameplay/runtime" / shared_file, shared_rt / shared_file)
-                shared_harness = stage / "shared/tests/harness"
-                shared_harness.mkdir(parents=True)
-                shutil.copy2(self.root / "tests/harness/Presentation.cs", shared_harness / "Presentation.cs")
+                # The shared runtime sources are the single source every episode compiles against;
+                # they live at the repository root, so stage exactly the seven the episode projects
+                # include and point SagaSharedRoot at the stage root.
+                for name in ("Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
+                             "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs"):
+                    shutil.copy2(self.root / "gameplay/runtime" / name, stage / "gameplay/runtime" / name)
+                # The shared presentation harness is the single source every episode compiles
+                # against; it lives under the repository's tests tree, so stage it there.
+                (stage / "tests/harness").mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", stage / "tests/harness/Presentation.cs")
             # The staged project builds against the target's platform, not the host's.
             props = stage / "Directory.Build.props"
             extra_props = f"    <WolEngineTarget>{self.args.target}</WolEngineTarget>\n"
-            if game == "ep3":
-                extra_props += "    <SagaSharedRoot>$(MSBuildThisFileDirectory)shared</SagaSharedRoot>\n"
             props.write_text(props.read_text().replace(
                 "<Project>",
                 f"<Project>\n  <PropertyGroup>\n{extra_props}  </PropertyGroup>",
@@ -682,7 +708,7 @@ class DesktopRelease:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", choices=DesktopRelease.TARGETS, nargs="?")
-    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I) or ep3 (Xenosaga III)")
+    parser.add_argument("--game", choices=DesktopRelease.GAMES, default="ep1", help="Game build to package: ep1 (Xenosaga I), ep2 (Xenosaga II) or ep3 (Xenosaga III)")
     parser.add_argument("--version", default="development")
     parser.add_argument("--output")
     parser.add_argument("--vendor-runtime", nargs="+", metavar="SDK_ZIP", help="Vendor the upstream release SDKs; this maintainer operation is never run by CI")

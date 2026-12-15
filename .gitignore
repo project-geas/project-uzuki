@@ -18,6 +18,11 @@ obj/
 *.import
 *.log
 
+# Per-game engine addon links for running ep2/ep3 from the repo root; the release
+# pipeline copies the real addon into each staged game instead.
+/ep2/addons/
+/ep3/addons/
+
 # Local test captures and run output
 /test-results/
 

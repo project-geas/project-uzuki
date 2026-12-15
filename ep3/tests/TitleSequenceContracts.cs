@@ -108,6 +108,13 @@ public partial class TitleSequenceContracts : Node
         if (DisplayServer.GetName() == "headless") return;
         string dir = ProjectSettings.GlobalizePath("res://.work/captures");
         Directory.CreateDirectory(dir);
-        GetViewport().GetTexture()?.GetImage()?.SavePng(Path.Combine(dir, fileName));
+        var img = GetViewport().GetTexture()?.GetImage();
+        if (img == null) return;
+        // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
+        if (GetViewport().UseHdr2D)
+            for (int y = 0; y < img.GetHeight(); y++)
+                for (int x = 0; x < img.GetWidth(); x++)
+                    img.SetPixel(x, y, img.GetPixel(x, y).LinearToSrgb());
+        img.SavePng(Path.Combine(dir, fileName));
     }
 }

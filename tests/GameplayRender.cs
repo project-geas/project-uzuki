@@ -116,6 +116,11 @@ public partial class GameplayRender : Node
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         var image = GetViewport().GetTexture().GetImage();
+        // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is read encoded.
+        if (GetViewport().UseHdr2D)
+            for (int y = 0; y < image.GetHeight(); y++)
+                for (int x = 0; x < image.GetWidth(); x++)
+                    image.SetPixel(x, y, image.GetPixel(x, y).LinearToSrgb());
         int lit = 0;
         for (int y = 0; y < image.GetHeight(); y += 4)
             for (int x = 0; x < image.GetWidth(); x += 4)

@@ -187,6 +187,12 @@ public partial class TitleSequenceContracts : Node
         if (_capture.Length == 0 || capture < 0) return;
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         System.IO.Directory.CreateDirectory(_capture);
-        GetViewport().GetTexture().GetImage().SavePng(System.IO.Path.Combine(_capture, $"{capture}-{screen.ToLowerInvariant()}.png"));
+        using var shown = GetViewport().GetTexture().GetImage();
+        // An HDR 2D canvas holds linear light; the screen receives it sRGB-encoded, so the picture is saved encoded.
+        if (GetViewport().UseHdr2D)
+            for (int y = 0; y < shown.GetHeight(); y++)
+                for (int x = 0; x < shown.GetWidth(); x++)
+                    shown.SetPixel(x, y, shown.GetPixel(x, y).LinearToSrgb());
+        shown.SavePng(System.IO.Path.Combine(_capture, $"{capture}-{screen.ToLowerInvariant()}.png"));
     }
 }

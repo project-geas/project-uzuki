@@ -136,7 +136,16 @@ public partial class EffectRender : Node
                     throw new InvalidOperationException($"The picture of the effect should be {picture3.Size.X * basis.X} units wide, not {width}.");
             }
 
-            drawn.SavePng(output);
+            // An HDR 2D canvas holds linear light (the pictures are measured in it); the screen receives it sRGB-encoded,
+            // so the picture is saved encoded.
+            using (var shown = (Image)drawn.Duplicate())
+            {
+                if (GetViewport().UseHdr2D)
+                    for (int y = 0; y < shown.GetHeight(); y++)
+                        for (int x = 0; x < shown.GetWidth(); x++)
+                            shown.SetPixel(x, y, shown.GetPixel(x, y).LinearToSrgb());
+                shown.SavePng(output);
+            }
 
             // The blends of the engine's vocabulary are told apart: the additive picture is brighter than the plain
             // one over the grey ground, and the subtractive one is darker.
