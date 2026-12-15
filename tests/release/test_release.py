@@ -115,12 +115,12 @@ class ReleasePreflightTests(unittest.TestCase):
         # Git does not preserve the old, now-empty installation directory.
         for name in ('project.godot', 'Saga.csproj', 'Saga.sln', 'Directory.Build.props', 'export_presets.cfg', 'EngineBootstrap.cs'):
             (self.root / name).write_text('deliberate project fixture')
-        for name in ('gameplay/installation', 'scenes', 'shared/gameplay/runtime', 'shared/runtime'):
+        for name in ('gameplay/installation', 'gameplay/runtime', 'scenes', 'tests/harness'):
             (self.root / name).mkdir(parents=True)
-        # The stage copies the repository's shared tree, the single source every episode
-        # compiles against; the fixture supplies the shared runtime sources and harness.
-        (self.root / 'shared/gameplay/runtime/Gaze.cs').write_text('deliberate shared fixture')
-        (self.root / 'shared/runtime/Presentation.cs').write_text('deliberate harness fixture')
+        # The shared runtime sources and presentation harness live at the repository root now;
+        # the fixture supplies them where the stage copies them from.
+        (self.root / 'gameplay/runtime/Gaze.cs').write_text('deliberate shared fixture')
+        (self.root / 'tests/harness/Presentation.cs').write_text('deliberate harness fixture')
         catalog = self.root / 'gameplay/installation/retail_digests.json'
         catalog.write_text('{"synthetic": "catalog fixture"}')
         self.release.cache.mkdir()
@@ -152,7 +152,7 @@ class ReleasePreflightTests(unittest.TestCase):
                     stage = Path(command[2]).parent
                     self.assertFalse((stage / 'installation').exists())
                     self.assertEqual((stage / 'gameplay/installation/retail_digests.json').read_bytes(), catalog.read_bytes())
-                    self.assertTrue((stage / 'shared/gameplay/runtime').is_dir())
+                    self.assertTrue((stage / 'tests/harness/Presentation.cs').is_file())
                     self.assertTrue((stage / 'addons/wol_engine/runtime').is_dir())
                     raise RuntimeError('Compilation stage observed')
                 with patch.object(self.release, 'preflight', return_value={}), \
@@ -160,6 +160,80 @@ class ReleasePreflightTests(unittest.TestCase):
                      patch.object(self.release, 'run', side_effect=inspect_stage):
                     with self.assertRaisesRegex(RuntimeError, 'Compilation stage observed'):
                         getattr(self.release, operation)()
+
+    def test_episode_staging_carries_shared_sources_and_harness(self):
+        # Episode II and III stage their own subtree plus the shared sources from the repository
+        # root; SagaSharedRoot resolves to the stage root, so the shared files must land there.
+        for game in ('ep2', 'ep3'):
+            with self.subTest(game=game):
+                root = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, root, True)
+                (root / 'global.json').write_text(json.dumps({'sdk': {'version': '10.0.403', 'rollForward': 'latestPatch'}}))
+                (root / 'Directory.Build.props').write_text('<Project/>')
+                ep = root / game
+                ep.mkdir(parents=True)
+                for name in ('project.godot', 'export_presets.cfg'):
+                    (ep / name).write_text('deliberate project fixture')
+                cfg = release_module.DesktopRelease.GAMES[game]
+                (ep / cfg['csproj']).write_text('deliberate project fixture')
+                (ep / cfg['sln']).write_text('deliberate solution fixture')
+                for name in ('gameplay/installation', 'gameplay/runtime', 'scenes'):
+                    (ep / name).mkdir(parents=True)
+                (ep / 'gameplay' / cfg['csproj'].replace('.csproj', '.Gameplay.csproj')).write_text('deliberate gameplay fixture')
+                (ep / 'gameplay/installation' / ('retail_digests_disc1.json' if game == 'ep2' else 'retail_digests_disc1.json')).write_text('{}')
+                (ep / 'gameplay/installation' / 'retail_digests_disc2.json').write_text('{}')
+                # The shared sources and harness live at the repository root.
+                (root / 'gameplay/runtime').mkdir(parents=True)
+                (root / 'tests/harness').mkdir(parents=True)
+                for name in ('Gaze.cs', 'FieldActor.cs', 'FieldWindow.cs', 'EffectDefinition.cs',
+                             'EffectSimulation.cs', 'MessageLayout.cs', 'TitleAttractState.cs'):
+                    (root / 'gameplay/runtime' / name).write_text('deliberate shared fixture')
+                (root / 'tests/harness/Presentation.cs').write_text('deliberate harness fixture')
+                release = release_module.DesktopRelease.__new__(release_module.DesktopRelease)
+                release.root = root
+                release.cache = root / 'cache'
+                release.cache.mkdir()
+                release.game = game
+                release.game_config = cfg
+                release.args = SimpleNamespace(target='windows-x64', version='development',
+                                               output=str(root / 'player'), game=game)
+                release.engine = root / 'addons/wol_engine'
+                release.sdk = release.engine / 'platforms/windows-x64'
+                release.native_platform, release.arch = 'windows', 'x86_64'
+                for name in ('runtime', 'native/bin', 'platforms/windows-x64/managed', 'platforms/windows-x64/portable'):
+                    (release.engine / name).mkdir(parents=True)
+                for name in ('GodotApi.props', 'WolEngine.props'):
+                    (release.sdk / name).write_text('<Project/>')
+                (release.engine / 'native/spatial.gdextension').write_text('deliberate extension fixture')
+                (release.engine / 'native/bin/libspatial.windows.template_release.x86_64.dll').write_bytes(b'deliberate native fixture')
+                host_native = {'Linux': 'libspatial.linux.template_release.x86_64.so',
+                               'Windows': 'libspatial.windows.template_release.x86_64.dll',
+                               'Darwin': 'libspatial.macos.template_release.universal.dylib'}[release_module.platform.system()]
+                (release.engine / 'native/bin' / host_native).write_bytes(b'deliberate native fixture')
+                api = root / 'api'
+                for configuration in ('Debug', 'Release'):
+                    folder = api / 'api' / configuration
+                    folder.mkdir(parents=True)
+                    (folder / 'GodotSharp.dll').write_bytes(b'deliberate API fixture')
+
+                def inspect_stage(*command, **kwargs):
+                    self.assertEqual(command[:2], ('dotnet', 'build'))
+                    stage = Path(command[2]).parent
+                    # The episode's own gameplay project and the shared sources it includes.
+                    self.assertTrue((stage / 'gameplay' / cfg['csproj'].replace('.csproj', '.Gameplay.csproj')).is_file())
+                    for name in ('Gaze.cs', 'FieldActor.cs', 'FieldWindow.cs', 'EffectDefinition.cs',
+                                 'EffectSimulation.cs', 'MessageLayout.cs', 'TitleAttractState.cs'):
+                        self.assertTrue((stage / 'gameplay/runtime' / name).is_file(), name)
+                    self.assertTrue((stage / 'tests/harness/Presentation.cs').is_file())
+                    # SagaSharedRoot resolves to the stage root, not a shared/ subdirectory.
+                    props = (stage / 'Directory.Build.props').read_text()
+                    self.assertNotIn('SagaSharedRoot', props)
+                    raise RuntimeError('Compilation stage observed')
+                with patch.object(release, 'preflight', return_value={}), \
+                     patch.object(release, 'prepare', return_value=('editor', api)), \
+                     patch.object(release, 'run', side_effect=inspect_stage):
+                    with self.assertRaisesRegex(RuntimeError, 'Compilation stage observed'):
+                        release.build()
 
     def test_cli_missing_tools_is_actionable_without_traceback_or_partial_output(self):
         tools = self.root / 'tools'

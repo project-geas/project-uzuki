@@ -326,7 +326,10 @@ class DesktopRelease:
         if self.runtime["godot"] != self.VERSION or self.args.target not in self.runtime["targets"]:
             raise RuntimeError("Vendored engine Godot version or target mismatch")
         expected = set(self.runtime["files"]) | {"VENDOR.json"}
-        actual = {p.relative_to(self.engine).as_posix() for p in self.engine.rglob("*") if p.is_file()}
+        # Godot generates .import metadata beside the vendored sources when the editor imports the
+        # addon; those are gitignored build artifacts, not vendored files, so they are not counted.
+        actual = {p.relative_to(self.engine).as_posix() for p in self.engine.rglob("*")
+                  if p.is_file() and not p.name.endswith(".import")}
         if actual != expected:
             raise RuntimeError("Vendored runtime file list does not match VENDOR.json")
         for name, checksum in self.runtime["files"].items():
@@ -491,9 +494,10 @@ class DesktopRelease:
                         shutil.copytree(source, stage / name, ignore=shutil.ignore_patterns("bin", "obj"))
                     else:
                         shutil.copy2(source, stage / name)
-                # The shared tree is the single source of the runtime sources and harness
-                # every episode compiles against; stage it as it is in the repository.
-                shutil.copytree(self.root / "shared", stage / "shared", ignore=shutil.ignore_patterns("bin", "obj"))
+                # The shared presentation harness is the single source every episode compiles
+                # against; it lives under the repository's tests tree, so stage it there.
+                (stage / "tests/harness").mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", stage / "tests/harness/Presentation.cs")
             else:
                 ep_root = self.root / game_cfg["source_subdir"]
                 for name in ("project.godot", game_cfg["csproj"], game_cfg["sln"], "export_presets.cfg", "gameplay", "scenes"):
@@ -508,14 +512,19 @@ class DesktopRelease:
                     shutil.copytree(runtime, stage / "runtime", ignore=shutil.ignore_patterns("bin", "obj"))
                 for name in ("global.json", "Directory.Build.props"):
                     shutil.copy2(self.root / name, stage / name)
-                # The shared tree is the single source of the runtime sources and harness
-                # every episode compiles against; stage it as it is in the repository.
-                shutil.copytree(self.root / "shared", stage / "shared", ignore=shutil.ignore_patterns("bin", "obj"))
+                # The shared runtime sources are the single source every episode compiles against;
+                # they live at the repository root, so stage exactly the seven the episode projects
+                # include and point SagaSharedRoot at the stage root.
+                for name in ("Gaze.cs", "FieldActor.cs", "FieldWindow.cs", "EffectDefinition.cs",
+                             "EffectSimulation.cs", "MessageLayout.cs", "TitleAttractState.cs"):
+                    shutil.copy2(self.root / "gameplay/runtime" / name, stage / "gameplay/runtime" / name)
+                # The shared presentation harness is the single source every episode compiles
+                # against; it lives under the repository's tests tree, so stage it there.
+                (stage / "tests/harness").mkdir(parents=True)
+                shutil.copy2(self.root / "tests/harness/Presentation.cs", stage / "tests/harness/Presentation.cs")
             # The staged project builds against the target's platform, not the host's.
             props = stage / "Directory.Build.props"
             extra_props = f"    <WolEngineTarget>{self.args.target}</WolEngineTarget>\n"
-            if game_cfg["source_subdir"] is not None:
-                extra_props += "    <SagaSharedRoot>$(MSBuildThisFileDirectory)shared</SagaSharedRoot>\n"
             props.write_text(props.read_text().replace(
                 "<Project>",
                 f"<Project>\n  <PropertyGroup>\n{extra_props}  </PropertyGroup>",
