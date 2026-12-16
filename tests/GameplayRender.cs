@@ -376,6 +376,20 @@ public partial class GameplayRender : Node
             // Clean up temp save
             if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));
 
+            // 10. Later-game battles: the locations the disc's think table names for the second half (1710 and 3010,
+            // the Dyauv- and GNK-side fights), each with its own disc enemy set, drawn with its own enemies.
+            foreach (var (place, label) in new[] { (1710, "1710"), (3010, "3010") })
+            {
+                title.Field.State.SetLocation(place);
+                title.Field.State.SaveTo(title.Session.SaveSlotPath(1), place, 1);
+                if (!title.Session.LoadGame(1)) throw new InvalidOperationException($"Failed to load Place {place}.");
+                title.Session.Battle.Start(new BattleTrigger(0, 0, new FieldActor { Model = "hostile" }), title.Field.State, place);
+                await Frames(286 + 240);
+                GD.Print($"Battle {label}: {title.Session.Battle.Enemies.Count} enemies ({string.Join(", ", title.Session.Battle.Enemies.Select(e => e.Name))}), acting member {title.Session.Battle.Acting?.CharacterId}");
+                await Capture(Path.Combine(outDir, $"saga-live-3f-battle{label}.png"), $"Battle{label}");
+                if (File.Exists(title.Session.SaveSlotPath(1))) File.Delete(title.Session.SaveSlotPath(1));
+            }
+
             GD.Print("GAMEPLAY_RENDER_OK: Title, FieldMenu, Battle, and Poker captured cleanly.");
             GetTree().Quit(0);
         }
