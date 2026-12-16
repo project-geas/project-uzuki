@@ -47,13 +47,14 @@ public partial class PlaceRender : Node
             field.Show(content, id, int.Parse(entrance, System.Globalization.CultureInfo.InvariantCulture));
             var held = field.Place ?? throw new InvalidOperationException("The place was not shown.");
 
-            // The camera looks at the actors the place holds: they are a metre or two tall in a map that is a hundred
-            // metres wide, so a view of the whole of the map would not show them at all.
+            // The camera looks at the player, or the first actor where the place holds none: the actors are a metre or
+            // two tall in a map that is a hundred metres wide, so a view of the whole of the map would not show them at
+            // all, and a distant actor would pull the shot away from the player.
             var low = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             var high = new Vector3(float.MinValue, float.MinValue, float.MinValue);
             var figures = new List<FieldMapState.Actor>();
             if (field.Player is { } player) figures.Add(player);
-            figures.AddRange(field.Actors);
+            else if (field.Actors.Count > 0) figures.Add(field.Actors[0]);
             foreach (var actor in figures)
             {
                 low = new Vector3(MathF.Min(low.X, actor.Position.X), MathF.Min(low.Y, actor.Position.Y), MathF.Min(low.Z, actor.Position.Z));
