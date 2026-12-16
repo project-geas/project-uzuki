@@ -2774,6 +2774,8 @@ public sealed class FieldMapState
                 // what the script placed before it ran out.
                 Unfinished = error.Message;
             }
+            // A script that has ended or run out is not run again: its spin loop would otherwise throw every tick.
+            if (Script.Ended) { _scriptTicks = 0; break; }
         }
         DrawWindow();
         AdvanceSplines();
