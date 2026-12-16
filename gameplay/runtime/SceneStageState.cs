@@ -39,6 +39,15 @@ public sealed class SceneStageState
     private int _effectCounter;
     private float _cameraNear = 0.05f;
     private float _cameraFar = 10000f;
+    /// <summary>The channel the scene's message window box is drawn on, distinct from the field's own window.</summary>
+    private const string SceneWindowChannel = "scene_window";
+    /// <summary>
+    /// The scene's message window box: the retail's translucent slate the scene's letters sit on. The retail reads
+    /// (72, 90, 118) over the tutorial room's white floor, so, as the field's box, it is a near-opaque fill of the
+    /// same slate rather than a translucent one the white would wash out.
+    /// </summary>
+    private static readonly Rgba32 SceneWindowFill = new(23, 43, 73, 204);
+    private bool _sceneWindowOpen;
     /// <summary>The actor the map's sky is drawn in.</summary>
     private const string SkyActor = "sky";
     /// <summary>The actor the place's own map's ground is drawn in.</summary>
@@ -508,7 +517,9 @@ public sealed class SceneStageState
     /// <param name="natives">The natives the script's calls are bound in.</param>
     public void Bind(Dictionary<string, Action<SceneScript, NativeCall>?> natives)
     {
-        // The screen's own effects: the depth of field and the washes the script asks for.
+        // The screen's own effects: the depth of field and the washes the script asks for. The state is made here so the
+        // natives bind whether Bind runs before or after Show; Show makes a fresh one for the map it loads.
+        Defocus ??= new DefocusState();
         if (Defocus != null)
         {
             natives["xeno/util/Runtime.setDefocus(II[I)V"] = (_, call) => Defocus.Set(call.Ints[0], call.Ints[1], call.References[0] as int[]);
@@ -1897,6 +1908,38 @@ public sealed class SceneStageState
             rig.Turn(FaceJaw, RetailJoint.JointBasis.RotationX(open), rig.WorldPose(FaceJaw).Origin);
             SyncRig(face.Actor, rig);
         }
+    }
+
+    /// <summary>
+    /// Draws the scene's message window box, the retail's translucent slate the scene's letters sit on. The retail's
+    /// scene window is 480 by 86 and stands sixteen pixels right and below the place the script gave it, or at the top
+    /// of the screen when the script names none (the opening's scripts name none). The letters are drawn over it by the
+    /// game's own subtitle; this is only the box. An empty message closes it.
+    /// </summary>
+    /// <param name="message">The window's current text; empty closes the box.</param>
+    /// <param name="windowX">Where the script placed the window, in retail pixels; 0 when it named none.</param>
+    /// <param name="windowY">Where the script placed the window, in retail pixels; 0 when it named none.</param>
+    public void ShowWindowBox(string message, int windowX, int windowY)
+    {
+        if (_portableField == null) return;
+        if (message.Length == 0)
+        {
+            if (_sceneWindowOpen)
+            {
+                _portableField.CloseDialogue(SceneWindowChannel);
+                _sceneWindowOpen = false;
+            }
+            return;
+        }
+        // The box wraps the letters exactly where MessageLayout puts them: its origin is sixteen pixels right of the
+        // script's place (or the screen's left when the script names none) and at the script's row (or the bottom of
+        // the screen when it names none), the first line four pixels below the box's top. 480 by 86.
+        float x = windowX + MessageLayout.OffsetX;
+        float y = windowY > 0 ? windowY : MessageLayout.ScreenHeight - MessageLayout.DefaultHeight - MessageLayout.OffsetY;
+        var pos = new Vector2(x, y) / 2f;
+        var size = new Vector2(MessageLayout.DefaultWidth, MessageLayout.DefaultHeight) / 2f;
+        _portableField.SetDialogueBox(SceneWindowChannel, new PortableDialogueBox("", pos, size, ShowPortrait: false, Marker: null, Fill: SceneWindowFill, DisplayBlend: true));
+        _sceneWindowOpen = true;
     }
 
     /// <summary>

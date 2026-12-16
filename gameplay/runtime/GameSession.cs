@@ -783,11 +783,13 @@ public sealed class GameSession : IDisposable
         {
             _subtitleText = "";
             _subtitleOverlay.ClearBitmapGlyphs();
+            _stage.ShowWindowBox("", 0, 0);
             return;
         }
         var lines = MessageLayout.Layout(message, _catalog.SystemFont, MessageLayout.DefaultWidth, maxLines > 0 ? maxLines : MessageLayout.DefaultLines);
         _subtitleText = string.Join("\n", lines.Select(l => l.Text));
         MessageLayout.Present(_subtitleOverlay, "system_font", _systemFontAtlas, _catalog.SystemFont, lines, windowX, windowY);
+        _stage.ShowWindowBox(message, (int)windowX, (int)windowY);
     }
 
     private bool LoadMostRecentSave()

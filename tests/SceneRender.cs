@@ -126,6 +126,8 @@ public partial class SceneRender : Node
                 var lines = MessageLayout.Layout(script.Message, content.SystemFont, MessageLayout.DefaultWidth, script.WindowLines);
                 MessageLayout.Present(overlay, "system_font", content.SystemFontAtlas, content.SystemFont, lines, script.WindowX, script.WindowY);
                 AddChild(layer);
+                // The retail's window box under the letters, as the game draws it.
+                stage.State.ShowWindowBox(script.Message, script.WindowX, script.WindowY);
             }
             GD.Print($"SCENE_RENDER: map={stage.Map} characters={stage.Characters.Count} level={stage.RenderLevel}");
             foreach (var character in stage.Characters) GD.Print($"  {character.Model} in {character.Actor} at {character.Position} turned {character.Rotation} sized {character.Scale} level {character.RenderLevel} {(character.Visible ? "shown" : "hidden")}");
