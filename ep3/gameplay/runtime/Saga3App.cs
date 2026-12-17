@@ -368,7 +368,10 @@ public sealed class Saga3App : IGameApp, ISceneHost
         if (_fieldMount?.Field is not { } pres) return;
         var place = _catalog.Place(placeId);
         if (place == null || string.IsNullOrWhiteSpace(place.Map)) return;
-        byte[]? raw = _catalog.ReadSet0($"mdl/{place.Map}.map");
+        // The retail discs keep a place's map under mdl\map\cf\ (battles under mdl\map\bat\); a few sit at the mdl root.
+        byte[]? raw = _catalog.ReadSet0($"mdl/map/cf/{place.Map}.map")
+            ?? _catalog.ReadSet0($"mdl/map/bat/{place.Map}.map")
+            ?? _catalog.ReadSet0($"mdl/{place.Map}.map");
         if (raw == null || !XcArchive.IsXc(raw) || raw.Length < 0x40 || raw[14] != (byte)'X' || raw[15] != (byte)'p')
             return;
         var pack = XpPack.Unpack(raw);
@@ -436,18 +439,40 @@ public sealed class Saga3App : IGameApp, ISceneHost
 
         if (portableSurfaces.Count > 0)
         {
+            // The engine refuses a mesh past the renderer's surface limit, so the map's surfaces go in chunks of their own.
+            var models = new List<PortableModel>();
+            for (int start = 0; start < portableSurfaces.Count; start += 200)
+                models.Add(new PortableModel
+                {
+                    TexturePrefix = prefix,
+                    Surfaces = portableSurfaces.GetRange(start, Math.Min(200, portableSurfaces.Count - start)),
+                });
             var fieldDoc = new PortableFieldDocument
             {
-                Models = new[] { new PortableModel { TexturePrefix = prefix, Surfaces = portableSurfaces } },
+                Models = models.ToArray(),
                 Objects = new[] { new PortableSceneObject("map", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true) },
             };
-            pres.LoadField(fieldDoc, textures);
+            if (!pres.LoadField(fieldDoc, textures))
+            {
+                Console.Error.WriteLine($"DBG LoadField rejected place={placeId} surfaces={portableSurfaces.Count} textures={textures.Count}");
+                return;
+            }
+            var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+            var hi = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+            foreach (var surface in portableSurfaces)
+                for (int i = 0; i < surface.Positions.Length; i++)
+                {
+                    var p = surface.Positions[i];
+                    lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
+                }
+            Console.Error.WriteLine($"DBG bounds place={placeId} lo={lo} hi={hi}");
+            var centre = (lo + hi) / 2f;
             pres.PrepareEnvironment();
             pres.SetAmbientLight(new Rgba32(180, 192, 218, 255), true);
             pres.PrepareDirectionalLight("Sun");
             pres.SetDirectionalLight("Sun", new Rgba32(255, 250, 240, 255), Vector3.Normalize(new Vector3(0.4f, -0.8f, 0.45f)), true);
-            pres.SetCameraPerspective(48f, 0.1f, 5000f);
-            pres.SetCameraTransform(new Vector3(0, 3.5f, 8f), Vector3.Zero, Vector3.UnitY);
+            pres.SetCameraPerspective(48f, 0.1f, 40000f);
+            pres.SetCameraTransform(centre + new Vector3(0, 3000f, 4000f), centre, Vector3.UnitY);
         }
     }
 
