@@ -2,8 +2,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using Wol.Engine.Imaging;
+using Wol.Engine.Install;
 using Wol.Engine.UI;
+using Wol.Engine.World;
+using Wol.Games.Saga.Installation;
+using Wol.Games.Saga3.Installation;
 
 namespace Wol.Games.Saga3.Runtime;
 
@@ -83,6 +88,77 @@ public sealed class BattleSession
         _active = true;
         _log = $"Encountered {encounter.Name}{(encounter.EsMechBattle ? " [E.S. Battle]" : "")}!";
         Refresh();
+    }
+
+    /// <summary>
+    /// Stages the battle in 3D on the retail arena map the way the game stages it: the arena's map presented through the
+    /// field presentation with the battle camera. The arena map is read from the disc's battle maps; a place that carries
+    /// none stages without an arena.
+    /// </summary>
+    public void Stage3D(
+        RetailCatalog catalog,
+        IPortableFieldPresentation? presentation,
+        IPs2GraphicsLayout? graphicsLayout,
+        string mapName = "BSP_B01",
+        Vector3? arenaOrigin = null)
+    {
+        if (presentation == null || graphicsLayout == null) return;
+        var origin = arenaOrigin ?? Vector3.Zero;
+        byte[]? raw = catalog.ReadSet0($"mdl/map/bat/{mapName}.map");
+        if (raw == null || !XcArchive.IsXc(raw) || raw.Length < 0x40 || raw[14] != (byte)'X' || raw[15] != (byte)'p') return;
+        var pack = XpPack.Unpack(raw);
+        if (!pack.Contains("pxy")) return;
+        var model = RetailModel.Parse(pack.Get("pxy"));
+        byte[]? txyBytes = pack.Contains("txy") ? pack.Get("txy") : null;
+        byte[][] bankVrams = Array.Empty<byte[]>();
+        if (txyBytes != null && txyBytes.Length >= 0x20)
+        {
+            var txy = RetailTxy.Parse(txyBytes);
+            bankVrams = new byte[txy.Banks.Length][];
+            for (int b = 0; b < txy.Banks.Length; b++)
+                bankVrams[b] = txy.UploadBankToGs(txyBytes, b, graphicsLayout, b > 0 ? bankVrams[0] : null);
+        }
+        var textures = new Dictionary<string, RasterImage>(StringComparer.Ordinal);
+        var surfaces = new List<PortableSurface>(model.Surfaces.Count);
+        foreach (var surface in model.Surfaces)
+        {
+            if (surface.Vertices.Length == 0 || surface.Indices.Length == 0) continue;
+            string texName = "";
+            if (surface.Tex0 != 0 && surface.TextureBank >= 0 && surface.TextureBank < bankVrams.Length && bankVrams[surface.TextureBank].Length > 0)
+            {
+                string shortName = $"b{surface.TextureBank}_{surface.Tex0:X16}";
+                if (!textures.ContainsKey(shortName) && RetailTxy.DecodeTex0(bankVrams[surface.TextureBank], graphicsLayout, surface.Tex0) is { } raster)
+                    textures[shortName] = raster;
+                if (textures.ContainsKey(shortName)) texName = shortName;
+            }
+            int idxCount = surface.Indices.Length;
+            var positions = new Vector3[idxCount];
+            var normals = new Vector3[idxCount];
+            var uvs = new Vector2[idxCount];
+            var colors = new Rgba32[idxCount];
+            for (int i = 0; i < idxCount; i++)
+            {
+                var v = surface.Vertices[surface.Indices[i]];
+                positions[i] = v.Position;
+                normals[i] = v.Normal.LengthSquared() > 1e-6f ? Vector3.Normalize(v.Normal) : Vector3.UnitY;
+                uvs[i] = v.Uv;
+                colors[i] = new Rgba32((byte)Math.Min(255, (int)(v.ColorRgba & 0xff) * 2), (byte)Math.Min(255, (int)((v.ColorRgba >> 8) & 0xff) * 2), (byte)Math.Min(255, (int)((v.ColorRgba >> 16) & 0xff) * 2), (byte)Math.Min(255, (int)((v.ColorRgba >> 24) & 0xff) * 2));
+            }
+            surfaces.Add(new PortableSurface { TextureName = texName, Blend = "opaque", DoubleSided = true, AlphaCutout = texName.Length > 0, WrapU = true, WrapV = true, Positions = positions, Normals = normals, Uvs = uvs, Colours = colors });
+        }
+        if (surfaces.Count == 0) return;
+        var doc = new PortableFieldDocument
+        {
+            Models = new[] { new PortableModel { TexturePrefix = "bat_", Surfaces = surfaces } },
+            Objects = new[] { new PortableSceneObject("map", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true) },
+        };
+        if (!presentation.LoadField(doc, textures)) return;
+        presentation.PrepareEnvironment();
+        presentation.SetAmbientLight(new Rgba32(180, 192, 218, 255), true);
+        presentation.PrepareDirectionalLight("Sun");
+        presentation.SetDirectionalLight("Sun", new Rgba32(255, 250, 240, 255), Vector3.Normalize(new Vector3(0.4f, -0.8f, 0.45f)), true);
+        presentation.SetCameraPerspective(50f, 0.1f, 5000f);
+        presentation.SetCameraTransform(origin + new Vector3(-2.5f, 2.2f, 4.8f), origin + new Vector3(0.1f, 1.0f, 0f), Vector3.UnitY);
     }
 
     public void Execute(string actionId) => OnAction(actionId);
