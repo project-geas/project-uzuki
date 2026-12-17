@@ -25,10 +25,16 @@ public partial class TitleSequenceContracts : Node
         try
         {
             var (host, app) = await Start();
-            if (app.CurrentPhase != Saga2App.Phase.FadeIn) throw new InvalidOperationException("The title starts faded in.");
+            if (app.CurrentPhase == Saga2App.Phase.BootLogo)
+            {
+                await Expect(app, "Boot", 0, "the boot logo movie");
+                app.HandleInputAction("ps_start");
+                await Frames(2);
+            }
+            if (app.CurrentPhase != Saga2App.Phase.FadeIn) throw new InvalidOperationException($"The boot hands over to the title fade; the phase is {app.CurrentPhase}.");
             await Frames(2 * 45);
             if (app.CurrentPhase != Saga2App.Phase.Menu) throw new InvalidOperationException($"The fade clears to the menu; the phase is {app.CurrentPhase}.");
-            await Expect(app, "Menu", 0, "the title menu once the fade has cleared");
+            await Expect(app, "Menu", 1, "the title menu once the fade has cleared");
             if (app.SelectedIndex != 0) throw new InvalidOperationException("The menu starts on New Game.");
             app.MoveSelection(1);
             if (app.SelectedIndex != 1) throw new InvalidOperationException("Down selects Continue.");
@@ -40,7 +46,7 @@ public partial class TitleSequenceContracts : Node
             if (app.SelectedIndex != 2) throw new InvalidOperationException("Up wraps from New Game to Settings.");
             app.ConfirmSelection();
             if (!app.SettingsVisible) throw new InvalidOperationException("Confirming Settings opens the settings window.");
-            await Expect(app, "Menu", 1, "the title beneath the settings window");
+            await Expect(app, "Menu", 2, "the title beneath the settings window");
             host.SettingsDialog.GetOkButton().EmitSignal(BaseButton.SignalName.Pressed);
             await Frames(2);
             if (app.SettingsVisible) throw new InvalidOperationException("Close closes the settings window.");
@@ -53,14 +59,14 @@ public partial class TitleSequenceContracts : Node
                 throw new InvalidOperationException($"New Game plays the opening; the phase is {app.CurrentPhase}.");
             if (app.CurrentPhase == Saga2App.Phase.OpeningMovie)
             {
-                await Expect(app, "Movie", 2, "the opening movie");
+                await Expect(app, "Movie", 3, "the opening movie");
                 app.HandleInputAction("ps_start");
                 await Frames(2);
             }
             if (app.CurrentPhase != Saga2App.Phase.RunningScene) throw new InvalidOperationException($"Skipping the opening runs the field; the phase is {app.CurrentPhase}.");
             await Frames(30);
             if (app.Field.Place?.Id != 1010) throw new InvalidOperationException($"The field should show the place 1010, not {app.Field.Place?.Id}.");
-            await Expect(app, "Field", 3, "the field at the game's first place");
+            await Expect(app, "Field", 4, "the field at the game's first place");
             host.QueueFree();
             GD.Print("TITLE_SEQUENCE_CONTRACTS_OK: the title fades in to a three-item menu that moves and wraps, Settings opens and closes its window, and New Game plays the opening movie which Start skips into the field at place 1010");
             GetTree().Quit(0);

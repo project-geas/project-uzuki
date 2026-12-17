@@ -23,9 +23,12 @@ namespace Wol.Games.Saga2.Runtime;
 /// </summary>
 public sealed class Saga2App : IGameApp
 {
-    public enum Phase : byte { FadeIn, Menu, OpeningMovie, RunningScene }
+    public enum Phase : byte { BootLogo, FadeIn, Menu, OpeningMovie, RunningScene }
 
     public static readonly string[] MenuItems = { "New Game", "Continue", "Settings" };
+
+    /// <summary>The boot logo movie's length; the boot hands over to the title fade when it ends.</summary>
+    private const float BootLogoSeconds = 6f;
 
     public static readonly GameAppDescriptor AppDescriptor = new(
         Title: "Xenosaga Episode II: Jenseits von Gut und Böse",
@@ -125,6 +128,14 @@ public sealed class Saga2App : IGameApp
         if (_catalog.HasAsset("title_bgm"))
             _catalog.PlayArchiveAdx(_host.Audio, "title_bgm", "yajima/M-01.adx");
 
+        // The boot shows the retail logo movie (Sofdec/ADX/Dolby cards) before the title; a missing asset skips it.
+        if (_catalog.HasAsset("boot_logo"))
+        {
+            _host.PlayVideoFile(_catalog.Asset("boot_logo"));
+            _movieClock = 0;
+            CurrentPhase = Phase.BootLogo;
+        }
+
         ApplyView();
         RedrawTitle();
     }
@@ -134,6 +145,11 @@ public sealed class Saga2App : IGameApp
         float dt = (float)delta;
         switch (CurrentPhase)
         {
+            case Phase.BootLogo:
+                _movieClock += delta;
+                if (_movieClock >= BootLogoSeconds) EndBootLogo();
+                break;
+
             case Phase.FadeIn:
                 _fadeAlpha = MathF.Max(0f, _fadeAlpha - dt * 1.5f);
                 if (_fadeAlpha <= 0f)
@@ -186,6 +202,16 @@ public sealed class Saga2App : IGameApp
     public bool HandleInputAction(string action)
     {
         if (SettingsVisible) return false;
+
+        if (CurrentPhase == Phase.BootLogo)
+        {
+            if (action is "ps_start" or "ps_circle" or "ps_cross")
+            {
+                EndBootLogo();
+                return true;
+            }
+            return false;
+        }
 
         if (CurrentPhase == Phase.FadeIn)
         {
@@ -323,6 +349,16 @@ public sealed class Saga2App : IGameApp
         ActiveSubtitle = "";
         _host.SetNoticeText("");
         EnterFieldPlace(_gameState.CurrentPlaceId);
+    }
+
+    /// <summary>The boot logo movie has ended (or was skipped): hand over to the title fade.</summary>
+    private void EndBootLogo()
+    {
+        if (CurrentPhase != Phase.BootLogo) return;
+        _host.StopVideo();
+        CurrentPhase = Phase.FadeIn;
+        _fadeAlpha = 1f;
+        RedrawTitle();
     }
 
     public void EnterFieldPlace(int placeId, int entrance = 1)
@@ -486,7 +522,7 @@ public sealed class Saga2App : IGameApp
         bool inTitle = CurrentPhase is Phase.FadeIn or Phase.Menu;
         _fieldMount?.SetVisible(inField);
         _host.SetStageLayout(
-            showVideo: false,
+            showVideo: CurrentPhase == Phase.BootLogo,
             show2DScreen: inTitle,
             showNotice: CurrentPhase == Phase.OpeningMovie,
             showFrame: !inField,
