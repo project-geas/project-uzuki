@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Wol.Games.Saga.Installation;
 using Wol.Games.Saga.Runtime;
 using Wol.Games.Saga2.Installation;
 using Wol.Games.Saga2.Runtime;
@@ -51,6 +52,20 @@ public static class Program
             string name = reference.Name ?? "";
             Require(name.StartsWith("System", StringComparison.Ordinal) || name is "WolEngine.Core" or "WolEngine.PS2",
                 $"Saga2.Gameplay must not reference host assembly '{name}'.");
+        }
+
+        // Verify Godot-free IGameApp entry point and DualDiscLocator contract
+        using (var app = new Saga2App())
+        {
+            Wol.Engine.Host.IGameApp iface = app;
+            Require(iface.Descriptor.DefaultInstallSubdir == "xenosaga2", "Unexpected Saga2App install subdir.");
+            Require(iface.Descriptor.ControlActions.Length == SagaAppDefaults.ControlActions.Length, "Saga2App must share PS2 controls.");
+            Require(!iface.IsInstalled(Path.Combine(Path.GetTempPath(), $"saga2-empty-{Guid.NewGuid():N}"), "", out string fail) && fail.Length > 0,
+                "Saga2App.IsInstalled must reject an empty directory.");
+            bool threw = false;
+            try { DualDiscLocator.Resolve("", RetailDisc.OpenDisc1, RetailDisc.OpenDisc2, "Xenosaga Episode II"); }
+            catch (InvalidDataException) { threw = true; }
+            Require(threw, "DualDiscLocator must reject an empty disc path.");
         }
 
         // Portable-core unit contracts (run in CI without retail disc images)

@@ -209,6 +209,7 @@ public partial class EffectContracts : Node
             ["end"] = 600,
             ["count"] = 1,
             ["flags"] = 0,
+            ["parent"] = -1,
             ["gravity"] = 0,
             ["collision"] = 0,
             ["height"] = 0,

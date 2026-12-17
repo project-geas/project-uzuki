@@ -8,6 +8,7 @@ using Wol.Engine.Imaging;
 using Wol.Engine.Install;
 using Wol.Engine.Install.PS2;
 using Wol.Engine.Media;
+using Wol.Games.Saga.Installation;
 using Wol.Games.Saga2.Installation;
 
 namespace Wol.Games.Saga2.Runtime;

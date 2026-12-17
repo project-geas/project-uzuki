@@ -24,15 +24,18 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
         InstallPrompt: "This game runs only from your own copy of Xenosaga Episode I (US, SLUS-20469).\n"
             + "Choose your disc image (ISO). Its files are checked against the retail disc, "
             + "and the game's content is converted from it on this computer. Nothing from the disc is included with this game.",
-        FileFilter: "*.iso ; Disc image",
+        FileFilter: SagaAppDefaults.FileFilter,
         FileDialogTitle: "Choose your Xenosaga Episode I disc",
-        SettingsOriginalFrameRate: 30,
-        SettingsFooterNote: "Fullscreen uses the display's native resolution. The title and movies keep their 4:3.",
-        ControlActions: new[] { "ps_up", "ps_down", "ps_left", "ps_right", "ps_circle", "ps_cross", "ps_triangle", "ps_square", "ps_l1", "ps_r1", "ps_l2", "ps_r2", "ps_r3", "ps_start", "ps_select" },
-        ControlLabels: new[] { "Up", "Down", "Left", "Right", "○ Circle", "× Cross", "△ Triangle", "□ Square", "L1", "R1", "L2", "R2", "R3", "Start", "Select" },
+        SettingsOriginalFrameRate: SagaAppDefaults.OriginalFrameRate,
+        SettingsFooterNote: SagaAppDefaults.SettingsFooterNote,
+        ControlActions: SagaAppDefaults.ControlActions,
+        ControlLabels: SagaAppDefaults.ControlLabels,
         RequiredNativeClass: "NativePs2IopAudioSandbox",
-        VirtualWidth: 512,
-        VirtualHeight: 448);
+        VirtualWidth: SagaAppDefaults.VirtualWidth,
+        VirtualHeight: SagaAppDefaults.VirtualHeight,
+        // Scenes are drawn in the 4:3 screen's shape: the retail's camera projects for the 512-by-448 frame shown at 4:3
+        // (SCE01002's Allen stood 7/6 too wide in a picture of the frame's own shape).
+        StageSquarePixels: true);
 
     private readonly RetailCatalog _catalog = new();
     private readonly Dictionary<string, RasterImage> _rasterCache = new(StringComparer.Ordinal);
@@ -123,11 +126,15 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     public void PhysicsProcess(double delta)
     {
         _session.StepPhysics();
+        _field.HeldPad = (_host.IsActionPressed("ps_up") ? FieldMapState.PadUp : 0) | (_host.IsActionPressed("ps_down") ? FieldMapState.PadDown : 0)
+            | (_host.IsActionPressed("ps_left") ? FieldMapState.PadLeft : 0) | (_host.IsActionPressed("ps_right") ? FieldMapState.PadRight : 0);
+        _session.Battle.BoostHeld = _host.IsActionPressed("ps_r1") || _host.IsActionPressed("ps_r2");
         _field.PhysicsProcess(delta, _session.Stage == GameStage.Field);
     }
 
     public bool HandleInputAction(string action)
     {
+        _session.Battle.BoostHeld = _host.IsActionPressed("ps_r1") || _host.IsActionPressed("ps_r2");
         var mapped = action switch
         {
             "ps_start" => GameAction.Start,
@@ -137,6 +144,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
             "ps_square" => GameAction.Square,
             "ps_up" => GameAction.Up,
             "ps_down" => GameAction.Down,
+            "ps_left" => GameAction.Left,
+            "ps_right" => GameAction.Right,
             "ps_l1" => GameAction.L1,
             "ps_r1" => GameAction.R1,
             _ => GameAction.None,
@@ -153,6 +162,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
                 "ps_down" => FieldMapState.KeyDown,
                 "ps_left" => FieldMapState.KeyLeft,
                 "ps_right" => FieldMapState.KeyRight,
+                "ps_l1" => FieldMapState.KeyL1,
+                "ps_r1" => FieldMapState.KeyR1,
                 _ => 0,
             };
             if (fieldKey != 0 && _field.HandleKey(fieldKey)) return true;
@@ -176,6 +187,7 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     // IGameSessionHost implementation (zero Godot!)
     string IGameSessionHost.SaveRoot => _host.InstallRoot;
     bool IGameSessionHost.SettingsOpen => _host.SettingsOpen;
+    RasterImage? IGameSessionHost.CaptureView() => _host.CaptureViewport();
     void IGameSessionHost.OpenSettings() => _host.OpenSettings();
     void IGameSessionHost.SetNoticeText(string text) => _host.SetNoticeText(text);
     void IGameSessionHost.SetPauseVisible(bool visible) => _host.SetPauseVisible(visible);
@@ -242,7 +254,8 @@ public sealed class SagaApp : IGameApp, IGameSessionHost
     void IGameSessionHost.ShowFieldPlace(int place, int entrance)
     {
         _fieldMount = _host.CreateStageMount("Field", inSubViewport: false);
-        _field.Show(_catalog, place, entrance, _fieldMount.Field, _fieldMount.EffectsOverlay, LoadRasterImage, () => _host.Audio);
+        _field.Show(_catalog, place, entrance, _fieldMount.Field, _fieldMount.EffectsOverlay, LoadRasterImage, () => _host.Audio,
+            () => _host.InstallHost.CreateAudioSandbox());
     }
 
     void IGameSessionHost.SetFieldControl(bool enabled)

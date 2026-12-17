@@ -56,8 +56,19 @@ public sealed class SceneTranslation
     /// <summary>The numbers of the effects the script names: the game creates an effect with the number of one.</summary>
     public IReadOnlyCollection<int> Effects => _effects;
 
-    /// <summary>The methods the engine calls into the scene's script, with the number each of them takes.</summary>
-    private static readonly (string Name, string Descriptor)[] EngineCalls = { ("entered", "(I)V"), ("broken", "(I)V") };
+    /// <summary>
+    /// The parts of the place's map the script shows or hides by number (<c>Stage.setVisible</c>): the installer keeps
+    /// them apart in the maps it converts, for the retail's map is drawn as one model whose parts it hides alone.
+    /// </summary>
+    public IReadOnlyCollection<int> StageParts => _stageParts;
+    private readonly SortedSet<int> _stageParts = new();
+
+    /// <summary>
+    /// The methods the engine calls into the scene's script, with the numbers each of them takes: the player enters one
+    /// of the place's objects, breaks one of them, or reaches one of the map's event points (KickEvent: the kind of the
+    /// caller, 100 for the player, and the number of the pair of points).
+    /// </summary>
+    private static readonly (string Name, string Descriptor, int Numbers)[] EngineCalls = { ("entered", "(I)V", 1), ("broken", "(I)V", 1), ("KickEvent", "(II)V", 2) };
 
     /// <summary>The method descriptors <c>Chr.talkto</c> and <c>Chr.touchto</c> handlers declare on stage classes.</summary>
     private static readonly string[] InteractionDescriptors =
@@ -99,6 +110,7 @@ public sealed class SceneTranslation
             string resume = Next();
             Invoke(frame, false, name, step, "()V", receiver, Array.Empty<Value>(), resume, null);
             if (!flow.Open) flow.Begin(resume);
+            if (step == "<init>") Cast(flow, frame, main, receiver, Next);
         }
         flow.End("complete");
         _pending.Add((flow, Scene));
@@ -109,7 +121,7 @@ public sealed class SceneTranslation
             for (; threadIndex < _threads.Count; threadIndex++)
             {
                 var (owner, method) = _threads[threadIndex];
-                var thread = new Flow(this);
+                var thread = new Flow(this) { Thread = true };
                 int target = thread.Local('A');
                 if (target != 0) throw new InvalidOperationException("A thread's target must be its first reference slot.");
                 string done = thread.Label("end");
@@ -126,18 +138,19 @@ public sealed class SceneTranslation
         }
         TranslateThreads();
 
-        // The methods the engine calls into the script: the player enters one of the place's objects, or breaks one of
-        // them. The retail's own engine finds these on the scene's class and calls them with the number of the object.
-        // Each of them is a flow of its own, whose first number is the number the engine gives.
-        foreach (var (method, descriptor) in EngineCalls)
+        // The methods the engine calls into the script. The retail's own engine finds these on the scene's class and
+        // calls them with its numbers. Each of them is a flow of its own, whose first numbers are the numbers the engine
+        // gives, in order.
+        foreach (var (method, descriptor, numbers) in EngineCalls)
         {
             if (main.Method(method, descriptor)?.Code == null) continue;
             var entry = new Flow(this);
             int owner = entry.Local('A');
-            int given = entry.Local('I');
+            var given = new Value[numbers];
+            for (int number = 0; number < numbers; number++) given[number] = new Value(Local(entry.Local('I'), 'I'), 'I', "I");
             string done = entry.Label("end");
             Invoke(new Frame(entry, main, null, null), false, name, method, descriptor,
-                new Value(Local(owner, 'A'), 'A', name), new[] { new Value(Local(given, 'I'), 'I', "I") }, done, null);
+                new Value(Local(owner, 'A'), 'A', name), given, done, null);
             if (!entry.Open) entry.Begin(done);
             entry.End("complete");
             _pending.Add((entry, $"{Scene}.{method}"));
@@ -214,6 +227,49 @@ public sealed class SceneTranslation
         // method run beside each other.
         _threads.Add((owner, method));
         return _threads.Count;
+    }
+
+    /// <summary>
+    /// The scene's cast, made as the retail's runtime makes it once the scene is constructed and before its own
+    /// <c>init</c>. SCENE_instance (0x25a210) goes through the scene class's own instance fields: each whose class is a
+    /// <c>xeno/Chr</c> or <c>xeno/Unit</c> and declares <c>init()V</c> gets a new object of that class, constructed with the
+    /// scene (its <c>(Lscene;)V</c> constructor, when it has one), then its <c>init()</c> runs and the field holds it; the
+    /// object's own fields of the scene's class are given the scene. A place's script (STAGE_instance, 0x25ae30) does the
+    /// same for <c>xeno/Chr</c> fields alone, and runs only their <c>init()</c>. SCE01003B1's Allen, Shion, KOS-MOS and
+    /// operator are made this way; nothing in the script makes them.
+    /// </summary>
+    private void Cast(Flow flow, Frame frame, JavaClass main, Value scene, Func<string> next)
+    {
+        bool stage = IsSubclass(main.Name, "xeno/Stage");
+        foreach (var field in main.Fields)
+        {
+            if (field.IsStatic || TypeOf(field.Descriptor) is not { Length: > 0 } type || !_classes.ContainsKey(type)) continue;
+            if (!IsSubclass(type, "xeno/Chr") && (stage || !IsSubclass(type, "xeno/Unit"))) continue;
+            if (Resolve(type, "init", "()V") is not { Method.Code: not null }) continue;
+            LayoutOf(type);
+            int made = flow.Local('A');
+            flow.Effect(new JsonObject { ["set"] = "local", ["slot"] = made, ["k"] = "A", ["v"] = new JsonObject { ["new"] = type } });
+            var value = new Value(Local(made, 'A'), 'A', type);
+            string outer = $"(L{main.Name};)V";
+            if (!stage && Resolve(type, "<init>", outer) is { Method.Code: not null })
+            {
+                string constructed = next();
+                Invoke(frame, false, type, "<init>", outer, value, new[] { scene }, constructed, null);
+                if (!flow.Open) flow.Begin(constructed);
+            }
+            string ready = next();
+            Invoke(frame, false, type, "init", "()V", value, Array.Empty<Value>(), ready, null);
+            if (!flow.Open) flow.Begin(ready);
+            var (kind, slot) = Field(main.Name, field.Name, false);
+            flow.Effect(new JsonObject { ["set"] = "field", ["slot"] = slot, ["k"] = kind.ToString(), ["of"] = scene.Expression.DeepClone(), ["v"] = value.Expression.DeepClone() });
+            if (_classes.TryGetValue(type, out var madeClass))
+                foreach (var back in madeClass.Fields)
+                    if (!back.IsStatic && TypeOf(back.Descriptor) == main.Name)
+                    {
+                        var (backKind, backSlot) = Field(type, back.Name, false);
+                        flow.Effect(new JsonObject { ["set"] = "field", ["slot"] = backSlot, ["k"] = backKind.ToString(), ["of"] = value.Expression.DeepClone(), ["v"] = scene.Expression.DeepClone() });
+                    }
+        }
     }
 
     // ---- Classes ----
@@ -341,6 +397,8 @@ public sealed class SceneTranslation
         public readonly SceneTranslation Owner = owner;
         public readonly JsonObject Nodes = new();
         public readonly int[] Slots = new int[3];
+        /// <summary>Whether the flow is a thread the script started (Chr.start, Thread.start), which a motion can hold.</summary>
+        public bool Thread;
         private int _labels;
         private string? _node = "entry";
         private readonly JsonArray _effects = new();
@@ -383,7 +441,7 @@ public sealed class SceneTranslation
         }
 
         /// <summary>The number a node of the flow holds, in whichever of the retail's own kinds it is written.</summary>
-        private static int Number(JsonNode? node)
+        public static int Number(JsonNode? node)
         {
             if (node is not JsonValue value) return 0;
             if (value.TryGetValue<int>(out int number)) return number;
@@ -566,6 +624,16 @@ public sealed class SceneTranslation
         if (signature == "xeno/Effect.<init>(I)V" && arguments.Length == 1 && flow.NumberOf(arguments[0].Expression, flow.Steps) is { } number)
             _effects.Add(number);
 
+        if (signature == "xeno/Stage.setVisible(IZ)V" && arguments.Length == 2
+            && (arguments[0].Expression is JsonObject { } literal && literal["i"] is JsonValue written ? Flow.Number(written) : flow.NumberOf(arguments[0].Expression, flow.Steps)) is >= 0 and var part)
+            _stageParts.Add(part);
+
+        // An object numbered below 0x1000 is one of the map's own units (Unit_CreateUwamono): its part of the map is
+        // kept apart, for the field to stand it where the part is and to take the part away when it breaks.
+        if (type == "xeno/Uwamono" && name == "<init>" && descriptor.StartsWith("(IS", StringComparison.Ordinal) && arguments.Length >= 2
+            && (arguments[0].Expression is JsonObject { } unitLiteral && unitLiteral["i"] is JsonValue unitWritten ? Flow.Number(unitWritten) : flow.NumberOf(arguments[0].Expression, flow.Steps)) is > 0 and < 0x1000 and var unitPart)
+            _stageParts.Add(unitPart);
+
         // Chr.talkto and Chr.touchto bind a stage method by constant name.
         if (signature is "xeno/Chr.talkto(Ljava/lang/String;)V" or "xeno/Chr.touchto(Ljava/lang/String;)V"
             && arguments.Length == 1 && arguments[0].Constant is { Length: > 0 } handler && _interactionSet.Add(handler))
@@ -617,6 +685,25 @@ public sealed class SceneTranslation
         if (signature == "xeno/vm/System.sleep(I)V")
         {
             flow.Jump(resume, new JsonArray(new JsonObject { ["type"] = "wait", ["args"] = new JsonObject { ["ticks"] = arguments[0].Expression.DeepClone() }, ["await"] = true }));
+            return null;
+        }
+        // A motion whose last argument is true holds the thread that plays it until it has played through: CHR_motion
+        // (0x2fe5f8) parks the calling thread on the character (SCE01002's c2_3 plays Allen's motion 259 to frame 210,
+        // then from 210 on). The flow asks the character each tick whether its motion still plays. It parks only a
+        // thread that is marked for it (+0x24 bit 0x40): the scene's own flow goes on, as the longplay's SCE01002 does
+        // past its main flow's mtn(262, …, true); the threads the script starts wait.
+        if (flow.Thread && signature is "xeno/Chr.mtn(IIFZ)V" or "xeno/Chr.mtn(IIIIIFZ)V" && arguments[^1].Integer is 1 && receiver is { } mover)
+        {
+            Native(flow, signature, false, mover, arguments, null, resume, null);
+            int held = flow.Local('A');
+            flow.Effect(Assign(held, 'A', mover.Expression));
+            _natives[Wol.Games.Saga.Runtime.SceneScript.MotionPlaying] = _natives.GetValueOrDefault(Wol.Games.Saga.Runtime.SceneScript.MotionPlaying) + 1;
+            var playing = new JsonObject { ["call"] = Wol.Games.Saga.Runtime.SceneScript.MotionPlaying, ["args"] = new JsonArray(), ["this"] = Local(held, 'A') };
+            string check = flow.Label("motion"), sleep = flow.Label("motion");
+            flow.Begin(check);
+            flow.Test(new[] { ((JsonNode)new JsonObject { ["cmp"] = "eq", ["a"] = playing, ["b"] = new JsonObject { ["i"] = 0 } }, resume) }, sleep);
+            flow.Begin(sleep);
+            flow.Jump(check, new JsonArray(new JsonObject { ["type"] = "wait", ["args"] = new JsonObject { ["ticks"] = new JsonObject { ["i"] = 1 } }, ["await"] = true }));
             return null;
         }
         if (signature == "xeno/vm/System.waitFor(Ljava/lang/Object;)V")

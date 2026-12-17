@@ -42,11 +42,27 @@ public sealed class AgwsArenaSession
         StartMatch(tier);
     }
 
+    // Retail batdat.bin A.G.W.S. unit numbers: 17=VX-10000, 24=AG-02, 22=VX-4000, 18=VX-20000.
+    private static readonly int[] PlayerUnitIds = { 17, 24, 22 };
+    private static readonly int[] OpponentUnitIds = { 18, 22, 24 };
+
+    private AgwsFrameSpec RetailSpec(int unitId, AgwsFrameSpec fallback)
+    {
+        if (_state?.Units is not { } units || units.Numbered(unitId) is not { } rec) return fallback;
+        var parts = units.AgwsParts(unitId);
+        int hp = Math.Max(1, rec.Hp + parts.Hp);
+        int atk = Math.Max(1, rec.Strength + parts.Strength);
+        int def = Math.Max(1, rec.Vitality + parts.Vitality);
+        return fallback with { MaxHp = hp, Attack = atk, Defense = def };
+    }
+
     public void StartMatch(int tier)
     {
         Tier = Math.Clamp(tier, 0, AgwsArenaRules.ArenaOpponents.Length - 1);
-        PlayerMech = new AgwsMech(AgwsArenaRules.PlayerFrames[_frameIndex]);
-        CpuMech = new AgwsMech(AgwsArenaRules.ArenaOpponents[Tier]);
+        var playerSpec = RetailSpec(PlayerUnitIds[_frameIndex % PlayerUnitIds.Length], AgwsArenaRules.PlayerFrames[_frameIndex]);
+        var cpuSpec = RetailSpec(OpponentUnitIds[Tier % OpponentUnitIds.Length], AgwsArenaRules.ArenaOpponents[Tier]);
+        PlayerMech = new AgwsMech(playerSpec);
+        CpuMech = new AgwsMech(cpuSpec);
         Result = AgwsOutcome.Ongoing;
         _log = $"Tier {Tier + 1} Match: {PlayerMech.Spec.Name} vs {CpuMech.Spec.Name}!";
         Refresh();

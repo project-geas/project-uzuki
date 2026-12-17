@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Wol.Games.Saga.Installation;
 using Wol.Games.Saga.Runtime;
 using Wol.Games.Saga3.Installation;
 using Wol.Games.Saga3.Runtime;
@@ -51,6 +52,20 @@ public static class Program
         {
             if (dep.Name is not { } name || (!name.StartsWith("System", StringComparison.Ordinal) && name != "WolEngine.Core" && name != "WolEngine.PS2"))
                 throw new InvalidOperationException($"Saga3.Gameplay references non-portable assembly: {dep.Name}");
+        }
+
+        // Verify Godot-free IGameApp entry point and DualDiscLocator contract
+        using (var app = new Saga3App())
+        {
+            Wol.Engine.Host.IGameApp iface = app;
+            Require(iface.Descriptor.DefaultInstallSubdir == "xenosaga3", "Unexpected Saga3App install subdir.");
+            Require(iface.Descriptor.ControlActions.Length == SagaAppDefaults.ControlActions.Length, "Saga3App must share PS2 controls.");
+            Require(!iface.IsInstalled(Path.Combine(Path.GetTempPath(), $"saga3-empty-{Guid.NewGuid():N}"), "", out string fail) && fail.Length > 0,
+                "Saga3App.IsInstalled must reject an empty directory.");
+            bool threw = false;
+            try { DualDiscLocator.Resolve("", RetailDisc.OpenDisc1, RetailDisc.OpenDisc2, "Xenosaga Episode III"); }
+            catch (InvalidDataException) { threw = true; }
+            Require(threw, "DualDiscLocator must reject an empty disc path.");
         }
 
         // 2. Verify embedded dual-disc retail digest catalogs (SLUS-21389 & SLUS-21417) without discs.

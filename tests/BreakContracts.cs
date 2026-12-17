@@ -65,9 +65,9 @@ public partial class BreakContracts : Node
             await Settle();
             if (field.State.Flag(4004, 1) != 1)
                 throw new InvalidOperationException($"The place 140's script should have been told of the break, not {field.State.Flag(4004, 1)}.");
-            // The broken trap is left where it is: the retail's engine leaves it to the script, which hides it.
+            // The broken trap stays while its burst counts its frames (MAP_updateUnitTrap), hidden.
             if (first.Gone)
-                throw new InvalidOperationException("The place 140's broken crate was taken away, though the retail leaves it to the script.");
+                throw new InvalidOperationException("The place 140's broken trap was taken away before its burst counted its frames.");
             // The crate is broken, and the flag it was broken with is the one the retail keeps.
             if (!first.Broken)
                 throw new InvalidOperationException("The place 140's crate was not marked as broken.");
@@ -90,14 +90,15 @@ public partial class BreakContracts : Node
             if (door.Broken || door.Gone)
                 throw new InvalidOperationException("The place 140's door was broken by the flag that breaks a crate.");
 
-            // The engine takes the broken crate of the retail away itself, after the frames the retail counts.
+            // The engine takes the broken crate of the retail away itself, after the frames the retail counts: its word at 0x3c,
+            // thirty a second (MAP_updateUnitKoware).
             var other = crates.First(actor => actor.GetArgument(48, 2) == 1);
             other.SetArgument(0, 2, 2);
             other.SetArgument(4, 1, 1);
             await Settle();
             if (other.Gone)
                 throw new InvalidOperationException("The broken crate was taken away before the retail's own count of frames.");
-            await Settle(3);
+            for (int frame = 0; frame < other.GetArgument(0x3c, 4) * 2 + 6; frame++) await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
             if (!other.Gone)
                 throw new InvalidOperationException("The broken crate was not taken away after the retail's own count of frames.");
 

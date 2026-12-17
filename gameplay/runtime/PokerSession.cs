@@ -28,7 +28,7 @@ public sealed class PokerSession
     }
 
     public PokerPhase CurrentPhase { get; private set; } = PokerPhase.Betting;
-    public int Bet { get; private set; } = 10;
+    public int Bet { get; private set; } = PokerRules.CoinRates[1];
     public int PendingPayout { get; private set; }
     public PokerHandRank LastRank { get; private set; }
     public PokerCard DealerCard { get; private set; }
@@ -158,6 +158,14 @@ public sealed class PokerSession
         if (id.StartsWith("hold_", StringComparison.Ordinal) && int.TryParse(id[5..], out int idx)) { ToggleHold(idx); return; }
         switch (id)
         {
+            case "bet":
+                if (CurrentPhase == PokerPhase.Betting)
+                {
+                    int rateIdx = Array.IndexOf(PokerRules.CoinRates, Bet);
+                    Bet = PokerRules.CoinRates[(rateIdx + 1) % PokerRules.CoinRates.Length];
+                    Refresh();
+                }
+                break;
             case "deal_draw":
                 if (CurrentPhase == PokerPhase.Betting) Deal(Bet);
                 else if (CurrentPhase == PokerPhase.Holding) Draw();
@@ -181,6 +189,8 @@ public sealed class PokerSession
         var buttons = new List<UIPanelButton>();
         if (CurrentPhase == PokerPhase.Holding)
             for (int i = 0; i < 5; i++) buttons.Add(new($"hold_{i}", _held[i] ? $"Unhold #{i + 1}" : $"Hold #{i + 1}"));
+        if (CurrentPhase == PokerPhase.Betting)
+            buttons.Add(new("bet", $"Bet: {Bet} G"));
         buttons.Add(new("deal_draw", CurrentPhase == PokerPhase.Holding ? "Draw" : $"Deal ({Bet} G)", CurrentPhase == PokerPhase.DoubleUp, true));
         buttons.Add(new("high", "Double: High", CurrentPhase != PokerPhase.DoubleUp));
         buttons.Add(new("low", "Double: Low", CurrentPhase != PokerPhase.DoubleUp));
