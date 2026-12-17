@@ -452,11 +452,7 @@ public sealed class Saga3App : IGameApp, ISceneHost
                 Models = models.ToArray(),
                 Objects = new[] { new PortableSceneObject("map", 0, Vector3.Zero, Vector3.Zero, Vector3.One, true) },
             };
-            if (!pres.LoadField(fieldDoc, textures))
-            {
-                Console.Error.WriteLine($"DBG LoadField rejected place={placeId} surfaces={portableSurfaces.Count} textures={textures.Count}");
-                return;
-            }
+            if (!pres.LoadField(fieldDoc, textures)) return;
             var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             var hi = new Vector3(float.MinValue, float.MinValue, float.MinValue);
             foreach (var surface in portableSurfaces)
@@ -465,7 +461,6 @@ public sealed class Saga3App : IGameApp, ISceneHost
                     var p = surface.Positions[i];
                     lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
                 }
-            Console.Error.WriteLine($"DBG bounds place={placeId} lo={lo} hi={hi}");
             var centre = (lo + hi) / 2f;
             pres.PrepareEnvironment();
             pres.SetAmbientLight(new Rgba32(180, 192, 218, 255), true);
