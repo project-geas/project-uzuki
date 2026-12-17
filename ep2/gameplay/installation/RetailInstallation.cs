@@ -69,6 +69,13 @@ public sealed class RetailInstallation
             WriteAsset(contentDir, "game_over", "ui/gameov1.jpg", set0.Read("yajima/gameov1.jpg"), assets, assetDigests);
             WriteAsset(contentDir, "ending_screen", "ui/end.jpg", set0.Read("yajima/end.jpg"), assets, assetDigests);
             WriteAsset(contentDir, "bgm_title", "audio/title_bgm.adx", set0.Read("yajima/M-01.adx"), assets, assetDigests);
+            // The boot logo movie (the Sofdec/ADX/Dolby cards shown before the title), when the disc carries it.
+            byte[]? bootLogo = null;
+            foreach (RetailArchive set in new[] { set0, set1 })
+                foreach (string member in new[] { "yajima/ipu_101.ipu", "yajima\\ipu_101.ipu", "ipu_101.ipu" })
+                    if (bootLogo == null && set.Contains(member)) bootLogo = set.Read(member);
+            if (bootLogo != null)
+                WriteAsset(contentDir, "boot_logo", "movie/boot_logo.ipu", bootLogo, assets, assetDigests);
 
             // Retail title logos (yajima/title.bin Disc 1 + yajima/title2.bin Disc 2): ARX-packed 512x448 PS2 RGBA
             WriteArxTitleLogo(contentDir, set0.Read("yajima/title.bin"), "title_logo", "title/title_logo.png", assets, assetDigests);
