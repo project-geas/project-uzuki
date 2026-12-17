@@ -48,6 +48,11 @@ public partial class TitleSequenceContracts : Node
             if (app.SettingsVisible) throw new InvalidOperationException("Close closes the settings window.");
             app.MoveSelection(-1);
             if (app.SelectedIndex != 2) throw new InvalidOperationException("Up from Settings selects Extra.");
+            app.ConfirmSelection();
+            if (!app.ExtraVisible) throw new InvalidOperationException("Confirming Extra opens the extra menu.");
+            app.HandleInputAction("ps_cross");
+            await Frames(2);
+            if (app.ExtraVisible) throw new InvalidOperationException("Cross closes the extra menu.");
             app.MoveSelection(-1);
             if (app.SelectedIndex != 1) throw new InvalidOperationException("Up from Extra selects Continue.");
             app.MoveSelection(-1);
